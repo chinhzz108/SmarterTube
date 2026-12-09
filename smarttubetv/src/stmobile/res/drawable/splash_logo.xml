@@ -1,15 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Splash logo: amber "tube" tile with a play-triangle cut-out (see ic_brand_logo).
-     Used both as the Android-12 splash icon and centered inside
-     splash_window_background for pre-31 devices. The cut-out shows the dark splash
-     fill through the triangle. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="192dp"
     android:height="192dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
     <path
-        android:fillColor="#FFB300"
-        android:fillType="evenOdd"
-        android:pathData="M38,22 L70,22 Q86,22 86,38 L86,70 Q86,86 70,86 L38,86 Q22,86 22,70 L22,38 Q22,22 38,22 Z M44,40 L44,68 L68,54 Z" />
+        android:fillColor="#131A23"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="2.5"
+        android:pathData="M54,18 A36,36 0 1,1 53.99,18 Z" />
+
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#E63946"
+        android:strokeWidth="2.8"
+        android:pathData="M54,26 A28,28 0 1,1 53.99,26 Z" />
+
+    <path
+        android:fillColor="#E63946"
+        android:pathData="M54,23 L57.5,30 L50.5,30 Z" />
+    <path
+        android:fillColor="#E63946"
+        android:pathData="M79,68 L71,65.5 L74.5,59 Z" />
+    <path
+        android:fillColor="#E63946"
+        android:pathData="M29,68 L33.5,59 L37,65.5 Z" />
+
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M46,40 L46,68 L70,54 Z" />
+
+    <path
+        android:fillColor="#E8EEF5"
+        android:pathData="M49,45.5 L49,62.5 L62.5,54 Z" />
 </vector>

@@ -3,23 +3,25 @@ package com.liskovsoft.smartyoutubetv2.mobile.ui.browse;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Typeface;
 import android.os.Bundle;
+import android.util.TypedValue;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
-import androidx.core.view.GravityCompat;
 import androidx.core.widget.ImageViewCompat;
-import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -27,15 +29,15 @@ import androidx.recyclerview.widget.RecyclerView;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.bumptech.glide.Glide;
+import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
 import com.liskovsoft.mediaserviceinterfaces.oauth.Account;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.BrowseSection;
-import com.liskovsoft.smartyoutubetv2.mobile.offline.MobileOfflineActivity;
-import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineSupport;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.SettingsGroup;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
 import com.liskovsoft.smartyoutubetv2.common.app.models.errors.CategoryEmptyError;
 import com.liskovsoft.smartyoutubetv2.common.app.models.errors.ErrorFragmentData;
+import com.liskovsoft.smartyoutubetv2.common.app.models.errors.SignInError;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.BrowsePresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.SearchPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.dialogs.AccountSelectionPresenter;
@@ -43,23 +45,32 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.AccountSett
 import com.liskovsoft.smartyoutubetv2.common.app.views.BrowseView;
 import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
-import com.liskovsoft.smartyoutubetv2.mobile.ui.about.MobileAboutActivity;
+import com.liskovsoft.smartyoutubetv2.mobile.offline.MobileOfflineActivity;
+import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineSupport;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Native portrait Home screen. Implements {@link BrowseView} and is driven by the
- * existing {@link BrowsePresenter} unchanged — all section/video-group loading logic is
- * reused from the TV code; only the view layer is new.
- *
- * ROW sections (Home, Trending, Music) render as stacked horizontal shelves; GRID
- * sections (Subscriptions, History, ...) render as a 2-column grid. The drawer menu
- * opens with an edge-swipe or the toolbar button.
+ * Kakashi Edition native phone Home screen (Sidebar-free!).
+ * Implements {@link BrowseView} driven by upstream {@link BrowsePresenter} unchanged.
+ * Navigation lives in two ergonomic touch surfaces:
+ * 1. Bottom Navigation Bar (Home / Shorts / Subscriptions / Playlists / Settings), swipeable horizontally.
+ * 2. Scrollable Quick-Section Pill Strip below the top bar for all additional feeds (History,
+ *    Notifications, Trending, Music, Gaming, Queue, etc.) — zero sidebar clutter!
  */
 public class MobileBrowseFragment extends Fragment implements BrowseView, MediaServiceManager.AccountChangeListener {
+    private static final int[] BOTTOM_NAV_SECTION_IDS = {
+            MediaGroup.TYPE_HOME,
+            MediaGroup.TYPE_MUSIC,
+            MediaGroup.TYPE_SUBSCRIPTIONS,
+            MediaGroup.TYPE_USER_PLAYLISTS,
+            MediaGroup.TYPE_SETTINGS
+    };
+
     private BrowsePresenter mPresenter;
-    private DrawerLayout mDrawer;
     private SwipeRefreshLayout mSwipeRefresh;
     private RecyclerView mContentList;
     private ProgressBar mProgressBar;
@@ -68,7 +79,10 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     private Button mEmptyButton;
     private TextView mToolbarTitle;
     private ImageView mAccountView;
-    private SectionAdapter mSectionAdapter;
+    private HorizontalScrollView mSectionStrip;
+    private LinearLayout mSectionPillsContainer;
+
+    private final List<BrowseSection> mSections = new ArrayList<>();
     private VideoCardAdapter mGridAdapter;
     private ShelfAdapter mShelfAdapter;
     private SettingsItemAdapter mSettingsAdapter;
@@ -78,6 +92,15 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     private int mGridCardWidth;
     private int mGridSpan;
     private int mShelfCardWidth;
+    private int mCurrentSectionId = -1;
+    /** Guards automatic signed-out Home fallback to a public feed so we never loop. */
+    private boolean mGuestFallbackTried;
+
+    private View[] mNavTabs;
+    private View[] mNavPills;
+    private ImageView[] mNavIcons;
+    private TextView[] mNavLabels;
+    private View mBottomNavBar;
 
     @Nullable
     @Override
@@ -90,7 +113,6 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
 
-        mDrawer = view.findViewById(R.id.drawer_layout);
         mContentList = view.findViewById(R.id.content_list);
         mSwipeRefresh = view.findViewById(R.id.swipe_refresh);
         mProgressBar = view.findViewById(R.id.progress_bar);
@@ -98,20 +120,33 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         mEmptyContainer = view.findViewById(R.id.empty_container);
         mEmptyButton = view.findViewById(R.id.empty_button);
         mToolbarTitle = view.findViewById(R.id.toolbar_title);
+        mSectionStrip = view.findViewById(R.id.kakashi_section_strip);
+        mSectionPillsContainer = view.findViewById(R.id.section_pills_container);
 
-        view.findViewById(R.id.btn_menu).setOnClickListener(v -> {
-            if (mDrawer.isDrawerOpen(GravityCompat.START)) {
-                mDrawer.closeDrawer(GravityCompat.START);
+        // Tap brand logo -> jump smoothly to top / Home
+        View brandBtn = view.findViewById(R.id.btn_brand);
+        if (brandBtn != null) {
+            brandBtn.setOnClickListener(v -> onBottomNavTabPicked(0));
+        }
+
+        View offlineBtn = view.findViewById(R.id.btn_offline);
+        if (offlineBtn != null) {
+            if (OfflineSupport.isSupported()) {
+                offlineBtn.setOnClickListener(v -> {
+                    KakashiMotion.hapticTick(v);
+                    startActivity(new Intent(getContext(), MobileOfflineActivity.class));
+                });
             } else {
-                mDrawer.openDrawer(GravityCompat.START);
+                offlineBtn.setVisibility(View.GONE);
             }
+        }
+
+        view.findViewById(R.id.btn_search).setOnClickListener(v -> {
+            KakashiMotion.hapticTick(v);
+            SearchPresenter.instance(getContext()).startSearch(null);
         });
 
-        view.findViewById(R.id.btn_search).setOnClickListener(v ->
-                SearchPresenter.instance(getContext()).startSearch(null));
-
-        // Account switcher — mirrors SmartTube TV's title-bar orb (NavigateTitleView):
-        // tap cycles to the next account, long-press opens account management.
+        // Account switcher: tap cycles accounts, long-press opens account management.
         mAccountView = view.findViewById(R.id.btn_account);
         mAccountView.setOnClickListener(v ->
                 AccountSelectionPresenter.instance(getContext()).nextAccountOrDialog());
@@ -122,43 +157,18 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         MediaServiceManager.instance().addAccountListener(this);
         updateAccountIcon();
 
-        View savedEntry = view.findViewById(R.id.drawer_saved);
-        if (OfflineSupport.isSupported()) {
-            savedEntry.setOnClickListener(v -> {
-                if (mDrawer != null) {
-                    mDrawer.closeDrawer(GravityCompat.START);
-                }
-                startActivity(new Intent(getContext(), MobileOfflineActivity.class));
-            });
-        } else {
-            savedEntry.setVisibility(View.GONE);
-        }
-
-        view.findViewById(R.id.drawer_about).setOnClickListener(v -> {
-            if (mDrawer != null) {
-                mDrawer.closeDrawer(GravityCompat.START);
-            }
-            startActivity(new Intent(getContext(), MobileAboutActivity.class));
-        });
-
         int screenWidth = getResources().getDisplayMetrics().widthPixels;
         mGridSpan = getResources().getInteger(R.integer.mobile_feed_span);
         mGridCardWidth = screenWidth / mGridSpan;
         mShelfCardWidth = screenWidth * getResources().getInteger(R.integer.mobile_shelf_card_percent) / 100;
 
-        mSectionAdapter = new SectionAdapter(this::onSectionPicked);
-        RecyclerView sectionList = view.findViewById(R.id.section_list);
-        sectionList.setLayoutManager(new LinearLayoutManager(getContext()));
-        sectionList.setAdapter(mSectionAdapter);
+        mContentList.setItemViewCacheSize(8);
 
-        // Open the menu with an on-screen right-swipe — the left screen edge belongs to
-        // the system Back gesture and must not be used for this. See mSwipeToOpenMenu.
-        mContentList.addOnItemTouchListener(mSwipeToOpenMenu);
+        setupKakashiBottomNav(view);
 
         mSwipeRefresh.setColorSchemeResources(R.color.brand_accent);
         mSwipeRefresh.setProgressBackgroundColorSchemeResource(R.color.mobile_surface);
         mSwipeRefresh.setOnRefreshListener(() -> {
-            // Settings section has nothing to reload; otherwise re-fetch the current section.
             if (mPresenter == null || mSettingsAdapter != null) {
                 stopSwipeRefresh();
                 return;
@@ -170,19 +180,6 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         mPresenter = BrowsePresenter.instance(getContext());
         mPresenter.setView(this);
         mPresenter.onViewInitialized();
-    }
-
-    private void onSectionPicked(BrowseSection section) {
-        if (mDrawer != null) {
-            mDrawer.closeDrawer(GravityCompat.START);
-        }
-        if (section.getType() == BrowseSection.TYPE_SETTINGS_GRID && getContext() != null) {
-            // Settings is its own screen on top of this one, not a section: Back returns to the
-            // section the user was on, untouched (no reload, scroll position kept).
-            MobileSettingsActivity.start(getContext(), false);
-            return;
-        }
-        selectSection(mSectionAdapter.indexOf(section), true);
     }
 
     @Override
@@ -215,20 +212,12 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         updateAccountIcon();
     }
 
-    /**
-     * Load the signed-in account's circular avatar into the toolbar button — the touch-UI
-     * counterpart of {@code NavigateTitleView.updateAccountIcon()}. Falls back to the default
-     * account placeholder when no account is selected (or it has no avatar).
-     */
     private void updateAccountIcon() {
         if (mAccountView == null) {
             return;
         }
-
         Account current = MediaServiceManager.instance().getSelectedAccount();
-
         if (current != null && current.getAvatarImageUrl() != null) {
-            // A real photo: drop the placeholder's monochrome tint so it shows in full colour.
             ImageViewCompat.setImageTintList(mAccountView, null);
             Glide.with(this)
                     .load(current.getAvatarImageUrl())
@@ -237,7 +226,6 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                     .into(mAccountView);
         } else {
             Glide.with(this).clear(mAccountView);
-            // Re-apply the toolbar tint so the placeholder matches the other toolbar icons.
             ImageViewCompat.setImageTintList(mAccountView, ColorStateList.valueOf(
                     ContextCompat.getColor(mAccountView.getContext(), R.color.mobile_text_primary)));
             mAccountView.setImageResource(R.drawable.browse_title_account);
@@ -248,57 +236,359 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     @Override
     public void addSection(int index, BrowseSection section) {
-        if (mSectionAdapter != null && section != null) {
-            mSectionAdapter.add(index, section);
-            // Auto-open a default section so the user lands on videos rather than an empty
-            // "pick a section" Home — notably after sign-in, where the section list is
-            // rebuilt. Deferred via post() so a presenter-driven selection during the same
-            // load wins (it sets mSectionSelected first); otherwise we open the first
-            // section (the Home feed). Re-arms on removeAllSections (a full refresh).
-            if (!mSectionSelected && mContentList != null) {
-                mContentList.post(this::autoSelectDefaultSection);
+        if (section == null || section.getId() == MediaGroup.TYPE_SHORTS) {
+            return; // TubeTube: Shorts removed completely.
+        }
+        for (int i = 0; i < mSections.size(); i++) {
+            if (mSections.get(i).getId() == section.getId()) {
+                mSections.remove(i);
+                break;
             }
+        }
+        if (index < 0 || index > mSections.size()) {
+            mSections.add(section);
+        } else {
+            mSections.add(index, section);
+        }
+        rebuildSectionPills();
+        if (!mSectionSelected && mContentList != null) {
+            mContentList.post(this::autoSelectDefaultSection);
         }
     }
 
     private void autoSelectDefaultSection() {
-        if (mSectionSelected || mSectionAdapter == null || mSectionAdapter.getItemCount() == 0) {
+        if (mSectionSelected || mSections.isEmpty()) {
             return;
         }
-        selectSection(0, false);
+        int homeIdx = indexOfSectionId(MediaGroup.TYPE_HOME);
+        selectSection(homeIdx >= 0 ? homeIdx : 0, false);
+    }
+
+    /** Picks the best public discovery section (works reliably without sign-in). */
+    private int findPublicExploreSectionIndex() {
+        int[] candidates = {
+                MediaGroup.TYPE_MUSIC,
+                MediaGroup.TYPE_GAMING,
+                MediaGroup.TYPE_LIVE,
+                MediaGroup.TYPE_SPORTS,
+                MediaGroup.TYPE_NEWS
+        };
+        for (int id : candidates) {
+            int idx = indexOfSectionId(id);
+            if (idx >= 0) {
+                return idx;
+            }
+        }
+        return -1;
     }
 
     @Override
     public void removeSection(BrowseSection section) {
-        if (mSectionAdapter != null) {
-            mSectionAdapter.remove(section);
+        if (section == null) {
+            return;
+        }
+        for (int i = 0; i < mSections.size(); i++) {
+            if (mSections.get(i).getId() == section.getId()) {
+                mSections.remove(i);
+                rebuildSectionPills();
+                return;
+            }
         }
     }
 
     @Override
     public void removeAllSections() {
-        if (mSectionAdapter != null) {
-            mSectionAdapter.clear();
-        }
-        // Section list is being rebuilt — re-arm the default-section auto-open.
+        mSections.clear();
         mSectionSelected = false;
+        rebuildSectionPills();
     }
 
     @Override
     public void selectSection(int index, boolean focusOnContent) {
-        if (mSectionAdapter == null || index < 0 || index >= mSectionAdapter.getItemCount()) {
+        if (index < 0 || index >= mSections.size()) {
             return;
         }
-        BrowseSection section = mSectionAdapter.getItem(index);
+        BrowseSection section = mSections.get(index);
+        if (section.getType() == BrowseSection.TYPE_SETTINGS_GRID && getContext() != null) {
+            MobileSettingsActivity.start(getContext(), false);
+            return;
+        }
+        boolean changed = mCurrentSectionId != section.getId();
+        mCurrentSectionId = section.getId();
         mSectionSelected = true;
-        mSectionAdapter.setSelected(section);
+        updateBottomNavSelection(section.getId());
+        rebuildSectionPills();
         if (mToolbarTitle != null) {
             mToolbarTitle.setText(section.getTitle());
         }
         setupContentForType(section.getType());
+        if (changed && mContentList != null) {
+            animateSectionTransition();
+        }
         if (mPresenter != null) {
             mPresenter.onSectionFocused(section.getId());
         }
+    }
+
+    private int indexOfSectionId(int sectionId) {
+        for (int i = 0; i < mSections.size(); i++) {
+            if (mSections.get(i).getId() == sectionId) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Rebuilds the compact horizontal Kakashi pill strip for all non-settings feed sections. */
+    private void rebuildSectionPills() {
+        if (mSectionPillsContainer == null || mSectionStrip == null || getContext() == null) {
+            return;
+        }
+        mSectionPillsContainer.removeAllViews();
+        float density = getResources().getDisplayMetrics().density;
+        int padH = Math.round(14 * density);
+        int padV = Math.round(7 * density);
+        int gap = Math.round(8 * density);
+        int activeTextColor = ContextCompat.getColor(getContext(), R.color.brand_accent_on);
+        int idleTextColor = ContextCompat.getColor(getContext(), R.color.mobile_text_primary);
+
+        View selectedPill = null;
+        int shown = 0;
+        for (int i = 0; i < mSections.size(); i++) {
+            BrowseSection section = mSections.get(i);
+            if (section == null || section.getType() == BrowseSection.TYPE_SETTINGS_GRID
+                    || section.getTitle() == null || section.getTitle().isEmpty()) {
+                continue;
+            }
+            // Avoid duplicating tabs that already have dedicated slots in the Bottom Navigation Bar.
+            int id = section.getId();
+            if (id == MediaGroup.TYPE_SHORTS
+                    || id == MediaGroup.TYPE_SUBSCRIPTIONS
+                    || id == MediaGroup.TYPE_USER_PLAYLISTS) {
+                continue;
+            }
+            final int sectionIdx = i;
+            boolean selected = section.getId() == mCurrentSectionId;
+            TextView pill = new TextView(getContext());
+            pill.setText(section.getTitle());
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            pill.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
+            pill.setBackgroundResource(R.drawable.bg_sort_chip);
+            pill.setPadding(padH, padV, padH, padV);
+            pill.setSelected(selected);
+            pill.setTextColor(selected ? activeTextColor : idleTextColor);
+            pill.setSingleLine(true);
+            pill.setOnClickListener(v -> {
+                KakashiMotion.hapticTick(v);
+                if (section.getId() == mCurrentSectionId && mContentList != null) {
+                    mContentList.smoothScrollToPosition(0);
+                } else {
+                    selectSection(sectionIdx, true);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMarginEnd(gap);
+            mSectionPillsContainer.addView(pill, lp);
+            if (selected) {
+                selectedPill = pill;
+            }
+            shown++;
+        }
+
+        mSectionStrip.setVisibility(shown > 1 ? View.VISIBLE : View.GONE);
+        if (selectedPill != null) {
+            final View target = selectedPill;
+            mSectionStrip.post(() -> {
+                int scrollX = target.getLeft() - (mSectionStrip.getWidth() - target.getWidth()) / 2;
+                mSectionStrip.smoothScrollTo(Math.max(0, scrollX), 0);
+            });
+        }
+    }
+
+    /** Subtle Kakashi crossfade + upward glide when switching feeds so transitions feel fluid. */
+    private void animateSectionTransition() {
+        float shift = 14f * getResources().getDisplayMetrics().density;
+        mContentList.animate().cancel();
+        mContentList.setAlpha(0f);
+        mContentList.setTranslationY(shift);
+        mContentList.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(220)
+                .setInterpolator(KakashiMotion.SMOOTH_DECEL)
+                .start();
+    }
+
+    private void setupKakashiBottomNav(View root) {
+        mBottomNavBar = root.findViewById(R.id.kakashi_bottom_nav);
+        if (mBottomNavBar == null) {
+            return;
+        }
+        mNavTabs = new View[]{
+                root.findViewById(R.id.nav_home),
+                root.findViewById(R.id.nav_explore),
+                root.findViewById(R.id.nav_subscriptions),
+                root.findViewById(R.id.nav_playlists),
+                root.findViewById(R.id.nav_settings)
+        };
+        mNavPills = new View[]{
+                root.findViewById(R.id.nav_home_pill),
+                root.findViewById(R.id.nav_explore_pill),
+                root.findViewById(R.id.nav_subscriptions_pill),
+                root.findViewById(R.id.nav_playlists_pill),
+                root.findViewById(R.id.nav_settings_pill)
+        };
+        mNavIcons = new ImageView[]{
+                root.findViewById(R.id.nav_home_icon),
+                root.findViewById(R.id.nav_explore_icon),
+                root.findViewById(R.id.nav_subscriptions_icon),
+                root.findViewById(R.id.nav_playlists_icon),
+                root.findViewById(R.id.nav_settings_icon)
+        };
+        mNavLabels = new TextView[]{
+                root.findViewById(R.id.nav_home_label),
+                root.findViewById(R.id.nav_explore_label),
+                root.findViewById(R.id.nav_subscriptions_label),
+                root.findViewById(R.id.nav_playlists_label),
+                root.findViewById(R.id.nav_settings_label)
+        };
+
+        for (int i = 0; i < mNavTabs.length; i++) {
+            final int tabIdx = i;
+            if (mNavTabs[i] != null) {
+                mNavTabs[i].setOnClickListener(v -> onBottomNavTabPicked(tabIdx));
+            }
+        }
+
+        // Swipe horizontally right across the bottom bar to cycle smoothly between main tabs.
+        final int slop = ViewConfiguration.get(root.getContext()).getScaledTouchSlop();
+        final float[] downX = new float[1];
+        final boolean[] swiped = new boolean[1];
+        mBottomNavBar.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX[0] = e.getX();
+                    swiped[0] = false;
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    if (!swiped[0] && Math.abs(e.getX() - downX[0]) > slop * 3.2f) {
+                        swiped[0] = true;
+                        stepBottomNavTab(e.getX() < downX[0] ? 1 : -1);
+                        return true;
+                    }
+                    return swiped[0];
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    boolean wasSwiped = swiped[0];
+                    swiped[0] = false;
+                    return wasSwiped;
+                default:
+                    return false;
+            }
+        });
+    }
+
+    private void stepBottomNavTab(int delta) {
+        int currentIdx = 0;
+        for (int i = 0; i < 4; i++) {
+            if (isBottomNavTabSelected(i, mCurrentSectionId)) {
+                currentIdx = i;
+                break;
+            }
+        }
+        int nextIdx = Math.max(0, Math.min(3, currentIdx + delta));
+        if (nextIdx != currentIdx) {
+            onBottomNavTabPicked(nextIdx);
+        }
+    }
+
+    private void onBottomNavTabPicked(int tabIdx) {
+        if (tabIdx < 0 || tabIdx >= BOTTOM_NAV_SECTION_IDS.length) {
+            return;
+        }
+        int targetId = BOTTOM_NAV_SECTION_IDS[tabIdx];
+        if (mNavPills != null && mNavPills[tabIdx] != null) {
+            KakashiMotion.hapticTick(mNavPills[tabIdx]);
+            KakashiMotion.popBounce(mNavPills[tabIdx]);
+        }
+        if (targetId == MediaGroup.TYPE_SETTINGS) {
+            if (getContext() != null) {
+                MobileSettingsActivity.start(getContext(), false);
+            }
+            return;
+        }
+        if (targetId == mCurrentSectionId && mContentList != null) {
+            mContentList.smoothScrollToPosition(0);
+            return;
+        }
+        int sectionIndex;
+        if (targetId == MediaGroup.TYPE_MUSIC) {
+            sectionIndex = findPublicExploreSectionIndex();
+        } else {
+            sectionIndex = indexOfSectionId(targetId);
+        }
+        // Library tab falls back to History if Playlists isn't available (e.g. signed-out).
+        if (sectionIndex < 0 && targetId == MediaGroup.TYPE_USER_PLAYLISTS) {
+            sectionIndex = indexOfSectionId(MediaGroup.TYPE_HISTORY);
+        }
+        if (sectionIndex >= 0) {
+            selectSection(sectionIndex, true);
+        } else if (targetId == MediaGroup.TYPE_USER_PLAYLISTS && OfflineSupport.isSupported() && getContext() != null) {
+            startActivity(new Intent(getContext(), MobileOfflineActivity.class));
+        }
+    }
+
+    private static boolean isBottomNavTabSelected(int tabIdx, int sectionId) {
+        int tabId = BOTTOM_NAV_SECTION_IDS[tabIdx];
+        if (tabId == sectionId) {
+            return true;
+        }
+        if (tabId == MediaGroup.TYPE_MUSIC) {
+            return sectionId == MediaGroup.TYPE_GAMING || sectionId == MediaGroup.TYPE_TRENDING
+                    || sectionId == MediaGroup.TYPE_LIVE || sectionId == MediaGroup.TYPE_NEWS
+                    || sectionId == MediaGroup.TYPE_SPORTS || sectionId == MediaGroup.TYPE_KIDS_HOME;
+        }
+        if (tabId == MediaGroup.TYPE_USER_PLAYLISTS) {
+            return sectionId == MediaGroup.TYPE_HISTORY || sectionId == MediaGroup.TYPE_PLAYBACK_QUEUE;
+        }
+        return false;
+    }
+
+    private void updateBottomNavSelection(int sectionId) {
+        if (mNavPills == null || getContext() == null) {
+            return;
+        }
+        int activeColor = ContextCompat.getColor(getContext(), R.color.brand_accent);
+        int idleColor = ContextCompat.getColor(getContext(), R.color.mobile_text_secondary);
+        for (int i = 0; i < BOTTOM_NAV_SECTION_IDS.length; i++) {
+            boolean selected = isBottomNavTabSelected(i, sectionId);
+            if (mNavPills[i] != null) {
+                mNavPills[i].setBackgroundResource(selected ? R.drawable.bg_kakashi_nav_pill : 0);
+            }
+            if (mNavIcons[i] != null) {
+                ImageViewCompat.setImageTintList(mNavIcons[i],
+                        ColorStateList.valueOf(selected ? activeColor : idleColor));
+            }
+            if (mNavLabels[i] != null) {
+                mNavLabels[i].setTextColor(selected ? activeColor : idleColor);
+                mNavLabels[i].setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
+            }
+        }
+    }
+
+    /** Strips Shorts videos from a VideoGroup so Shorts never appear in TubeTube feeds. */
+    private static List<Video> filterOutShorts(List<Video> videos) {
+        if (videos == null) {
+            return null;
+        }
+        List<Video> filtered = new ArrayList<>(videos.size());
+        for (Video v : videos) {
+            if (v != null && !v.isShorts) {
+                filtered.add(v);
+            }
+        }
+        return filtered;
     }
 
     @Override
@@ -306,15 +596,17 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (group == null || mContentList == null) {
             return;
         }
+        // Drop Shorts shelves completely.
+        if (group.isShorts()) {
+            return;
+        }
         switch (group.getAction()) {
             case VideoGroup.ACTION_REPLACE:
                 if (mShelfAdapter != null) mShelfAdapter.clear();
                 if (mGridAdapter != null) mGridAdapter.clear();
                 hideEmptyMessage();
-                // Local grids (Notifications, Playback queue, Blocked channels) deliver their whole
-                // list as one REPLACE group, not clear-then-append.
                 if (!group.isEmpty() && mGridAdapter != null) {
-                    mGridAdapter.setVideos(group.getVideos());
+                    mGridAdapter.setVideos(filterOutShorts(group.getVideos()));
                 }
                 break;
             case VideoGroup.ACTION_REMOVE:
@@ -323,20 +615,22 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 if (mShelfAdapter != null) mShelfAdapter.removeVideos(group.getVideos());
                 break;
             case VideoGroup.ACTION_SYNC:
-                // Percent-watched refresh (e.g. back from the player): redraw the watched bars.
                 if (mGridAdapter != null) mGridAdapter.sync(group.getVideos());
                 if (mShelfAdapter != null) mShelfAdapter.syncVideos(group.getVideos());
                 break;
-            default: // ACTION_APPEND / ACTION_PREPEND
+            default:
                 if (group.isEmpty()) {
+                    break;
+                }
+                List<Video> clean = filterOutShorts(group.getVideos());
+                if (clean == null || clean.isEmpty()) {
                     break;
                 }
                 hideEmptyMessage();
                 if (mShelfAdapter != null) {
                     mShelfAdapter.appendGroup(group);
                 } else if (mGridAdapter != null) {
-                    // A continuation carries the full cumulative list, so replace.
-                    mGridAdapter.setVideos(group.getVideos());
+                    mGridAdapter.setVideos(clean);
                 }
                 break;
         }
@@ -363,12 +657,10 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     @Override
     public void selectSectionItem(int index) {
-        // Touch UI: no D-pad selection to restore.
     }
 
     @Override
     public void selectSectionItem(Video item) {
-        // Touch UI: no D-pad selection to restore.
     }
 
     @Override
@@ -376,7 +668,19 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (mEmptyContainer == null) {
             return;
         }
-        // CategoryEmptyError's message is a raw stack trace; say what's wrong when offline.
+        // Guest UX fix: when signed out on a fresh install, YouTube's personalized Home (or legacy
+        // Trending) feed can return SignInError. Automatically switch to a public discovery feed
+        // (Music / Gaming / LIVE) so users immediately see playable videos without signing in!
+        if (data instanceof SignInError
+                && (mCurrentSectionId == MediaGroup.TYPE_HOME || mCurrentSectionId == MediaGroup.TYPE_TRENDING)
+                && !mGuestFallbackTried) {
+            int exploreIdx = findPublicExploreSectionIndex();
+            if (exploreIdx >= 0) {
+                mGuestFallbackTried = true;
+                selectSection(exploreIdx, false);
+                return;
+            }
+        }
         if (data instanceof CategoryEmptyError && Utils.isOffline(getContext())) {
             mEmptyMessage.setText(R.string.mobile_net_offline);
         } else {
@@ -395,8 +699,6 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     @Override
     public void showProgressBar(boolean show) {
         mProgressShowing = show;
-        // While pull-to-refresh is active the SwipeRefreshLayout spinner stands in for
-        // the centre bar; don't show both.
         if (mProgressBar != null) {
             mProgressBar.setVisibility(show && !mSwipeRefreshing ? View.VISIBLE : View.GONE);
         }
@@ -419,7 +721,6 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     @Override
     public void focusOnContent() {
-        // Touch UI: no focus to move.
     }
 
     @Override
@@ -431,11 +732,8 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     @Override
     public void updateBadge() {
-        // Keep the toolbar account avatar in sync (the phone counterpart of the TV account orb).
         updateAccountIcon();
     }
-
-    // ----- helpers -----
 
     private void setupContentForType(int type) {
         hideEmptyMessage();
@@ -448,7 +746,6 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             mContentList.setLayoutManager(new LinearLayoutManager(getContext()));
             mContentList.setAdapter(mShelfAdapter);
         } else if (type == BrowseSection.TYPE_SETTINGS_GRID) {
-            // The adapter is supplied separately via updateSection(SettingsGroup).
             mShelfAdapter = null;
             mGridAdapter = null;
         } else {
@@ -461,9 +758,6 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         }
     }
 
-    // Hosting activity declares configChanges="orientation|..." so it is NOT recreated on
-    // rotation; re-read the grid span (values-sw600dp-land widens it) and resize cards.
-    // Only the grid section uses a GridLayoutManager; shelves/settings are left as-is.
     @Override
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
@@ -486,13 +780,6 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (mPresenter == null) {
             return;
         }
-        // On the "Channels" multi-grid section, onVideoItemSelected mirrors the TV
-        // two-pane behavior: it replaces the grid with the tapped channel's uploads
-        // (meant for the TV's right-hand pane). The phone has a single grid, so that
-        // silently overwrites the channel list — and it stays overwritten after returning
-        // from the channel page until a manual pull-to-refresh. Skip the selection step
-        // here; onVideoItemClicked still opens the channel page. Every other section keeps
-        // onVideoItemSelected so scroll-position memory works.
         if (!mPresenter.isMultiGridChannelUploadsSection()) {
             mPresenter.onVideoItemSelected(video);
         }
@@ -531,90 +818,9 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         }
     };
 
-    private void showEmptyMessage(String message) {
-        if (mEmptyContainer == null) {
-            return;
-        }
-        mEmptyMessage.setText(message);
-        mEmptyButton.setVisibility(View.GONE);
-        mEmptyContainer.setVisibility(View.VISIBLE);
-    }
-
     private void hideEmptyMessage() {
         if (mEmptyContainer != null) {
             mEmptyContainer.setVisibility(View.GONE);
         }
-    }
-
-    /**
-     * Opens the drawer on an on-screen right-swipe. Registered on the outer content
-     * RecyclerView, so it is consulted before the inner shelves: a shelf that can still
-     * scroll toward its start keeps the gesture; a shelf already at its start (or a grid
-     * section with no horizontal scroller) yields it to open the menu.
-     */
-    private final RecyclerView.OnItemTouchListener mSwipeToOpenMenu = new RecyclerView.OnItemTouchListener() {
-        private float mDownX;
-        private float mDownY;
-        private boolean mDecided;
-        private boolean mTriggered;
-
-        @Override
-        public boolean onInterceptTouchEvent(@NonNull RecyclerView rv, @NonNull MotionEvent e) {
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    mDownX = e.getX();
-                    mDownY = e.getY();
-                    mDecided = false;
-                    mTriggered = false;
-                    return false;
-                case MotionEvent.ACTION_MOVE:
-                    if (mDecided) {
-                        return mTriggered;
-                    }
-                    float dx = e.getX() - mDownX;
-                    float dy = e.getY() - mDownY;
-                    int slop = ViewConfiguration.get(rv.getContext()).getScaledTouchSlop();
-                    if (Math.abs(dx) < slop * 2 && Math.abs(dy) < slop * 2) {
-                        return false; // wait for a clear direction
-                    }
-                    mDecided = true;
-                    if (dx > 0 && dx > Math.abs(dy) && shelfAtStart(rv, mDownX, mDownY)) {
-                        mTriggered = true;
-                        if (mDrawer != null) {
-                            mDrawer.openDrawer(GravityCompat.START);
-                        }
-                    }
-                    return mTriggered;
-                default:
-                    return false;
-            }
-        }
-
-        @Override
-        public void onTouchEvent(@NonNull RecyclerView rv, @NonNull MotionEvent e) {
-            // Gesture is fully handled in onInterceptTouchEvent.
-        }
-
-        @Override
-        public void onRequestDisallowInterceptTouchEvent(boolean disallowIntercept) {
-            // no-op
-        }
-    };
-
-    /**
-     * True if a right-swipe at (x, y) should open the menu: either there is no horizontal
-     * shelf under the finger (grid section or empty area), or the shelf there is already
-     * at its start and cannot scroll further toward it.
-     */
-    private boolean shelfAtStart(RecyclerView contentList, float x, float y) {
-        View child = contentList.findChildViewUnder(x, y);
-        if (child == null) {
-            return true;
-        }
-        View shelfList = child.findViewById(R.id.shelf_list);
-        if (shelfList == null) {
-            return true;
-        }
-        return !shelfList.canScrollHorizontally(-1);
     }
 }

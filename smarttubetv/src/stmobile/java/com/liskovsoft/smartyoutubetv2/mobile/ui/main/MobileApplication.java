@@ -22,6 +22,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.BrowsePresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.service.SidebarService;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.GeneralSettingsPresenter;
 import com.liskovsoft.smartyoutubetv2.common.prefs.AppPrefs;
+import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.MobileBrowseActivity;
@@ -61,7 +62,11 @@ public class MobileApplication extends MainApplication {
      * AppPrefs keeps listeners in a WeakHashSet and would otherwise let it be collected.
      */
     private final AppPrefs.ProfileChangeListener mEnableNotificationsSection = () -> {
-        SidebarService.instance(this).enableSection(MediaGroup.TYPE_NOTIFICATIONS, true);
+        SidebarService sidebar = SidebarService.instance(this);
+        sidebar.enableSection(MediaGroup.TYPE_NOTIFICATIONS, true);
+        sidebar.enableSection(MediaGroup.TYPE_MUSIC, true);
+        sidebar.enableSection(MediaGroup.TYPE_GAMING, true);
+        sidebar.enableSection(MediaGroup.TYPE_SHORTS, false);
         // Account switched: forget the previous account's seen uploads so the new account
         // seeds fresh (no cross-account false alerts) and re-evaluate the poll schedule.
         MobileNotificationPrefs.clearSeenIds(this);
@@ -155,12 +160,12 @@ public class MobileApplication extends MainApplication {
             return a;
         });
 
-        // Always surface the YouTube notifications inbox as a phone nav-drawer tab, for every
-        // account. The section is fully wired upstream but hidden by default
-        // (SidebarService.initPinnedItems). Enable it for the account active now and re-enable on
-        // every account switch via the listener below. stmobile-only — shared common code is
-        // untouched, so the fork stays upstream-mergeable.
-        SidebarService.instance(this).enableSection(MediaGroup.TYPE_NOTIFICATIONS, true);
+        // Configure default phone sections: keep public Music/Gaming feeds & Notifications, disable Shorts.
+        SidebarService sidebar = SidebarService.instance(this);
+        sidebar.enableSection(MediaGroup.TYPE_NOTIFICATIONS, true);
+        sidebar.enableSection(MediaGroup.TYPE_MUSIC, true);
+        sidebar.enableSection(MediaGroup.TYPE_GAMING, true);
+        sidebar.enableSection(MediaGroup.TYPE_SHORTS, false);
         AppPrefs.instance(this).addListener(mEnableNotificationsSection);
 
         // Start (or, if the toggle is off, ensure-cancelled) the upload-notifications poll.
@@ -171,6 +176,7 @@ public class MobileApplication extends MainApplication {
         // Must run before the *Once() defaults below: it tells a fresh install from an existing
         // one by whether those one-time flags have been written yet.
         choosePlayerStyleOnce();
+        keepSystemBarsVisibleOnPhone();
         hideScreenDimmingButtonOnce();
         keepVideoSizeUnderDialogsOnce();
         defaultBackgroundPlaybackOnce();
@@ -179,6 +185,19 @@ public class MobileApplication extends MainApplication {
         // instead of popping a "Position of …" picker after every tick — a TV-remote flow that
         // reads as broken on a touchscreen. Reordering stays under "Context menu sorting".
         GeneralSettingsPresenter.sAskMenuItemPosition = false;
+    }
+
+    /**
+     * Phone UX fix: upstream SmartTube (TV) enables Fullscreen mode by default, which hides the
+     * phone's system navigation bar and status bar across every screen. Turn that TV flag off so
+     * Android's system bars stay visible on browse/search/channel/settings/portrait screens; the
+     * video player still hides bars automatically in landscape / upright fullscreen.
+     */
+    private void keepSystemBarsVisibleOnPhone() {
+        GeneralData general = GeneralData.instance(this);
+        if (general.isFullscreenModeEnabled()) {
+            general.setFullscreenModeEnabled(false);
+        }
     }
 
     /**

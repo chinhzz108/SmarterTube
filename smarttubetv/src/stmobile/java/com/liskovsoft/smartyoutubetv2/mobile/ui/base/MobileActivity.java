@@ -1,13 +1,18 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.base;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.DisplayMetrics;
+import android.view.View;
+import android.view.Window;
 
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerBar;
 
@@ -72,6 +77,68 @@ public abstract class MobileActivity extends MotherActivity {
         super.onCreate(savedInstanceState);
         restoreRealDensity();
         allowLandscapeOnTablets();
+        applyKakashiSystemBars();
+    }
+
+    /** Matches status & navigation bar chrome to the Kakashi obsidian / mist palette. */
+    private void applyKakashiSystemBars() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return;
+        }
+        Window window = getWindow();
+        if (window == null) {
+            return;
+        }
+        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        int statusColor = ContextCompat.getColor(this, R.color.brand_primary);
+        int navColor = ContextCompat.getColor(this, R.color.kakashi_nav_surface);
+        window.setStatusBarColor(statusColor);
+        window.setNavigationBarColor(navColor);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            View decor = window.getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            if (!night) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            } else {
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (!night) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                } else {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+            }
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+
+    /** Whether this screen uses the smooth horizontal Kakashi slide transition. */
+    protected boolean usesSlideTransition() {
+        return true;
+    }
+
+    @Override
+    public void startActivity(Intent intent, @Nullable Bundle options) {
+        super.startActivity(intent, options);
+        if (usesSlideTransition() && options == null && intent != null
+                && intent.getComponent() != null
+                && getPackageName().equals(intent.getComponent().getPackageName())) {
+            String target = intent.getComponent().getClassName();
+            if (!target.endsWith("MobileAppDialogActivity")
+                    && !target.endsWith("MobilePlaybackActivity")) {
+                overridePendingTransition(R.anim.kakashi_slide_in_right, R.anim.kakashi_slide_out_left);
+            }
+        }
+    }
+
+    @Override
+    public void finish() {
+        super.finish();
+        if (usesSlideTransition() && !isTaskRoot()) {
+            overridePendingTransition(R.anim.kakashi_slide_in_left, R.anim.kakashi_slide_out_right);
+        }
     }
 
     private MiniPlayerBar mMiniPlayerBar;
@@ -122,7 +189,8 @@ public abstract class MobileActivity extends MotherActivity {
         if (mMiniPlayerBar != null) {
             mMiniPlayerBar.onResume();
         }
-        ImmersiveBars.apply(this); // #47: upstream's hide, with the swipe behaviour set first
+        ImmersiveBars.showSystemBars(this);
+        applyKakashiSystemBars();
         // Register in the ViewManager activity stack (the TV LeanbackActivity does the same).
         // Without this the stack only tracks TV/Leanback activities, so the player's
         // startParentView() can't see a phone screen as its caller and falls back to Home.
@@ -142,9 +210,9 @@ public abstract class MobileActivity extends MotherActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        // #47: the bars can come back while we're covered (shade, dialogs); hide them again.
         if (hasFocus) {
-            ImmersiveBars.apply(this);
+            ImmersiveBars.showSystemBars(this);
+            applyKakashiSystemBars();
         }
     }
 

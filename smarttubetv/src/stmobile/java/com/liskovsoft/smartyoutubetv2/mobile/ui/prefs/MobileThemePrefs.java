@@ -43,11 +43,13 @@ public final class MobileThemePrefs {
     }
 
     public static Mode getMode(Context context) {
-        String raw = prefs(context).getString(KEY_MODE, Mode.SYSTEM.name());
+        // Kakashi Edition defaults to Dark ("ANBU Night") on fresh installs; users can still
+        // switch to System or Light anytime in Settings.
+        String raw = prefs(context).getString(KEY_MODE, Mode.DARK.name());
         try {
             return Mode.valueOf(raw);
         } catch (IllegalArgumentException e) {
-            return Mode.SYSTEM;
+            return Mode.DARK;
         }
     }
 

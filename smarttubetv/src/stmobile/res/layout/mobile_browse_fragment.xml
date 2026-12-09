@@ -1,209 +1,372 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Phone Home screen. The DrawerLayout gives the edge-swipe drawer menu:
-    swipe in from the left edge to open, swipe back (or tap a section) to close.
+    Kakashi Edition Phone Home screen (Zero-Sidebar, clean 100% phone-native navigation).
+    Layout:
+      1. Sleek Kakashi Top Bar (Emblem + Title + Saved + Search + Account)
+      2. Scrollable Kakashi Quick-Section Pill Strip (Home, History, Notifications, Music, ...)
+      3. TouchSmoothSwipeRefreshLayout + Feed RecyclerView
+      4. Mini-Player slot docked cleanly above the bottom nav
+      5. 5-Tab Kakashi Bottom Navigation Bar (Home / Shorts / Subs / Playlists / Settings)
 -->
-<androidx.drawerlayout.widget.DrawerLayout
+<LinearLayout
     xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/drawer_layout"
+    android:id="@+id/content_root"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@color/mobile_background">
 
-    <!-- Content -->
+    <!-- Kakashi Tactical Top Bar (no sidebar hamburger clutter) -->
     <LinearLayout
-        android:id="@+id/content_root"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:orientation="vertical"
-        android:background="@color/mobile_background">
+        android:layout_height="56dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="14dp"
+        android:paddingEnd="8dp"
+        android:background="@color/mobile_primary">
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:background="@color/mobile_primary">
+        <ImageView
+            android:id="@+id/btn_brand"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_marginEnd="10dp"
+            android:src="@drawable/ic_brand_logo"
+            android:contentDescription="@string/app_name" />
 
-            <ImageView
-                android:id="@+id/btn_menu"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:scaleType="center"
-                android:src="@drawable/ic_menu_hamburger"
-                android:tint="@color/mobile_text_primary"
-                android:contentDescription="@string/mobile_menu_hint"
-                android:background="?android:attr/selectableItemBackground" />
-
-            <TextView
-                android:id="@+id/toolbar_title"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:layout_marginStart="4dp"
-                android:singleLine="true"
-                android:textColor="@color/mobile_text_primary"
-                android:textSize="18sp" />
-
-            <ImageView
-                android:id="@+id/btn_search"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:padding="16dp"
-                android:scaleType="fitCenter"
-                android:src="@android:drawable/ic_menu_search"
-                android:tint="@color/mobile_text_primary"
-                android:contentDescription="@string/mobile_search_hint"
-                android:background="?android:attr/selectableItemBackground" />
-
-            <!--
-                Account switcher. Mirrors SmartTube TV's title-bar account orb: shows the
-                signed-in account's circular avatar; tap cycles accounts, long-press opens
-                account management. See MobileBrowseFragment.updateAccountIcon().
-            -->
-            <ImageView
-                android:id="@+id/btn_account"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:padding="12dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/browse_title_account"
-                android:tint="@color/mobile_text_primary"
-                android:contentDescription="@string/mobile_account_hint"
-                android:background="?android:attr/selectableItemBackground" />
-        </LinearLayout>
-
-        <FrameLayout
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1">
-
-            <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
-                android:id="@+id/swipe_refresh"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent">
-
-                <androidx.recyclerview.widget.RecyclerView
-                    android:id="@+id/content_list"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:clipToPadding="false"
-                    android:paddingBottom="8dp" />
-            </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
-
-            <ProgressBar
-                android:id="@+id/progress_bar"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:visibility="gone" />
-
-            <LinearLayout
-                android:id="@+id/empty_container"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:orientation="vertical"
-                android:gravity="center_horizontal"
-                android:padding="24dp"
-                android:visibility="gone">
-
-                <TextView
-                    android:id="@+id/empty_message"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:gravity="center"
-                    android:textColor="@color/mobile_text_secondary"
-                    android:textSize="15sp" />
-
-                <Button
-                    android:id="@+id/empty_button"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:visibility="gone" />
-            </LinearLayout>
-        </FrameLayout>
-    </LinearLayout>
-
-    <!-- Drawer menu: scrollable section list + pinned About footer at the bottom. -->
-    <LinearLayout
-        android:layout_width="@dimen/mobile_drawer_width"
-        android:layout_height="match_parent"
-        android:layout_gravity="start"
-        android:orientation="vertical"
-        android:background="@color/mobile_surface"
-        android:clickable="true"
-        android:focusable="true">
-
-        <!-- Brand header: logo + wordmark, pinned above the scrollable section list. -->
-        <LinearLayout
-            android:layout_width="match_parent"
+        <TextView
+            android:id="@+id/toolbar_title"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:paddingTop="16dp"
-            android:paddingBottom="16dp">
-
-            <ImageView
-                android:layout_width="32dp"
-                android:layout_height="32dp"
-                android:src="@drawable/ic_brand_logo"
-                android:contentDescription="@string/app_name" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
-                android:text="@string/app_name"
-                android:textColor="@color/mobile_text_primary"
-                android:textSize="18sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="@color/mobile_divider" />
-
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/section_list"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
             android:layout_weight="1"
-            android:paddingTop="8dp" />
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="@color/mobile_divider" />
-
-        <TextView
-            android:id="@+id/drawer_saved"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:paddingTop="14dp"
-            android:paddingBottom="14dp"
-            android:text="@string/mobile_offline_drawer_entry"
+            android:singleLine="true"
+            android:ellipsize="end"
+            android:text="@string/app_name"
             android:textColor="@color/mobile_text_primary"
-            android:textSize="15sp"
-            android:background="?android:attr/selectableItemBackground" />
+            android:textSize="19sp"
+            android:textStyle="bold"
+            android:letterSpacing="0.01" />
 
-        <TextView
-            android:id="@+id/drawer_about"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:paddingTop="14dp"
-            android:paddingBottom="14dp"
-            android:text="@string/mobile_about_drawer_entry"
-            android:textColor="@color/mobile_text_primary"
-            android:textSize="15sp"
-            android:background="?android:attr/selectableItemBackground" />
+        <ImageView
+            android:id="@+id/btn_offline"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:layout_marginEnd="6dp"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_modern_save"
+            android:tint="@color/mobile_text_primary"
+            android:contentDescription="@string/mobile_offline_drawer_entry"
+            android:background="@drawable/bg_kakashi_search_pill" />
+
+        <ImageView
+            android:id="@+id/btn_search"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:layout_marginEnd="6dp"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:src="@android:drawable/ic_menu_search"
+            android:tint="@color/mobile_text_primary"
+            android:contentDescription="@string/mobile_search_hint"
+            android:background="@drawable/bg_kakashi_search_pill" />
+
+        <ImageView
+            android:id="@+id/btn_account"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:padding="7dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/browse_title_account"
+            android:tint="@color/mobile_text_primary"
+            android:contentDescription="@string/mobile_account_hint"
+            android:background="@drawable/bg_borderless_feedback" />
     </LinearLayout>
 
-</androidx.drawerlayout.widget.DrawerLayout>
+    <!-- Kakashi Quick-Section Pill Strip (replaces the old sidebar cleanly) -->
+    <HorizontalScrollView
+        android:id="@+id/kakashi_section_strip"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/mobile_primary"
+        android:scrollbars="none"
+        android:overScrollMode="never"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/section_pills_container"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="10dp" />
+    </HorizontalScrollView>
+
+    <!-- Subtle brushed-steel hairline divider -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/kakashi_steel_border" />
+
+    <!-- Feed content area -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <com.liskovsoft.smartyoutubetv2.mobile.ui.base.TouchSmoothSwipeRefreshLayout
+            android:id="@+id/swipe_refresh"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/content_list"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingTop="4dp"
+                android:paddingBottom="12dp" />
+        </com.liskovsoft.smartyoutubetv2.mobile.ui.base.TouchSmoothSwipeRefreshLayout>
+
+        <ProgressBar
+            android:id="@+id/progress_bar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/empty_container"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:orientation="vertical"
+            android:gravity="center_horizontal"
+            android:padding="24dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/empty_message"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:textColor="@color/mobile_text_secondary"
+                android:textSize="15sp" />
+
+            <Button
+                android:id="@+id/empty_button"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:layout_marginTop="16dp"
+                android:paddingStart="24dp"
+                android:paddingEnd="24dp"
+                android:background="@drawable/bg_kakashi_nav_pill"
+                android:textColor="@color/brand_accent"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- Docked Mini-Player slot right above the Kakashi In-App Bottom Navigation Bar -->
+    <FrameLayout
+        android:id="@+id/mini_player_slot"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
+
+    <!-- Kakashi In-App Bottom Navigation Bar (one-handed, tap or swipe horizontally) -->
+    <LinearLayout
+        android:id="@+id/kakashi_bottom_nav"
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@drawable/bg_kakashi_bottom_nav"
+        android:paddingStart="6dp"
+        android:paddingEnd="6dp"
+        android:paddingTop="5dp"
+        android:paddingBottom="5dp">
+
+        <!-- Home -->
+        <LinearLayout
+            android:id="@+id/nav_home"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:background="@drawable/bg_borderless_feedback">
+
+            <FrameLayout
+                android:id="@+id/nav_home_pill"
+                android:layout_width="50dp"
+                android:layout_height="30dp"
+                android:gravity="center">
+                <ImageView
+                    android:id="@+id/nav_home_icon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_shorts_nav_home"
+                    android:tint="@color/mobile_text_secondary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/nav_home_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:text="@string/header_home"
+                android:textColor="@color/mobile_text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- Explore (Trending / Gaming / Music — works immediately without sign-in) -->
+        <LinearLayout
+            android:id="@+id/nav_explore"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:background="@drawable/bg_borderless_feedback">
+
+            <FrameLayout
+                android:id="@+id/nav_explore_pill"
+                android:layout_width="50dp"
+                android:layout_height="30dp"
+                android:gravity="center">
+                <ImageView
+                    android:id="@+id/nav_explore_icon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_nav_explore"
+                    android:tint="@color/mobile_text_secondary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/nav_explore_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:text="@string/mobile_nav_explore"
+                android:textColor="@color/mobile_text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- Subscriptions -->
+        <LinearLayout
+            android:id="@+id/nav_subscriptions"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:background="@drawable/bg_borderless_feedback">
+
+            <FrameLayout
+                android:id="@+id/nav_subscriptions_pill"
+                android:layout_width="50dp"
+                android:layout_height="30dp"
+                android:gravity="center">
+                <ImageView
+                    android:id="@+id/nav_subscriptions_icon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_shorts_nav_subs"
+                    android:tint="@color/mobile_text_secondary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/nav_subscriptions_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:text="@string/header_subscriptions"
+                android:textColor="@color/mobile_text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- Playlists / Library -->
+        <LinearLayout
+            android:id="@+id/nav_playlists"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:background="@drawable/bg_borderless_feedback">
+
+            <FrameLayout
+                android:id="@+id/nav_playlists_pill"
+                android:layout_width="50dp"
+                android:layout_height="30dp"
+                android:gravity="center">
+                <ImageView
+                    android:id="@+id/nav_playlists_icon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_shorts_nav_playlists"
+                    android:tint="@color/mobile_text_secondary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/nav_playlists_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:text="@string/mobile_nav_library"
+                android:textColor="@color/mobile_text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- Settings -->
+        <LinearLayout
+            android:id="@+id/nav_settings"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:background="@drawable/bg_borderless_feedback">
+
+            <FrameLayout
+                android:id="@+id/nav_settings_pill"
+                android:layout_width="50dp"
+                android:layout_height="30dp"
+                android:gravity="center">
+                <ImageView
+                    android:id="@+id/nav_settings_icon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_modern_settings"
+                    android:tint="@color/mobile_text_secondary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/nav_settings_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:text="@string/header_settings"
+                android:textColor="@color/mobile_text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

@@ -16,6 +16,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.bumptech.glide.Glide;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.ChannelPresenter;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileCardAvatarPrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
@@ -189,6 +190,8 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         }
         ViewHolder holder = new ViewHolder(view, viewType);
         holder.thumbFrame.getLayoutParams().height = thumbHeight(viewType, mCardWidth);
+        KakashiMotion.clipRounded(holder.thumbFrame, viewType == STYLE_SHORT ? 14f : 12f);
+        KakashiMotion.attachPressScale(view);
         return holder;
     }
 

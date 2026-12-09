@@ -170,6 +170,7 @@
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:orientation="vertical"
+        android:background="#FF0B0F15"
         android:visibility="gone"
         app:layout_constraintTop_toBottomOf="@id/playback_controls_fragment"
         app:layout_constraintStart_toStartOf="parent"
@@ -517,7 +518,7 @@
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:background="#22FFFFFF" />
+            android:background="#FF222D3B" />
 
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/mobile_up_next_list"
@@ -546,10 +547,10 @@
     <LinearLayout
         android:id="@+id/mobile_shorts_nav_bar"
         android:layout_width="0dp"
-        android:layout_height="56dp"
+        android:layout_height="60dp"
         android:orientation="horizontal"
         android:visibility="gone"
-        android:background="#DD000000"
+        android:background="@drawable/bg_kakashi_bottom_nav"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
@@ -562,11 +563,11 @@
             android:orientation="vertical"
             android:gravity="center"
             android:background="?android:attr/selectableItemBackground">
-            <ImageView android:layout_width="30dp" android:layout_height="30dp"
+            <ImageView android:layout_width="22dp" android:layout_height="22dp"
                 android:src="@drawable/ic_shorts_nav_home"/>
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:paddingTop="2dp"
-                android:textSize="11sp" android:text="@string/header_home" android:textColor="@android:color/white"/>
+                android:paddingTop="3dp"
+                android:textSize="11sp" android:text="@string/header_home" android:textColor="#FFE8EEF5"/>
         </LinearLayout>
 
         <LinearLayout
@@ -577,11 +578,11 @@
             android:orientation="vertical"
             android:gravity="center"
             android:background="?android:attr/selectableItemBackground">
-            <ImageView android:layout_width="30dp" android:layout_height="30dp"
-                android:src="@drawable/ic_shorts_nav_shorts"/>
+            <ImageView android:layout_width="22dp" android:layout_height="22dp"
+                android:src="@drawable/ic_nav_explore"/>
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:paddingTop="2dp"
-                android:textSize="11sp" android:text="@string/header_shorts" android:textColor="@android:color/white"/>
+                android:paddingTop="3dp"
+                android:textSize="11sp" android:text="@string/mobile_nav_explore" android:textColor="#FFE8EEF5"/>
         </LinearLayout>
 
         <LinearLayout
@@ -592,11 +593,11 @@
             android:orientation="vertical"
             android:gravity="center"
             android:background="?android:attr/selectableItemBackground">
-            <ImageView android:layout_width="30dp" android:layout_height="30dp"
+            <ImageView android:layout_width="22dp" android:layout_height="22dp"
                 android:src="@drawable/ic_shorts_nav_subs"/>
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:paddingTop="2dp"
-                android:textSize="11sp" android:text="@string/header_subscriptions" android:textColor="@android:color/white"/>
+                android:paddingTop="3dp"
+                android:textSize="11sp" android:text="@string/header_subscriptions" android:textColor="#FFE8EEF5"/>
         </LinearLayout>
 
         <LinearLayout
@@ -607,11 +608,11 @@
             android:orientation="vertical"
             android:gravity="center"
             android:background="?android:attr/selectableItemBackground">
-            <ImageView android:layout_width="30dp" android:layout_height="30dp"
+            <ImageView android:layout_width="22dp" android:layout_height="22dp"
                 android:src="@drawable/ic_shorts_nav_playlists"/>
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:paddingTop="2dp"
-                android:textSize="11sp" android:text="@string/header_playlists" android:textColor="@android:color/white"/>
+                android:paddingTop="3dp"
+                android:textSize="11sp" android:text="@string/header_playlists" android:textColor="#FFE8EEF5"/>
         </LinearLayout>
 
         <LinearLayout
@@ -622,11 +623,11 @@
             android:orientation="vertical"
             android:gravity="center"
             android:background="?android:attr/selectableItemBackground">
-            <ImageView android:layout_width="30dp" android:layout_height="30dp"
+            <ImageView android:layout_width="22dp" android:layout_height="22dp"
                 android:src="@drawable/ic_shorts_nav_you"/>
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:paddingTop="2dp"
-                android:textSize="11sp" android:text="@string/mobile_nav_you" android:textColor="@android:color/white"/>
+                android:paddingTop="3dp"
+                android:textSize="11sp" android:text="@string/mobile_nav_you" android:textColor="#FFE8EEF5"/>
         </LinearLayout>
     </LinearLayout>
 
@@ -656,25 +657,25 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:background="@android:color/black"
+        android:background="@drawable/bg_modern_sheet"
         android:visibility="gone"
         app:layout_constraintBottom_toTopOf="@id/mobile_shorts_nav_bar"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
-        <!-- Drag handle: tap to close. -->
+        <!-- Drag handle: swipe down or tap to close. -->
         <FrameLayout
             android:id="@+id/profile_sheet_handle"
             android:layout_width="match_parent"
-            android:layout_height="26dp"
+            android:layout_height="28dp"
             android:background="?android:attr/selectableItemBackground"
             android:clickable="true"
             android:focusable="true">
             <View
-                android:layout_width="36dp"
+                android:layout_width="40dp"
                 android:layout_height="4dp"
                 android:layout_gravity="center"
-                android:background="#66FFFFFF" />
+                android:background="@drawable/mobile_sheet_handle" />
         </FrameLayout>
 
         <!-- Account header: avatar + name + email -->
@@ -816,25 +817,25 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:background="@android:color/black"
+        android:background="@drawable/bg_modern_sheet"
         android:visibility="gone"
         app:layout_constraintBottom_toTopOf="@id/mobile_shorts_nav_bar"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
-        <!-- Drag handle: tap to close. -->
+        <!-- Drag handle: swipe down or tap to close. -->
         <FrameLayout
             android:id="@+id/playlist_sheet_handle"
             android:layout_width="match_parent"
-            android:layout_height="26dp"
+            android:layout_height="28dp"
             android:background="?android:attr/selectableItemBackground"
             android:clickable="true"
             android:focusable="true">
             <View
-                android:layout_width="36dp"
+                android:layout_width="40dp"
                 android:layout_height="4dp"
                 android:layout_gravity="center"
-                android:background="#66FFFFFF" />
+                android:background="@drawable/mobile_sheet_handle" />
         </FrameLayout>
 
         <TextView
@@ -877,19 +878,18 @@
     </LinearLayout>
 
     <!--
-        Swipe gesture level indicator (#48): icon + level bar, shown while swiping volume
-        (right half) or brightness (left half) in the landscape player. Not interactive.
+        Kakashi Swipe gesture HUD: icon + Chidori bar + live percentage / seek delta readout.
     -->
     <LinearLayout
         android:id="@+id/mobile_swipe_indicator"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:background="@drawable/bg_modern_pill"
+        android:background="@drawable/bg_kakashi_hud_pill"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="16dp"
         android:paddingTop="10dp"
-        android:paddingEnd="20dp"
+        android:paddingEnd="18dp"
         android:paddingBottom="10dp"
         android:visibility="gone"
         app:layout_constraintTop_toTopOf="@id/playback_controls_fragment"
@@ -899,20 +899,30 @@
 
         <ImageView
             android:id="@+id/mobile_swipe_indicator_icon"
-            android:layout_width="24dp"
-            android:layout_height="24dp"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
             android:importantForAccessibility="no"
             android:src="@drawable/ic_swipe_volume" />
 
         <ProgressBar
             android:id="@+id/mobile_swipe_indicator_level"
             style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="140dp"
+            android:layout_width="124dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:max="100"
-            android:progressBackgroundTint="#66FFFFFF"
+            android:progressBackgroundTint="#4DE8EEF5"
             android:progressTint="@color/brand_accent" />
+
+        <TextView
+            android:id="@+id/mobile_swipe_indicator_value"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:textColor="#FFE8EEF5"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 
     <!-- Pinch to zoom label (#85): "Zoomed to fill" / "Original", shown briefly. Not interactive. -->
@@ -921,13 +931,14 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="24dp"
-        android:background="@drawable/bg_modern_pill"
+        android:background="@drawable/bg_kakashi_hud_pill"
         android:paddingStart="16dp"
         android:paddingTop="8dp"
         android:paddingEnd="16dp"
         android:paddingBottom="8dp"
-        android:textColor="#FFFFFFFF"
+        android:textColor="#FFE8EEF5"
         android:textSize="14sp"
+        android:textStyle="bold"
         android:visibility="gone"
         app:layout_constraintTop_toTopOf="@id/playback_controls_fragment"
         app:layout_constraintStart_toStartOf="@id/playback_controls_fragment"

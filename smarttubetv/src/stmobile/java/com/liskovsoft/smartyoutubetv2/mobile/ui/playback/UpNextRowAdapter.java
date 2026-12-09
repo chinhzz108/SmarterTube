@@ -14,6 +14,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.bumptech.glide.Glide;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.VideoCardAdapter;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
@@ -278,6 +279,11 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
 
         Holder(View v) {
             super(v);
+            View thumbFrame = v.findViewById(R.id.row_thumb_frame);
+            if (thumbFrame != null) {
+                KakashiMotion.clipRounded(thumbFrame, 10f);
+            }
+            KakashiMotion.attachPressScale(v);
             thumb = v.findViewById(R.id.row_thumb);
             duration = v.findViewById(R.id.row_duration);
             progress = v.findViewById(R.id.row_progress);

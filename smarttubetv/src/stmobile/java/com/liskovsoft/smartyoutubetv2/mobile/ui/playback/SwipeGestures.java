@@ -13,18 +13,23 @@ import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
+import android.widget.TextView;
 
+import androidx.annotation.Nullable;
+
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
+import java.util.Locale;
+
 /**
- * Swipe gestures in the landscape player (#48): a vertical swipe on the right half changes the
- * media volume, on the left half this window's brightness, with a small level indicator.
+ * Enhanced Kakashi swipe gestures in the landscape player (#48):
+ * - Vertical swipe on the right half: media volume with smooth percentage HUD
+ * - Vertical swipe on the left half: window brightness with smooth percentage HUD
+ * - Horizontal swipe anywhere (controls hidden): smooth scrub-to-seek with live delta + timestamp HUD
  *
- * The player shows its controls the moment a finger goes down (upstream's tickle), so a touch
- * that might become a swipe holds its DOWN back. If it turns into a vertical drag it's a swipe and
- * nothing else sees it; otherwise (a tap, a double tap, a sideways drag) the held DOWN and the
- * rest of the gesture are replayed through the normal touch path, with their original timestamps,
- * so tap-to-show, double-tap seek and Tap to pause behave exactly as before.
+ * Uses zero-jump drag origin (subtracts touch slop on engage), smooth fade/scale HUD transitions,
+ * and subtle haptics at 0% / 100% limits or seek commit.
  */
 final class SwipeGestures {
     /** Re-dispatches an event through the player's normal (non-swipe) touch handling. */
@@ -32,42 +37,79 @@ final class SwipeGestures {
         boolean route(MotionEvent event);
     }
 
+    /** Optional playback seek bridge for horizontal swipe-to-seek in landscape. */
+    interface SeekHost {
+        long getPositionMs();
+        long getDurationMs();
+        void seekTo(long positionMs);
+    }
+
     private static final int IDLE = 0;
     private static final int PENDING = 1;
-    private static final int SWIPING = 2;
-    private static final float FULL_RANGE_FRACTION = 0.8f; // swipe this share of the height for 0 → 100 %
+    private static final int SWIPING_LEVEL = 2;
+    private static final int SWIPING_SEEK = 3;
+    private static final int SWIPING_EXIT_FS = 4;
+
+    private static final int ZONE_LEFT = 0;
+    private static final int ZONE_CENTER = 1;
+    private static final int ZONE_RIGHT = 2;
+
+    private static final float FULL_RANGE_FRACTION = 0.72f; // 0 -> 100% across 72% of viewport height
     private static final float MIN_BRIGHTNESS = 0.01f;
-    private static final int INDICATOR_HIDE_MS = 800;
+    private static final int INDICATOR_HIDE_MS = 750;
+    private static final long MAX_HORIZONTAL_SEEK_SPAN_MS = 90_000L;
+    private static final long MIN_HORIZONTAL_SEEK_SPAN_MS = 30_000L;
+    private static final float EXIT_FS_TRIGGER_DP = 56f;
 
     private final Activity mActivity;
     private final AudioManager mAudio;
     private final View mIndicator;
     private final ImageView mIndicatorIcon;
     private final ProgressBar mIndicatorLevel;
+    @Nullable
+    private final TextView mIndicatorValue;
+    @Nullable
+    private final SeekHost mSeekHost;
     private final int mSlop;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mHideIndicator;
 
     private int mState = IDLE;
     private MotionEvent mDown;
+    private int mZone = ZONE_CENTER;
     private boolean mVolume;
+    private boolean mVolumeAllowed = true;
+    private boolean mBrightnessAllowed = true;
+    @Nullable
+    private View mAreaView;
+    @Nullable
+    private Runnable mExitFullscreenAction;
     private float mStartLevel;
+    private float mOriginX;
+    private float mOriginY;
+    private int mAreaWidth;
     private int mAreaHeight;
+    private long mSeekStartMs;
+    private long mSeekDurationMs;
+    private long mSeekTargetMs;
+    private boolean mHitBoundary;
 
     /** Returns null if the indicator isn't in the player layout. */
-    static SwipeGestures create(Activity activity) {
+    static SwipeGestures create(Activity activity, @Nullable SeekHost seekHost) {
         View indicator = activity.findViewById(R.id.mobile_swipe_indicator);
-        return indicator != null ? new SwipeGestures(activity, indicator) : null;
+        return indicator != null ? new SwipeGestures(activity, indicator, seekHost) : null;
     }
 
-    private SwipeGestures(Activity activity, View indicator) {
+    private SwipeGestures(Activity activity, View indicator, @Nullable SeekHost seekHost) {
         mActivity = activity;
         mAudio = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
         mIndicator = indicator;
         mIndicatorIcon = indicator.findViewById(R.id.mobile_swipe_indicator_icon);
         mIndicatorLevel = indicator.findViewById(R.id.mobile_swipe_indicator_level);
-        mSlop = ViewConfiguration.get(activity).getScaledTouchSlop() * 2;
-        mHideIndicator = () -> mIndicator.setVisibility(View.GONE);
+        mIndicatorValue = indicator.findViewById(R.id.mobile_swipe_indicator_value);
+        mSeekHost = seekHost;
+        mSlop = Math.round(ViewConfiguration.get(activity).getScaledTouchSlop() * 1.15f);
+        mHideIndicator = () -> KakashiMotion.fadeOut(mIndicator, View.GONE, 200);
     }
 
     /** Whether a touch sequence is being held back or swiped. */
@@ -76,12 +118,29 @@ final class SwipeGestures {
     }
 
     /** A DOWN in the swipe area: hold it until the gesture shows what it is. */
-    boolean start(MotionEvent down, View area) {
+    boolean start(MotionEvent down, View area, boolean volumeAllowed, boolean brightnessAllowed,
+                  @Nullable Runnable exitFullscreenAction) {
         reset();
         mDown = MotionEvent.obtain(down);
-        mVolume = down.getX() >= area.getWidth() / 2f;
-        mAreaHeight = area.getHeight();
+        mAreaView = area;
+        mAreaWidth = Math.max(area.getWidth(), 1);
+        mAreaHeight = Math.max(area.getHeight(), 1);
+        float xFrac = down.getX() / (float) mAreaWidth;
+        if (xFrac < 0.30f) {
+            mZone = ZONE_LEFT;
+            mVolume = false;
+        } else if (xFrac > 0.70f) {
+            mZone = ZONE_RIGHT;
+            mVolume = true;
+        } else {
+            mZone = ZONE_CENTER;
+            mVolume = false;
+        }
+        mVolumeAllowed = volumeAllowed;
+        mBrightnessAllowed = brightnessAllowed;
+        mExitFullscreenAction = exitFullscreenAction;
         mState = PENDING;
+        mHitBoundary = false;
         return true;
     }
 
@@ -89,33 +148,105 @@ final class SwipeGestures {
     boolean handle(MotionEvent event, Router router) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_MOVE: {
-                if (mState == SWIPING) {
-                    applyLevel(mStartLevel + (mDown.getY() - event.getY()) / (mAreaHeight * FULL_RANGE_FRACTION));
+                if (mState == SWIPING_LEVEL) {
+                    float delta = (mOriginY - event.getY()) / (mAreaHeight * FULL_RANGE_FRACTION);
+                    applyLevel(mStartLevel + delta);
                     return true;
+                }
+                if (mState == SWIPING_SEEK) {
+                    applyHorizontalSeek(event.getX() - mOriginX);
+                    return true;
+                }
+                if (mState == SWIPING_EXIT_FS) {
+                    float dragY = Math.max(0f, event.getY() - mOriginY);
+                    if (mAreaView != null) {
+                        float density = mActivity.getResources().getDisplayMetrics().density;
+                        float p = Math.min(1f, dragY / (140f * density));
+                        float scale = 1f - 0.07f * p;
+                        mAreaView.animate().cancel();
+                        mAreaView.setScaleX(scale);
+                        mAreaView.setScaleY(scale);
+                        mAreaView.setTranslationY(dragY * 0.28f);
+                    }
+                    return true;
+                }
+                if (mDown == null) {
+                    return false;
                 }
                 float dx = Math.abs(event.getX() - mDown.getX());
                 float dy = Math.abs(event.getY() - mDown.getY());
-                if (dy > mSlop && dy > dx) {
-                    mState = SWIPING;
+                if (dy > mSlop && dy > dx * 1.15f) {
+                    boolean downward = event.getY() > mDown.getY();
+                    if (mZone == ZONE_CENTER) {
+                        if (downward && mExitFullscreenAction != null) {
+                            mState = SWIPING_EXIT_FS;
+                            mOriginY = event.getY();
+                            return true;
+                        }
+                        return replay(event, router);
+                    }
+                    if (mZone == ZONE_RIGHT && !mVolumeAllowed) {
+                        return replay(event, router);
+                    }
+                    if (mZone == ZONE_LEFT && !mBrightnessAllowed) {
+                        return replay(event, router);
+                    }
+                    mState = SWIPING_LEVEL;
+                    mOriginY = event.getY();
                     mStartLevel = currentLevel();
-                    showIndicator(mStartLevel);
+                    showLevelIndicator(mStartLevel);
                     return true;
                 }
-                if (dx > mSlop) {
-                    return replay(event, router); // a sideways drag: not ours
+                if (dx > mSlop && dx > dy * 1.25f) {
+                    if (mSeekHost != null && mSeekHost.getDurationMs() > 0) {
+                        mState = SWIPING_SEEK;
+                        mOriginX = event.getX();
+                        mSeekStartMs = mSeekHost.getPositionMs();
+                        mSeekDurationMs = mSeekHost.getDurationMs();
+                        mSeekTargetMs = mSeekStartMs;
+                        applyHorizontalSeek(0f);
+                        return true;
+                    }
+                    return replay(event, router);
                 }
                 return true;
             }
             case MotionEvent.ACTION_UP:
-                if (mState == SWIPING) {
+                if (mState == SWIPING_LEVEL) {
                     reset();
-                    mHandler.postDelayed(mHideIndicator, INDICATOR_HIDE_MS);
+                    scheduleHide();
                     return true;
                 }
-                return replay(event, router); // a tap (or the second tap of a double tap)
+                if (mState == SWIPING_SEEK) {
+                    long target = mSeekTargetMs;
+                    long start = mSeekStartMs;
+                    reset();
+                    if (mSeekHost != null && Math.abs(target - start) >= 500L) {
+                        KakashiMotion.hapticTick(mIndicator);
+                        mSeekHost.seekTo(target);
+                    }
+                    scheduleHide();
+                    return true;
+                }
+                if (mState == SWIPING_EXIT_FS) {
+                    float dragY = event.getY() - mOriginY;
+                    float density = mActivity.getResources().getDisplayMetrics().density;
+                    Runnable action = mExitFullscreenAction;
+                    View area = mAreaView;
+                    resetAreaTransform(area);
+                    reset();
+                    if (dragY >= EXIT_FS_TRIGGER_DP * density && action != null) {
+                        if (area != null) {
+                            KakashiMotion.hapticTick(area);
+                        }
+                        action.run();
+                    }
+                    return true;
+                }
+                return replay(event, router); // tap (or second tap of double-tap)
             case MotionEvent.ACTION_POINTER_DOWN:
                 if (mState == PENDING) {
-                    return replay(event, router); // multi-touch isn't a swipe
+                    return replay(event, router);
                 }
                 return true;
             case MotionEvent.ACTION_CANCEL:
@@ -126,22 +257,44 @@ final class SwipeGestures {
         }
     }
 
-    /** Drop a held or swiping gesture without replaying it (a pinch took over). */
+    /** Drop a held or swiping gesture without replaying it (e.g. a pinch or 2x hold took over). */
     void cancel() {
-        boolean swiping = mState == SWIPING;
+        boolean swiping = mState == SWIPING_LEVEL || mState == SWIPING_SEEK;
+        if (mState == SWIPING_EXIT_FS) {
+            resetAreaTransform(mAreaView);
+        }
         reset();
         if (swiping) {
-            mHandler.postDelayed(mHideIndicator, INDICATOR_HIDE_MS);
+            scheduleHide();
         }
     }
 
-    /** Hand the held DOWN and this event to the normal touch path. */
+    private static void resetAreaTransform(@Nullable View area) {
+        if (area == null) {
+            return;
+        }
+        area.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .translationY(0f)
+                .setDuration(160)
+                .setInterpolator(KakashiMotion.SMOOTH_DECEL)
+                .start();
+    }
+
+    private void scheduleHide() {
+        mHandler.removeCallbacks(mHideIndicator);
+        mHandler.postDelayed(mHideIndicator, INDICATOR_HIDE_MS);
+    }
+
     private boolean replay(MotionEvent event, Router router) {
         MotionEvent down = mDown;
         mDown = null;
         mState = IDLE;
-        router.route(down);
-        down.recycle();
+        if (down != null) {
+            router.route(down);
+            down.recycle();
+        }
         return router.route(event);
     }
 
@@ -162,35 +315,103 @@ final class SwipeGestures {
         if (window >= 0) {
             return window;
         }
-        // Following the system setting so far: start from it.
         int system = Settings.System.getInt(mActivity.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128);
         return system / 255f;
     }
 
     private void applyLevel(float level) {
-        level = Math.max(0f, Math.min(1f, level));
+        float clamped = Math.max(0f, Math.min(1f, level));
+        boolean atEdge = clamped <= 0.001f || clamped >= 0.999f;
+        if (atEdge && !mHitBoundary) {
+            mHitBoundary = true;
+            KakashiMotion.hapticTick(mIndicator);
+        } else if (!atEdge) {
+            mHitBoundary = false;
+        }
+
         if (mVolume) {
             if (mAudio != null && !(Build.VERSION.SDK_INT >= 21 && mAudio.isVolumeFixed())) {
                 int max = mAudio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-                int index = Math.round(level * max);
+                int index = Math.round(clamped * max);
                 if (index != mAudio.getStreamVolume(AudioManager.STREAM_MUSIC)) {
-                    mAudio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0); // our own indicator, no system UI
+                    mAudio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0);
                 }
-                level = max > 0 ? (float) index / max : level;
+                clamped = max > 0 ? (float) index / max : clamped;
             }
         } else {
             WindowManager.LayoutParams attrs = mActivity.getWindow().getAttributes();
-            attrs.screenBrightness = Math.max(MIN_BRIGHTNESS, level);
+            attrs.screenBrightness = Math.max(MIN_BRIGHTNESS, clamped);
             mActivity.getWindow().setAttributes(attrs);
         }
-        showIndicator(level);
+        showLevelIndicator(clamped);
     }
 
-    private void showIndicator(float level) {
+    private void applyHorizontalSeek(float dx) {
+        long span = Math.max(MIN_HORIZONTAL_SEEK_SPAN_MS,
+                Math.min(MAX_HORIZONTAL_SEEK_SPAN_MS, mSeekDurationMs / 2L));
+        long deltaMs = Math.round((dx / (float) mAreaWidth) * span);
+        mSeekTargetMs = Math.max(0L, Math.min(mSeekDurationMs, mSeekStartMs + deltaMs));
+        long appliedDeltaSec = (mSeekTargetMs - mSeekStartMs) / 1000L;
+
         mHandler.removeCallbacks(mHideIndicator);
+        mIndicatorIcon.setVisibility(View.GONE);
+        mIndicatorLevel.setVisibility(View.VISIBLE);
+        mIndicatorLevel.setProgress(mSeekDurationMs > 0
+                ? (int) (100L * mSeekTargetMs / mSeekDurationMs) : 0);
+        if (mIndicatorValue != null) {
+            String sign = appliedDeltaSec >= 0 ? "+" : "-";
+            long absSec = Math.abs(appliedDeltaSec);
+            String deltaLabel = sign + formatTime(absSec * 1000L);
+            mIndicatorValue.setText(deltaLabel + "  •  " + formatTime(mSeekTargetMs));
+            mIndicatorValue.setVisibility(View.VISIBLE);
+        }
+        revealIndicator();
+    }
+
+    private void showLevelIndicator(float level) {
+        mHandler.removeCallbacks(mHideIndicator);
+        int pct = Math.round(level * 100);
+        mIndicatorIcon.setVisibility(View.VISIBLE);
         mIndicatorIcon.setImageResource(mVolume ? R.drawable.ic_swipe_volume : R.drawable.ic_swipe_brightness);
-        mIndicatorLevel.setProgress(Math.round(level * 100));
-        mIndicator.setVisibility(View.VISIBLE);
+        mIndicatorLevel.setVisibility(View.VISIBLE);
+        mIndicatorLevel.setProgress(pct);
+        if (mIndicatorValue != null) {
+            mIndicatorValue.setText(pct + "%");
+            mIndicatorValue.setVisibility(View.VISIBLE);
+        }
+        revealIndicator();
+    }
+
+    private void revealIndicator() {
         mIndicator.bringToFront();
+        if (mIndicator.getVisibility() != View.VISIBLE) {
+            mIndicator.animate().cancel();
+            mIndicator.setAlpha(0f);
+            mIndicator.setScaleX(0.92f);
+            mIndicator.setScaleY(0.92f);
+            mIndicator.setVisibility(View.VISIBLE);
+            mIndicator.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(140)
+                    .setInterpolator(KakashiMotion.SMOOTH_DECEL)
+                    .start();
+        } else if (mIndicator.getAlpha() < 0.99f) {
+            mIndicator.animate().cancel();
+            mIndicator.setAlpha(1f);
+            mIndicator.setScaleX(1f);
+            mIndicator.setScaleY(1f);
+        }
+    }
+
+    private static String formatTime(long ms) {
+        long total = Math.max(0L, ms / 1000L);
+        long h = total / 3600L;
+        long m = (total % 3600L) / 60L;
+        long s = total % 60L;
+        return h > 0
+                ? String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s)
+                : String.format(Locale.ROOT, "%d:%02d", m, s);
     }
 }

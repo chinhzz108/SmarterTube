@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Translucent disc behind the centred player buttons (#46) so they read over bright video. -->
 <ripple xmlns:android="http://schemas.android.com/apk/res/android"
-    android:color="#40FFFFFF">
+    android:color="#5938BDF8">
     <item>
         <shape android:shape="oval">
-            <solid android:color="#59000000" />
+            <solid android:color="#800B0F15" />
+            <stroke
+                android:width="1dp"
+                android:color="#408F9EB2" />
         </shape>
     </item>
 </ripple>

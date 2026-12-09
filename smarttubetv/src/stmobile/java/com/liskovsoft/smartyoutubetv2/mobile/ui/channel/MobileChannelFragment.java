@@ -256,8 +256,9 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
                 mSubscribed ? R.drawable.bg_subscribe_pill_active : R.drawable.bg_subscribe_pill);
         mSubscribeButton.setPadding(left, top, right, bottom);
 
-        mSubscribeButton.setTextColor(getResources().getColor(
-                mSubscribed ? R.color.mobile_text_secondary : R.color.brand_accent_on));
+        mSubscribeButton.setTextColor(mSubscribed
+                ? getResources().getColor(R.color.mobile_text_secondary)
+                : 0xFFFFFFFF);
     }
 
     private void toggleSubscribe() {
@@ -491,6 +492,9 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
     }
 
     private void appendTab(VideoGroup group) {
+        if (group == null || group.isShorts()) {
+            return; // TubeTube: Shorts removed.
+        }
         mTabsAdapter.appendGroup(group);
         maybeResolveSubscribedState(group);
         maybePickSortTab(group);
@@ -597,7 +601,7 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
                 chip.setPadding(padH, padV, padH, padV);
                 chip.setSelected(selected);
                 chip.setTextColor(getResources().getColor(
-                        selected ? R.color.mobile_background : R.color.mobile_text_primary));
+                        selected ? R.color.brand_accent_on : R.color.mobile_text_primary));
                 chip.setOnClickListener(c -> onSortChipClicked(idx));
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);

@@ -3,6 +3,7 @@ package com.liskovsoft.smartyoutubetv2.mobile.ui.browse;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 
@@ -11,8 +12,11 @@ import androidx.core.content.ContextCompat;
 
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.SettingsItem;
 import com.liskovsoft.smartyoutubetv2.mobile.notifications.NotificationPollWorker;
+import com.liskovsoft.smartyoutubetv2.mobile.offline.MobileOfflineActivity;
+import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineSupport;
 import com.liskovsoft.smartyoutubetv2.mobile.stats.StatsDialogs;
 import com.liskovsoft.smartyoutubetv2.mobile.stats.StatsReporter;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.about.MobileAboutActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileCardAvatarPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileNotificationPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobilePlayerStylePrefs;
@@ -101,6 +105,18 @@ final class MobileSettingsRows {
                 }
                 items.add(item);
             }
+        }
+        if (context != null) {
+            if (OfflineSupport.isSupported()) {
+                items.add(new SettingsItem(
+                        context.getString(R.string.mobile_offline_drawer_entry),
+                        () -> context.startActivity(new Intent(context, MobileOfflineActivity.class)),
+                        R.drawable.ic_modern_save));
+            }
+            items.add(new SettingsItem(
+                    context.getString(R.string.mobile_about_drawer_entry),
+                    () -> context.startActivity(new Intent(context, MobileAboutActivity.class)),
+                    R.drawable.ic_brand_logo));
         }
         return items;
     }

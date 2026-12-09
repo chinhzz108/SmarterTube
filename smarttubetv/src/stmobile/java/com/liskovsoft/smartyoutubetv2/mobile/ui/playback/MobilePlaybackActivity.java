@@ -20,6 +20,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.app.views.BrowseView;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.ImmersiveBars;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerPolicy;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerState;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerTasks;
@@ -136,9 +137,13 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
         PlaybackPresenter presenter = PlaybackPresenter.instance(this);
         Video video = presenter.getVideo();
+        boolean shorts = video != null && video.isShorts;
+        if (!shorts && getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            toggleFullscreen(); // Back leaves landscape full-screen back to portrait first (like YouTube)
+            return;
+        }
         boolean enabled = MobilePlayerStylePrefs.isMiniPlayerEnabled(this);
         boolean hasVideo = video != null;
-        boolean shorts = video != null && video.isShorts;
         boolean engine = presenter.isEngineInitialized();
         boolean minimise = MiniPlayerPolicy.shouldMinimise(enabled, hasVideo, shorts, false, engine);
         if (!minimise && pipMode && !shorts) {
@@ -172,6 +177,29 @@ public class MobilePlaybackActivity extends PlaybackActivity {
      * screens then show the bar. With no browse task (opened by a link) Home is started instead.
      */
     private void minimise() {
+        minimiseWithVelocity(0f);
+    }
+
+    /**
+     * Triggered by an interactive swipe-down drag on the portrait video: continues sliding smoothly
+     * from the current dragged offset with velocity-scaled duration, minimizing into the mini-player
+     * (or closing cleanly if the mini-player is turned off).
+     */
+    public void minimiseOrCloseFromDrag(float velocityY) {
+        PlaybackPresenter presenter = PlaybackPresenter.instance(this);
+        Video video = presenter.getVideo();
+        boolean enabled = MobilePlayerStylePrefs.isMiniPlayerEnabled(this);
+        boolean hasVideo = video != null;
+        boolean shorts = video != null && video.isShorts;
+        boolean engine = presenter.isEngineInitialized();
+        if (MiniPlayerPolicy.shouldMinimise(enabled, hasVideo, shorts, false, engine)) {
+            minimiseWithVelocity(velocityY);
+        } else {
+            slideDownWithVelocity(velocityY, this::finishReally);
+        }
+    }
+
+    private void minimiseWithVelocity(float velocityY) {
         if (mSlidingDown) {
             return; // a second Back during the slide
         }
@@ -180,7 +208,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
             mMobileFragment.blockEngine(true);
         }
         getViewManager().removeTop(this);
-        slideDownThen(() -> {
+        slideDownWithVelocity(velocityY, () -> {
             boolean moved = MiniPlayerTasks.bringBrowseForward(this);
             Log.d(TAG_MINI, "minimise(): fragment=" + (mMobileFragment != null) + " browseTaskMoved=" + moved
                     + (moved ? "" : " -> starting Home"));
@@ -191,51 +219,91 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         });
     }
 
-    private static final long SLIDE_MS = 220;
+    private static final long SLIDE_MS = 230;
     private boolean mSlidingDown;
     private boolean mSlideUpPending;
 
     /**
-     * The system task animation (a sideways slide on Samsung / WM Shell) can't be replaced by an
-     * app, so the player slides itself down off screen first, and the task switch then only shows
-     * the browse screen arriving (#96).
+     * Content container used for slide-down/slide-up player transitions. Animating android.R.id.content
+     * instead of DecorView keeps Android system bars rock-solid during drag and prevents Android 14/15
+     * from dropping ViewPropertyAnimator frames when resuming a parked task from Mini-Player.
      */
-    private void slideDownThen(Runnable then) {
-        View decor = getWindow().getDecorView();
-        int height = decor.getHeight();
+    public View getSlideTarget() {
+        View content = findViewById(android.R.id.content);
+        return content != null ? content : getWindow().getDecorView();
+    }
+
+    /**
+     * Slides the player smoothly off screen from its current translationY (supports both Back press
+     * from 0 and interactive swipe-down continuation), then runs {@code then}.
+     */
+    private void slideDownWithVelocity(float velocityY, Runnable then) {
+        View target = getSlideTarget();
+        int height = target.getHeight();
         if (height <= 0 || mSlidingDown) {
             then.run();
             return;
         }
         mSlidingDown = true;
-        decor.animate().cancel();
-        decor.animate().translationY(height).setDuration(SLIDE_MS)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator())
+        float currentY = target.getTranslationY();
+        long dur = velocityY > 200f
+                ? KakashiMotion.computeFlingDurationMs(Math.max(0f, height - currentY), velocityY, 120, 230)
+                : SLIDE_MS;
+        target.animate().cancel();
+        target.animate()
+                .translationY(height)
+                .alpha(0.6f)
+                .setDuration(dur)
+                .setInterpolator(KakashiMotion.DECEL_QUINT)
                 .withEndAction(() -> {
                     mSlidingDown = false;
+                    target.setAlpha(1f);
                     then.run();
                 }).start();
     }
 
     /** Play the entry slide-up once, when the bar asked to expand (see onNewIntent / onResume). */
     private void slideUpIfRequested() {
-        View decor = getWindow().getDecorView();
-        decor.animate().cancel();
-        int height = decor.getHeight();
-        if (mSlideUpPending && height > 0) {
-            decor.setTranslationY(height);
-            decor.animate().translationY(0).setDuration(SLIDE_MS)
-                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        View target = getSlideTarget();
+        target.animate().cancel();
+        target.setAlpha(1f);
+        target.setScaleX(1f);
+        target.setScaleY(1f);
+        if (mSlideUpPending) {
+            mSlideUpPending = false;
+            target.setTranslationY(0f);
+            target.post(() -> {
+                int h = target.getHeight();
+                if (h <= 0) {
+                    target.setTranslationY(0f);
+                    target.setAlpha(1f);
+                    return;
+                }
+                target.setTranslationY(h * 0.28f);
+                target.setAlpha(0.85f);
+                target.animate()
+                        .translationY(0f)
+                        .alpha(1f)
+                        .setDuration(220)
+                        .setInterpolator(KakashiMotion.SMOOTH_DECEL)
+                        .withEndAction(() -> {
+                            target.setTranslationY(0f);
+                            target.setAlpha(1f);
+                        })
+                        .start();
+            });
         } else {
-            decor.setTranslationY(0);
+            target.setTranslationY(0f);
         }
-        mSlideUpPending = false;
     }
 
     private void resetSlide() {
-        View decor = getWindow().getDecorView();
-        decor.animate().cancel();
-        decor.setTranslationY(0);
+        View target = getSlideTarget();
+        target.animate().cancel();
+        target.setTranslationY(0f);
+        target.setScaleX(1f);
+        target.setScaleY(1f);
+        target.setAlpha(1f);
         mSlidingDown = false;
     }
 
@@ -494,28 +562,47 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     private void watchSystemBars() {
         View decor = getWindow().getDecorView();
         decor.setOnSystemUiVisibilityChangeListener(visibility -> {
-            if ((visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0 && hasWindowFocus()) {
+            if (isFullscreenPlayer() && (visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0 && hasWindowFocus()) {
                 decor.removeCallbacks(mReassertFullscreen);
                 decor.postDelayed(mReassertFullscreen, REHIDE_DELAY_MS);
             }
         });
     }
 
-    private void reapplyFullscreen() {
-        if (!isInPipMode()) {
-            ImmersiveBars.apply(this);
+    /** True only when watching edge-to-edge fullscreen video (landscape or upright fullscreen). */
+    public boolean isFullscreenPlayer() {
+        if (isInPipMode()) {
+            return false;
+        }
+        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        boolean uprightFull = mMobileFragment != null && mMobileFragment.isUprightFullscreen();
+        return landscape || uprightFull;
+    }
+
+    public void reapplyFullscreen() {
+        if (isInPipMode()) {
+            return;
+        }
+        if (isFullscreenPlayer()) {
+            ImmersiveBars.applyFullscreenPlayer(this);
+        } else {
+            ImmersiveBars.showSystemBars(this);
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                getWindow().setStatusBarColor(0xFF0B0F15);
+                getWindow().setNavigationBarColor(0xFF0B0F15);
+            }
         }
     }
 
     private void reassertFullscreen() {
-        if (!isInPipMode()) {
-            ImmersiveBars.reassert(this);
+        if (!isInPipMode() && isFullscreenPlayer()) {
+            ImmersiveBars.reassertFullscreenPlayer(this);
         }
     }
 
     @Override
     protected void onPause() {
-        getWindow().getDecorView().animate().cancel(); // never leave a slide running while paused
+        getSlideTarget().animate().cancel(); // never leave a slide running while paused
         super.onPause();
         stopOrientationWatch();
     }

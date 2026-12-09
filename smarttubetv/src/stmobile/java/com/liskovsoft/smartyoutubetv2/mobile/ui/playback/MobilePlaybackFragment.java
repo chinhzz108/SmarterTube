@@ -13,6 +13,7 @@ import android.text.style.ClickableSpan;
 import android.view.GestureDetector;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
@@ -57,6 +58,9 @@ import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerState;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.utils.AppDialogUtil;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.CutoutGuard;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SheetDragDismissHelper;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SwipePhysicsPolicy;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.TextLinks;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.MobileSettingsActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobilePlayerStylePrefs;
@@ -182,7 +186,13 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         revealShortsChrome();
     };
     private boolean mShortsSwipeDragging;
-    private int     mDragThresholdPx; // initialised to 15dp in initShortsViews
+    private float   mShortsDragOriginY;
+    private boolean mShortsHasNext = true;
+    private boolean mShortsHasPrev = true;
+    private VelocityTracker mShortsVelocity;
+    private int     mDragThresholdPx; // initialised to scaled touchSlop in initShortsViews
+    private SheetDragDismissHelper mProfileSheetDrag;
+    private SheetDragDismissHelper mPlaylistSheetDrag;
     // Non-Shorts: the current gesture started on empty video while the controls were showing.
     private boolean mOverlayTapCandidate;
 
@@ -194,10 +204,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private String  mSwipeFromVideoId;
     private static final int SHORTS_FRAME_POLL_MS = 50;
     private static final int SHORTS_FRAME_TIMEOUT_MS = 2500;
-    // Tint applied to the rail like/dislike icon when active (YouTube blue).
+    // Tint applied to active like/dislike buttons (Kakashi Chidori cyan).
     /** Room kept above the nav bar for the Shorts seek bar (and its thumb). */
     private static final int SHORTS_SEEK_BAR_CLEARANCE_DP = 14;
-    private static final int SHORTS_ACTIVE_TINT = 0xFF3EA6FF;
+    private static final int SHORTS_ACTIVE_TINT = 0xFF38BDF8;
     // Height kept below a fitted Shorts strip for the info bar (padding + 2-line title + channel).
     private static final int SHORTS_INFO_BAR_RESERVE_DP = 112;
 
@@ -392,8 +402,20 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mChromeHandler.removeCallbacks(mShortsLoopTimeout);
         if (mModernChrome != null) mModernChrome.stop();
         if (mHoldSpeed != null) mHoldSpeed.release();
+        recycleVelocityTrackers();
         mAwaitingShortsFrame = false;
         mAwaitingShortsLoop = false;
+    }
+
+    private void recycleVelocityTrackers() {
+        if (mShortsVelocity != null) {
+            mShortsVelocity.recycle();
+            mShortsVelocity = null;
+        }
+        if (mStripVelocity != null) {
+            mStripVelocity.recycle();
+            mStripVelocity = null;
+        }
     }
 
     // ---- Live chat (read-only) -------------------------------------------------------------
@@ -548,6 +570,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (mUprightFullscreen != on) {
             mUprightFullscreen = on;
             applyMobileLayout();
+            Activity act = getActivity();
+            if (act instanceof MobilePlaybackActivity) {
+                ((MobilePlaybackActivity) act).reapplyFullscreen();
+            }
         }
     }
 
@@ -725,7 +751,14 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private void syncPortraitSubscribe(boolean subscribed) {
         if (mPortraitSubscribeBtn != null) {
             mPortraitSubscribeBtn.setText(subscribed ? R.string.subscribed_to_channel : R.string.action_subscribe);
-            mPortraitSubscribeBtn.setTextColor(subscribed ? 0xFFAAAAAA : 0xFFFFFFFF);
+            int l = mPortraitSubscribeBtn.getPaddingLeft();
+            int t = mPortraitSubscribeBtn.getPaddingTop();
+            int r = mPortraitSubscribeBtn.getPaddingRight();
+            int b = mPortraitSubscribeBtn.getPaddingBottom();
+            mPortraitSubscribeBtn.setBackgroundResource(
+                    subscribed ? R.drawable.bg_mobile_panel_pill : R.drawable.bg_subscribe_pill);
+            mPortraitSubscribeBtn.setPadding(l, t, r, b);
+            mPortraitSubscribeBtn.setTextColor(subscribed ? 0xFF8F9EB2 : 0xFFFFFFFF);
         }
         updateBellButton(PlaybackPresenter.instance(getContext()).getVideo());
     }
@@ -1015,7 +1048,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
         List<Video> result = new ArrayList<>(videos.size());
         for (Video video : videos) {
-            if (video != null && !current.videoId.equals(video.videoId)) {
+            if (video != null && !video.isShorts && !current.videoId.equals(video.videoId)) {
                 result.add(video);
             }
         }
@@ -1065,9 +1098,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             return handleShortsTouchEvent(event);
         }
 
-        // Portrait strip (#62): in the phone-style (Modern / Tap to pause) players a swipe up on
-        // the video goes full-screen, like the YouTube app. Classic has the panel button instead.
-        if (mLayoutState == 1 && mStyle.isModern() && handleStripSwipeUp(event, playerView)) {
+        // Portrait strip: interactive vertical drag — drag down to smoothly minimize into the
+        // Mini-Player (following the thumb 1:1), drag up (Modern styles) to enter fullscreen.
+        if (mLayoutState == 1 && handleStripVerticalDrag(event, playerView)) {
             return true;
         }
 
@@ -1083,14 +1116,19 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             }
         }
 
-        // Landscape swipe gestures (#48): a touch that may become a volume/brightness swipe is held
-        // back, then either swiped or replayed through the paths below.
+        // Landscape swipe gestures (#48 + horizontal seek + center swipe-down to exit fullscreen).
         if (mSwipe != null && !mReplayingTouch) {
             if (mSwipe.isActive()) {
                 return mSwipe.handle(event, this::replayTouch);
             }
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN && swipeCanStart(event, playerView)) {
-                return mSwipe.start(event, playerView);
+                boolean brightnessAllowed = mSwipeEnabled
+                        && MobilePlayerStylePrefs.isBrightnessSwipeEnabled(requireContext());
+                Activity host = getActivity();
+                Runnable exitFs = host instanceof MobilePlaybackActivity
+                        ? ((MobilePlaybackActivity) host)::toggleFullscreen
+                        : null;
+                return mSwipe.start(event, playerView, mSwipeEnabled, brightnessAllowed, exitFs);
             }
         }
 
@@ -1111,61 +1149,205 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     private float mStripDownX;
     private float mStripDownY;
+    private float mStripOriginY;
     private boolean mStripDownInVideo;
+    private boolean mStripDragging;
+    private int mStripDragDir; // +1 = down (minimize), -1 = up (fullscreen)
+    private VelocityTracker mStripVelocity;
 
     /**
-     * Watches touches on the 16:9 strip without consuming them (taps keep working); a clear
-     * upward swipe that started on the video enters full-screen (#62). Returns true only for the
-     * ACTION_UP that completes such a swipe.
+     * Interactive portrait video drag:
+     * - Drag DOWN on the 16:9 video -> whole player follows thumb with soft scale/fade -> releases smoothly into Mini-Player
+     * - Drag UP on the 16:9 video (Modern styles) -> subtle lift -> releases smoothly into Fullscreen
+     * Never steals taps, double-taps, seek bar scrubs, or button presses.
      */
-    private boolean handleStripSwipeUp(MotionEvent event, View playerView) {
+    private boolean handleStripVerticalDrag(MotionEvent event, View playerView) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            return false;
+        }
+        float density = getResources().getDisplayMetrics().density;
         switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                mStripDownX = event.getX();
-                mStripDownY = event.getY();
-                mStripDownInVideo = !isInPipMode() && event.getY() <= playerView.getBottom();
+            case MotionEvent.ACTION_DOWN: {
+                if (mStripVelocity != null) {
+                    mStripVelocity.recycle();
+                    mStripVelocity = null;
+                }
+                mStripDownX = event.getRawX();
+                mStripDownY = event.getRawY();
+                mStripDragging = false;
+                mStripDragDir = 0;
+                boolean inVideo = !isInPipMode() && event.getY() <= playerView.getBottom();
+                // Don't hijack drag gestures starting directly on visible buttons or the seek bar.
+                boolean onControl = inVideo && isOverlayShown()
+                        && hitsPlayerControl(activity.getWindow().getDecorView(),
+                                event.getRawX(), event.getRawY(),
+                                playerView.getWidth() * playerView.getHeight() / 2);
+                mStripDownInVideo = inVideo && !onControl;
+                if (mStripDownInVideo) {
+                    mStripVelocity = VelocityTracker.obtain();
+                    addRawVelocity(mStripVelocity, event);
+                }
                 return false;
-            case MotionEvent.ACTION_UP: {
-                boolean candidate = mStripDownInVideo;
-                mStripDownInVideo = false;
-                if (!candidate) return false;
-                float dy = event.getY() - mStripDownY;
-                float dx = event.getX() - mStripDownX;
-                float minDy = 48 * getResources().getDisplayMetrics().density;
-                if (-dy > minDy && -dy > 2 * Math.abs(dx)
-                        && getActivity() instanceof MobilePlaybackActivity) {
-                    ((MobilePlaybackActivity) getActivity()).toggleFullscreen();
+            }
+
+            case MotionEvent.ACTION_MOVE: {
+                if (!mStripDownInVideo) {
+                    return false;
+                }
+                if (mStripVelocity != null) {
+                    addRawVelocity(mStripVelocity, event);
+                }
+                float dx = event.getRawX() - mStripDownX;
+                float dy = event.getRawY() - mStripDownY;
+                if (!mStripDragging) {
+                    if (Math.abs(dy) < mDragThresholdPx && Math.abs(dx) < mDragThresholdPx) {
+                        return false;
+                    }
+                    if (Math.abs(dx) > Math.abs(dy) * 0.85f) {
+                        // Horizontal motion (e.g. accidental scrub) — abort vertical drag watch.
+                        mStripDownInVideo = false;
+                        return false;
+                    }
+                    if (dy > mDragThresholdPx) {
+                        mStripDragging = true;
+                        mStripDragDir = 1;
+                        mStripOriginY = event.getRawY();
+                        dispatchCancelToTree(event);
+                    } else if (-dy > mDragThresholdPx && mStyle.isModern()) {
+                        mStripDragging = true;
+                        mStripDragDir = -1;
+                        mStripOriginY = event.getRawY();
+                        dispatchCancelToTree(event);
+                    } else {
+                        return false;
+                    }
+                }
+                if (mStripDragging) {
+                    float dragY = event.getRawY() - mStripOriginY;
+                    View target = activity instanceof MobilePlaybackActivity
+                            ? ((MobilePlaybackActivity) activity).getSlideTarget()
+                            : activity.getWindow().getDecorView();
+                    if (mStripDragDir > 0) {
+                        float visualY = dragY >= 0f
+                                ? dragY
+                                : KakashiMotion.applyRubberBand(dragY, 32f * density);
+                        int h = Math.max(target.getHeight(), 1);
+                        float progress = Math.max(0f, Math.min(1f, visualY / (h * 0.65f)));
+                        target.animate().cancel();
+                        target.setTranslationY(visualY);
+                        float scale = 1f - 0.06f * progress;
+                        target.setScaleX(scale);
+                        target.setScaleY(scale);
+                        target.setAlpha(1f - 0.25f * progress);
+                    } else {
+                        // Upward pull toward fullscreen: subtle tactile zoom lift on video strip.
+                        float pull = dragY < 0f
+                                ? KakashiMotion.applyRubberBand(-dragY, 64f * density)
+                                : 0f;
+                        float p = Math.min(1f, pull / (64f * density));
+                        playerView.animate().cancel();
+                        playerView.setScaleX(1f + 0.045f * p);
+                        playerView.setScaleY(1f + 0.045f * p);
+                    }
                     return true;
                 }
                 return false;
             }
-            case MotionEvent.ACTION_CANCEL:
+
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                boolean wasDragging = mStripDragging;
+                int dir = mStripDragDir;
+                float dragY = event.getRawY() - mStripOriginY;
+                float vy = 0f;
+                if (mStripVelocity != null) {
+                    addRawVelocity(mStripVelocity, event);
+                    mStripVelocity.computeCurrentVelocity(1000);
+                    vy = mStripVelocity.getYVelocity();
+                    mStripVelocity.recycle();
+                    mStripVelocity = null;
+                }
                 mStripDownInVideo = false;
-                return false;
+                mStripDragging = false;
+                mStripDragDir = 0;
+
+                if (!wasDragging) {
+                    return false;
+                }
+                View target = activity instanceof MobilePlaybackActivity
+                        ? ((MobilePlaybackActivity) activity).getSlideTarget()
+                        : activity.getWindow().getDecorView();
+                int action = event.getActionMasked() == MotionEvent.ACTION_UP
+                        ? SwipePhysicsPolicy.decidePortraitVideoDrag(dragY, vy, Math.max(playerView.getHeight(), 1), density)
+                        : SwipePhysicsPolicy.VIDEO_DRAG_NONE;
+
+                if (dir > 0 && action == SwipePhysicsPolicy.VIDEO_DRAG_MINIMIZE
+                        && activity instanceof MobilePlaybackActivity) {
+                    KakashiMotion.hapticTick(playerView);
+                    ((MobilePlaybackActivity) activity).minimiseOrCloseFromDrag(vy);
+                } else if (dir < 0 && action == SwipePhysicsPolicy.VIDEO_DRAG_FULLSCREEN
+                        && activity instanceof MobilePlaybackActivity) {
+                    playerView.animate().scaleX(1f).scaleY(1f).setDuration(140)
+                            .setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
+                    KakashiMotion.hapticTick(playerView);
+                    ((MobilePlaybackActivity) activity).toggleFullscreen();
+                } else {
+                    // Spring smoothly back to resting layout.
+                    target.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                            .setDuration(210).setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
+                    playerView.animate().scaleX(1f).scaleY(1f)
+                            .setDuration(180).setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
+                }
+                return true;
+            }
+
             default:
                 return false;
         }
     }
 
+    private void dispatchCancelToTree(MotionEvent event) {
+        Activity activity = getActivity();
+        if (activity == null) return;
+        MotionEvent cancel = MotionEvent.obtain(event);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        activity.getWindow().superDispatchTouchEvent(cancel);
+        cancel.recycle();
+    }
+
+    private static void addRawVelocity(VelocityTracker tracker, MotionEvent event) {
+        MotionEvent copy = MotionEvent.obtain(event);
+        copy.setLocation(event.getRawX(), event.getRawY());
+        tracker.addMovement(copy);
+        copy.recycle();
+    }
+
     /**
      * Swipes start only in the landscape full-screen player with the controls hidden, and not near
      * an edge, where the system's own swipes (notification shade, back gesture) live.
+     * Note: left half is allowed even in "Volume only" mode so horizontal swipe-to-seek works
+     * smoothly across the whole screen (brightness vertical swipe is gated inside SwipeGestures).
      */
     private boolean swipeCanStart(MotionEvent down, View playerView) {
-        if (!mSwipeEnabled || mLayoutState != 0 || isInPipMode() || isOverlayShown()
+        if (mLayoutState != 0 || isInPipMode() || isOverlayShown()
                 || getResources().getConfiguration().orientation != Configuration.ORIENTATION_LANDSCAPE) {
             return false;
         }
         float density = getResources().getDisplayMetrics().density;
-        float edgeX = 32 * density;
-        float edgeY = 48 * density;
-        boolean volumeSide = down.getX() >= playerView.getWidth() / 2f;
-        if (!volumeSide && !MobilePlayerStylePrefs.isBrightnessSwipeEnabled(requireContext())) {
-            return false; // "Volume only": the left half behaves as if swipes were off
-        }
+        float edgeX = 28 * density;
+        float edgeY = 40 * density;
         return down.getX() > edgeX && down.getX() < playerView.getWidth() - edgeX
                 && down.getY() > edgeY && down.getY() < playerView.getHeight() - edgeY;
     }
+
+    private final SwipeGestures.SeekHost mSwipeSeekHost = new SwipeGestures.SeekHost() {
+        @Override public long getPositionMs() { return MobilePlaybackFragment.this.getPositionMs(); }
+        @Override public long getDurationMs() { return MobilePlaybackFragment.this.getDurationMs(); }
+        @Override public void seekTo(long positionMs) {
+            MobilePlaybackFragment.this.setPositionMs(positionMs);
+        }
+    };
 
     /** Pinch to zoom works in the landscape full-screen player, controls showing or not. */
     private boolean pinchCanWatch() {
@@ -1263,6 +1445,8 @@ public class MobilePlaybackFragment extends PlaybackFragment {
      * touch lands on the transparent overlay grid, and the double-tap adapter is off while the
      * overlay shows.
      */
+    private boolean mOverlaySwipeExitCandidate;
+
     private boolean handleOverlayShownTouch(MotionEvent event, View playerView) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
@@ -1270,23 +1454,51 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                         && !hitsPlayerControl(requireActivity().getWindow().getDecorView(),
                                 event.getRawX(), event.getRawY(),
                                 playerView.getWidth() * playerView.getHeight() / 2);
+                mOverlaySwipeExitCandidate = mOverlayTapCandidate && mLayoutState == 0 && !isInPipMode();
                 mSwipeRawStartX = event.getX();
                 mSwipeRawStartY = event.getY();
                 mTouchDownTime = android.os.SystemClock.uptimeMillis();
                 return false;
 
-            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_MOVE: {
+                float dx = event.getX() - mSwipeRawStartX;
+                float dy = event.getY() - mSwipeRawStartY;
                 if (mOverlayTapCandidate
-                        && (Math.abs(event.getX() - mSwipeRawStartX) > mDragThresholdPx
-                            || Math.abs(event.getY() - mSwipeRawStartY) > mDragThresholdPx)) {
+                        && (Math.abs(dx) > mDragThresholdPx || Math.abs(dy) > mDragThresholdPx)) {
                     mOverlayTapCandidate = false; // a drag (e.g. scrolling the rows), not a tap
                 }
+                if (mOverlaySwipeExitCandidate && dy > mDragThresholdPx && dy > Math.abs(dx) * 1.4f) {
+                    float density = getResources().getDisplayMetrics().density;
+                    float pull = KakashiMotion.applyRubberBand(dy - mDragThresholdPx, 56f * density);
+                    float scale = 1f - 0.05f * Math.min(1f, pull / (56f * density));
+                    playerView.animate().cancel();
+                    playerView.setScaleX(scale);
+                    playerView.setScaleY(scale);
+                    return true;
+                }
                 return false;
+            }
 
             case MotionEvent.ACTION_UP: {
+                float dx = event.getX() - mSwipeRawStartX;
+                float dy = event.getY() - mSwipeRawStartY;
+                boolean exitCandidate = mOverlaySwipeExitCandidate;
+                mOverlaySwipeExitCandidate = false;
                 boolean tap = mOverlayTapCandidate
                         && android.os.SystemClock.uptimeMillis() - mTouchDownTime < 350;
                 mOverlayTapCandidate = false;
+                if (playerView.getScaleX() != 1f) {
+                    playerView.animate().scaleX(1f).scaleY(1f).setDuration(170)
+                            .setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
+                }
+                float exitMinDy = 52f * getResources().getDisplayMetrics().density;
+                if (exitCandidate && dy > exitMinDy && dy > Math.abs(dx) * 1.4f
+                        && getActivity() instanceof MobilePlaybackActivity) {
+                    dispatchCancelToTree(event);
+                    KakashiMotion.hapticTick(playerView);
+                    ((MobilePlaybackActivity) getActivity()).toggleFullscreen();
+                    return true;
+                }
                 if (!tap) return false;
                 // Consume the UP (so no double-tap/tickle logic sees a stray UP and re-shows the
                 // controls), but cancel the gesture in the view tree to clear any pressed state.
@@ -1304,6 +1516,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
             case MotionEvent.ACTION_CANCEL:
                 mOverlayTapCandidate = false;
+                mOverlaySwipeExitCandidate = false;
+                if (playerView.getScaleX() != 1f) {
+                    playerView.animate().scaleX(1f).scaleY(1f).setDuration(150)
+                            .setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
+                }
                 return false;
         }
         return false;
@@ -1337,31 +1554,45 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     }
 
     private boolean handleShortsTouchEvent(MotionEvent event) {
-        // Profile sheet open: taps on the sheet reach its row / handle listeners; a tap anywhere
-        // else dismisses it. The pager and play-toggle stay disabled while the sheet is up.
+        // Profile sheet open: supports interactive swipe-down-to-dismiss + tap outside.
         if (mShortsProfileSheet != null && mShortsProfileSheet.getVisibility() == View.VISIBLE) {
-            if (viewContainsRaw(mShortsProfileSheet, event.getRawX(), event.getRawY())) {
-                return false; // let the sheet handle it
+            boolean inside = viewContainsRaw(mShortsProfileSheet, event.getRawX(), event.getRawY());
+            if (inside || (mProfileSheetDrag != null && mProfileSheetDrag.isDragging())) {
+                if (mProfileSheetDrag != null && mProfileSheetDrag.onTouchEvent(event, true)) {
+                    return true;
+                }
+                return false; // let row clicks fire normally
             }
             if (event.getActionMasked() == MotionEvent.ACTION_UP) {
                 closeShortsProfileSheet();
             }
-            return true; // consume everything outside the sheet
+            return true;
         }
 
         // Same treatment for the "Save to playlist" panel.
         if (mShortsPlaylistSheet != null && mShortsPlaylistSheet.getVisibility() == View.VISIBLE) {
-            if (viewContainsRaw(mShortsPlaylistSheet, event.getRawX(), event.getRawY())) {
-                return false; // let the sheet handle it (including its internal scroll)
+            boolean inside = viewContainsRaw(mShortsPlaylistSheet, event.getRawX(), event.getRawY());
+            if (inside || (mPlaylistSheetDrag != null && mPlaylistSheetDrag.isDragging())) {
+                boolean onHeader = mShortsPlaylistScroll == null
+                        || !viewContainsRaw(mShortsPlaylistScroll, event.getRawX(), event.getRawY());
+                if (mPlaylistSheetDrag != null && mPlaylistSheetDrag.onTouchEvent(event, onHeader)) {
+                    return true;
+                }
+                return false; // let checkboxes / scroll view handle it
             }
             if (event.getActionMasked() == MotionEvent.ACTION_UP) {
                 closeShortsPlaylistSheet();
             }
-            return true; // consume everything outside the sheet
+            return true;
         }
 
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                if (mShortsVelocity != null) {
+                    mShortsVelocity.recycle();
+                }
+                mShortsVelocity = VelocityTracker.obtain();
+                addRawVelocity(mShortsVelocity, event);
                 mSwipeRawStartY = event.getY();
                 mSwipeRawStartX = event.getX();
                 mTouchDownTime = android.os.SystemClock.uptimeMillis();
@@ -1369,29 +1600,51 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 return false; // let DOWN propagate so button OnClickListeners still work
 
             case MotionEvent.ACTION_MOVE: {
-                float dy = event.getY() - mSwipeRawStartY;
-                if (!mShortsSwipeDragging && Math.abs(dy) > mDragThresholdPx) {
+                if (mShortsVelocity != null) {
+                    addRawVelocity(mShortsVelocity, event);
+                }
+                float rawDy = event.getY() - mSwipeRawStartY;
+                float rawDx = event.getX() - mSwipeRawStartX;
+                if (!mShortsSwipeDragging
+                        && Math.abs(rawDy) > mDragThresholdPx
+                        && Math.abs(rawDy) > Math.abs(rawDx) * 1.1f) {
                     mShortsSwipeDragging = true;
+                    mShortsDragOriginY = event.getY(); // zero-jump drag origin!
+                    dispatchCancelToTree(event);
                     mChromeHandler.removeCallbacks(mPendingShortsTap);
                     mChromeHandler.removeCallbacks(mHideShortsChr);
                     setShortsChrome(false);
-                    // Abandon any in-flight transition from a previous swipe before starting fresh.
                     mAwaitingShortsFrame = false;
                     mChromeHandler.removeCallbacks(mShortsFramePoll);
                     mChromeHandler.removeCallbacks(mShortsFrameTimeout);
-                    prepareShortsPosters(); // load prev/next thumbnails for the filmstrip
+                    prepareShortsPosters();
                 }
                 if (mShortsSwipeDragging) {
-                    setShortsPageTranslation(dy);
+                    float dragDy = event.getY() - mShortsDragOriginY;
+                    int screenH = Math.max(shortsPageHeight(), 1);
+                    float visualDy = dragDy;
+                    // Smooth rubber-band resistance at first/last Short boundaries.
+                    if ((dragDy > 0f && !mShortsHasPrev) || (dragDy < 0f && !mShortsHasNext)) {
+                        visualDy = KakashiMotion.applyRubberBand(dragDy, screenH * 0.22f);
+                    }
+                    setShortsPageTranslation(visualDy);
                     return true;
                 }
                 return false;
             }
 
             case MotionEvent.ACTION_UP: {
+                float vy = 0f;
+                if (mShortsVelocity != null) {
+                    addRawVelocity(mShortsVelocity, event);
+                    mShortsVelocity.computeCurrentVelocity(1000);
+                    vy = mShortsVelocity.getYVelocity();
+                    mShortsVelocity.recycle();
+                    mShortsVelocity = null;
+                }
                 if (mShortsSwipeDragging) {
                     mShortsSwipeDragging = false;
-                    onShortsSwipeReleased(event.getY() - mSwipeRawStartY);
+                    onShortsSwipeReleased(event.getY() - mShortsDragOriginY, vy);
                     return true;
                 }
                 float dY = Math.abs(event.getY() - mSwipeRawStartY);
@@ -1408,9 +1661,13 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             }
 
             case MotionEvent.ACTION_CANCEL:
+                if (mShortsVelocity != null) {
+                    mShortsVelocity.recycle();
+                    mShortsVelocity = null;
+                }
                 if (mShortsSwipeDragging) {
                     mShortsSwipeDragging = false;
-                    animateShortsPageTo(0, this::hideShortsPosters);
+                    animateShortsPageTo(0, 0f, this::hideShortsPosters);
                 }
                 return false;
         }
@@ -1685,9 +1942,13 @@ public class MobilePlaybackFragment extends PlaybackFragment {
      * centred camera hole, but a corner notch or MIUI's blacked-out notch strip covers the back
      * button and the top of the video. Track the bands to avoid as the insets change.
      */
+    // System bar insets for portrait mode (keep player clear of visible phone status & nav bar).
+    private androidx.core.graphics.Insets mSystemBarInsets = androidx.core.graphics.Insets.NONE;
+
     private void initCutoutGuard(Activity activity) {
         ViewCompat.setOnApplyWindowInsetsListener(mRoot, (v, insets) -> {
             mCutoutBands = CutoutGuard.bands(activity, insets);
+            mSystemBarInsets = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars());
             v.post(this::applyCutoutPadding);
             return insets; // pass through untouched: the player's own views lay out as before
         });
@@ -1695,22 +1956,30 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     }
 
     /**
-     * Portrait: move the whole player (strip, controls, panel) below a top band, minus anything a
-     * parent already fitted. Landscape: the video is letterboxed clear of a side notch anyway, so
-     * only the Modern controls need to keep off the band (ModernPlayerChrome).
+     * Portrait (regular video strip & Shorts): keep clear of visible phone status/navigation bars
+     * and cutout bands. Landscape / upright fullscreen: full edge-to-edge (0 root padding).
      */
     private void applyCutoutPadding() {
-        // Posted from the insets listener: can run after the fragment has been detached (#111).
         if (mRoot == null || !isAdded()) return;
         boolean portrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+        boolean fullscreen = !portrait || mUprightFullscreen || isInPipMode();
         int top = 0;
-        if (portrait && mCutoutBands.top > 0) {
+        int bottom = 0;
+        if (!fullscreen) {
             int[] loc = new int[2];
             mRoot.getLocationInWindow(loc);
-            top = Math.max(0, mCutoutBands.top - loc[1]);
+            int topNeed = Math.max(mCutoutBands.top, mSystemBarInsets.top);
+            top = Math.max(0, topNeed - loc[1]);
+            // Only apply bottom nav inset if the root itself extends behind the navigation bar.
+            View decor = getActivity() != null ? getActivity().getWindow().getDecorView() : null;
+            int decorH = decor != null ? decor.getHeight() : 0;
+            int rootBottomInWindow = loc[1] + mRoot.getHeight();
+            if (decorH > 0 && decorH - rootBottomInWindow < mSystemBarInsets.bottom) {
+                bottom = Math.max(0, mSystemBarInsets.bottom - (decorH - rootBottomInWindow));
+            }
         }
-        if (mRoot.getPaddingTop() != top) {
-            mRoot.setPadding(mRoot.getPaddingLeft(), top, mRoot.getPaddingRight(), mRoot.getPaddingBottom());
+        if (mRoot.getPaddingTop() != top || mRoot.getPaddingBottom() != bottom) {
+            mRoot.setPadding(mRoot.getPaddingLeft(), top, mRoot.getPaddingRight(), bottom);
         }
         if (mModernChrome != null) {
             mModernChrome.setCutoutBands(mCutoutBands);
@@ -1836,16 +2105,22 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     }
 
     /**
-     * Show or hide the full Shorts overlay chrome: action rail + back button + the seek bar (the
-     * Leanback control row minus its buttons, see setShortsControlsVisible). They all reveal and
-     * auto-hide together.
+     * Smoothly fade the Shorts overlay chrome: action rail + back button + seek bar.
      */
     private void setShortsChrome(boolean visible) {
-        int vis = visible ? View.VISIBLE : View.INVISIBLE;
-        if (mShortsActionRail != null) mShortsActionRail.setVisibility(vis);
-        // Back button is always-visible in regular portrait; only auto-hide it in Shorts.
-        if (mShortsBackBtn != null && mLayoutState == 2) mShortsBackBtn.setVisibility(vis);
-        if (mLayoutState == 2) setShortsControlsVisible(visible);
+        if (visible) {
+            KakashiMotion.fadeIn(mShortsActionRail, 150);
+            if (mLayoutState == 2) {
+                KakashiMotion.fadeIn(mShortsBackBtn, 150);
+                setShortsControlsVisible(true);
+            }
+        } else {
+            KakashiMotion.fadeOut(mShortsActionRail, View.INVISIBLE, 170);
+            if (mLayoutState == 2) {
+                KakashiMotion.fadeOut(mShortsBackBtn, View.INVISIBLE, 170);
+                setShortsControlsVisible(false);
+            }
+        }
     }
 
     /**
@@ -1895,20 +2170,23 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         int size = (int) (96 * getResources().getDisplayMetrics().density);
         ImageView heart = new ImageView(requireContext());
         heart.setImageResource(R.drawable.ic_shorts_heart);
-        heart.setColorFilter(0xFFFF3B5C);
+        heart.setColorFilter(0xFFE63946); // Kakashi Sharingan crimson burst
         heart.setLayoutParams(new ViewGroup.LayoutParams(size, size));
         heart.setX(x - size / 2f);
         heart.setY(y - size / 2f);
-        heart.setScaleX(0.4f);
-        heart.setScaleY(0.4f);
+        heart.setScaleX(0.35f);
+        heart.setScaleY(0.35f);
         heart.setAlpha(1f);
         if (VERSION.SDK_INT >= 21) {
             heart.setElevation(64f);
         }
+        KakashiMotion.hapticTick(mRoot);
         mRoot.addView(heart);
-        heart.animate().scaleX(1.2f).scaleY(1.2f).setDuration(220)
-                .withEndAction(() -> heart.animate().alpha(0f).scaleX(1.4f).scaleY(1.4f)
-                        .setStartDelay(150).setDuration(250)
+        heart.animate().scaleX(1.25f).scaleY(1.25f).setDuration(210)
+                .setInterpolator(KakashiMotion.SOFT_SPRING)
+                .withEndAction(() -> heart.animate().alpha(0f).scaleX(1.5f).scaleY(1.5f)
+                        .setStartDelay(120).setDuration(240)
+                        .setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN)
                         .withEndAction(() -> mRoot.removeView(heart)).start())
                 .start();
     }
@@ -1976,7 +2254,8 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             int h = mShortsProfileSheet.getHeight();
             if (h > 0) {
                 mShortsProfileSheet.setTranslationY(h);
-                mShortsProfileSheet.animate().translationY(0).setDuration(250).start();
+                mShortsProfileSheet.animate().translationY(0).setDuration(240)
+                        .setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
             }
         });
     }
@@ -1986,11 +2265,16 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (mShortsProfileSheet == null || mShortsProfileScrim == null) return;
         if (mShortsProfileSheet.getVisibility() != View.VISIBLE) return;
 
-        mShortsProfileScrim.animate().alpha(0f).setDuration(200)
-                .withEndAction(() -> mShortsProfileScrim.setVisibility(View.GONE)).start();
+        mShortsProfileScrim.animate().alpha(0f).setDuration(180)
+                .setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN)
+                .withEndAction(() -> {
+                    mShortsProfileScrim.setVisibility(View.GONE);
+                    mShortsProfileScrim.setAlpha(1f);
+                }).start();
 
         int h = mShortsProfileSheet.getHeight();
         mShortsProfileSheet.animate().translationY(h > 0 ? h : 500).setDuration(200)
+                .setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN)
                 .withEndAction(() -> {
                     mShortsProfileSheet.setVisibility(View.GONE);
                     mShortsProfileSheet.setTranslationY(0);
@@ -2028,7 +2312,8 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             int h = mShortsPlaylistSheet.getHeight();
             if (h > 0) {
                 mShortsPlaylistSheet.setTranslationY(h);
-                mShortsPlaylistSheet.animate().translationY(0).setDuration(250).start();
+                mShortsPlaylistSheet.animate().translationY(0).setDuration(240)
+                        .setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
             }
         });
 
@@ -2052,11 +2337,16 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (mShortsPlaylistSheet == null || mShortsPlaylistScrim == null) return;
         if (mShortsPlaylistSheet.getVisibility() != View.VISIBLE) return;
 
-        mShortsPlaylistScrim.animate().alpha(0f).setDuration(200)
-                .withEndAction(() -> mShortsPlaylistScrim.setVisibility(View.GONE)).start();
+        mShortsPlaylistScrim.animate().alpha(0f).setDuration(180)
+                .setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN)
+                .withEndAction(() -> {
+                    mShortsPlaylistScrim.setVisibility(View.GONE);
+                    mShortsPlaylistScrim.setAlpha(1f);
+                }).start();
 
         int h = mShortsPlaylistSheet.getHeight();
         mShortsPlaylistSheet.animate().translationY(h > 0 ? h : 500).setDuration(200)
+                .setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN)
                 .withEndAction(() -> {
                     mShortsPlaylistSheet.setVisibility(View.GONE);
                     mShortsPlaylistSheet.setTranslationY(0);
@@ -2157,15 +2447,21 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         }
     }
 
-    /** Animate the whole pager to logical drag offset {@code d}. Callback fires once, at the end. */
-    private void animateShortsPageTo(float d, Runnable onEnd) {
+    /** Animate the whole pager to logical drag offset {@code d} with velocity-scaled smooth deceleration. */
+    private void animateShortsPageTo(float d, float velocityY, Runnable onEnd) {
         int screenH = shortsPageHeight();
+        float currentY = (mVideoPageViews != null && mVideoPageViews.length > 0 && mVideoPageViews[0] != null)
+                ? mVideoPageViews[0].getTranslationY() : 0f;
+        long durationMs = KakashiMotion.computeFlingDurationMs(d - currentY, velocityY, 130, 260);
         boolean firedCallback = false;
         if (mVideoPageViews != null) {
             for (View v : mVideoPageViews) {
                 if (v == null) continue;
                 v.animate().cancel();
-                android.view.ViewPropertyAnimator anim = v.animate().translationY(d).setDuration(250);
+                android.view.ViewPropertyAnimator anim = v.animate()
+                        .translationY(d)
+                        .setDuration(durationMs)
+                        .setInterpolator(KakashiMotion.DECEL_QUINT);
                 if (onEnd != null && !firedCallback) {
                     anim.withEndAction(onEnd);
                     firedCallback = true;
@@ -2173,22 +2469,30 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 anim.start();
             }
         }
-        animatePoster(mShortsNextPoster, screenH + d);
-        animatePoster(mShortsPrevPoster, -screenH + d);
+        animatePoster(mShortsNextPoster, screenH + d, durationMs);
+        animatePoster(mShortsPrevPoster, -screenH + d, durationMs);
     }
 
-    private void animatePoster(View poster, float target) {
+    private void animatePoster(View poster, float target, long durationMs) {
         if (poster == null) return;
         poster.animate().cancel();
-        poster.animate().translationY(target).setDuration(250).start();
+        poster.animate()
+                .translationY(target)
+                .setDuration(durationMs)
+                .setInterpolator(KakashiMotion.DECEL_QUINT)
+                .start();
     }
 
-    /** Load the prev/next Short thumbnails and reveal the posters for the duration of a drag. */
+    /** Load the prev/next Short thumbnails and record boundary availability for rubber-banding. */
     private void prepareShortsPosters() {
         SuggestionsController sc =
                 PlaybackPresenter.instance(getContext()).getController(SuggestionsController.class);
-        loadPoster(mShortsNextPoster, sc != null ? sc.getNext() : null);
-        loadPoster(mShortsPrevPoster, sc != null ? sc.getPrevious() : null);
+        Video next = sc != null ? sc.getNext() : null;
+        Video prev = sc != null ? sc.getPrevious() : null;
+        mShortsHasNext = next != null;
+        mShortsHasPrev = prev != null;
+        loadPoster(mShortsNextPoster, next);
+        loadPoster(mShortsPrevPoster, prev);
     }
 
     private void loadPoster(ImageView poster, Video video) {
@@ -2216,21 +2520,24 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         }
     }
 
-    /** On finger release, commit to next/prev or spring back based on drag distance. */
-    private void onShortsSwipeReleased(float dy) {
+    /** On finger release, commit to next/prev using distance + fling velocity physics, or spring back. */
+    private void onShortsSwipeReleased(float dy, float velocityY) {
         int screenH = shortsPageHeight();
-        float thresh = screenH * 0.15f;
-        if (dy < -thresh) {
+        float density = getResources().getDisplayMetrics().density;
+        int decision = SwipePhysicsPolicy.decideVerticalPage(
+                dy, velocityY, screenH, density, mShortsHasPrev, mShortsHasNext);
+        if (decision == SwipePhysicsPolicy.PAGE_NEXT) {
             mLastSwipeDirection = 1;
-            animateShortsPageTo(-screenH, null); // current page exits up, next poster fills screen
+            KakashiMotion.hapticTick(mRoot);
+            animateShortsPageTo(-screenH, velocityY, null);
             commitShortsNavigation(true);
-        } else if (dy > thresh) {
+        } else if (decision == SwipePhysicsPolicy.PAGE_PREV) {
             mLastSwipeDirection = -1;
-            animateShortsPageTo(screenH, null); // current page exits down, prev poster fills screen
+            KakashiMotion.hapticTick(mRoot);
+            animateShortsPageTo(screenH, velocityY, null);
             commitShortsNavigation(false);
         } else {
-            // Below threshold: spring back and drop the posters once we're home.
-            animateShortsPageTo(0, this::hideShortsPosters);
+            animateShortsPageTo(0, velocityY, this::hideShortsPosters);
         }
     }
 
@@ -2570,7 +2877,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         initShortsViews(activity);
         mModernChrome = ModernPlayerChrome.create(this, activity);
         initTapDetector(activity);
-        mSwipe = SwipeGestures.create(activity);
+        mSwipe = SwipeGestures.create(activity, mSwipeSeekHost);
         mPinch = PinchZoom.create(activity, mPinchTarget);
         mHoldSpeed = HoldSpeed.create(activity, mHoldSpeedHost);
         initCutoutGuard(activity);
@@ -2649,7 +2956,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             mShortsNavBar.findViewById(R.id.shorts_nav_home).setOnClickListener(v ->
                     navigateToSection(MediaGroup.TYPE_HOME));
             mShortsNavBar.findViewById(R.id.shorts_nav_shorts).setOnClickListener(v ->
-                    navigateToSection(MediaGroup.TYPE_SHORTS));
+                    navigateToSection(MediaGroup.TYPE_MUSIC));
             mShortsNavBar.findViewById(R.id.shorts_nav_subscriptions).setOnClickListener(v ->
                     navigateToSection(MediaGroup.TYPE_SUBSCRIPTIONS));
             mShortsNavBar.findViewById(R.id.shorts_nav_playlists).setOnClickListener(v -> {
@@ -2711,8 +3018,26 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mShortsNextPoster = activity.findViewById(R.id.mobile_shorts_next_poster);
         mShortsPrevPoster = activity.findViewById(R.id.mobile_shorts_prev_poster);
 
-        // Drag threshold: 15dp before a MOVE is classified as a page drag (not a tap).
-        mDragThresholdPx = (int) (15 * getResources().getDisplayMetrics().density);
+        // Interactive swipe-down-to-dismiss for the Shorts profile & playlist bottom sheets.
+        if (mShortsProfileSheet != null) {
+            mProfileSheetDrag = SheetDragDismissHelper.create(
+                    mShortsProfileSheet, mShortsProfileScrim, null, () -> {
+                        mShortsProfileSheet.setVisibility(View.GONE);
+                        if (mShortsProfileScrim != null) mShortsProfileScrim.setVisibility(View.GONE);
+                    });
+        }
+        if (mShortsPlaylistSheet != null) {
+            mPlaylistSheetDrag = SheetDragDismissHelper.create(
+                    mShortsPlaylistSheet, mShortsPlaylistScrim,
+                    () -> mShortsPlaylistScroll != null && mShortsPlaylistScroll.canScrollVertically(-1),
+                    () -> {
+                        mShortsPlaylistSheet.setVisibility(View.GONE);
+                        if (mShortsPlaylistScrim != null) mShortsPlaylistScrim.setVisibility(View.GONE);
+                    });
+        }
+
+        // System touchSlop (~8dp) for crisp, responsive drag engagement without dead-zone stickiness.
+        mDragThresholdPx = ViewConfiguration.get(activity).getScaledTouchSlop();
 
         // All views that translate together as one Shorts page.
         // Nav bar is excluded — it stays fixed at the bottom of the screen.

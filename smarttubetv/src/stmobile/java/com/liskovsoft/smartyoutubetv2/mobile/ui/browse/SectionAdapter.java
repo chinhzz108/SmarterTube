@@ -1,6 +1,7 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.browse;
 
-import android.graphics.Color;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -9,6 +10,7 @@ import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
+import androidx.core.widget.ImageViewCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.BrowseSection;
@@ -74,8 +76,12 @@ class SectionAdapter extends RecyclerView.Adapter<SectionAdapter.ViewHolder> {
         if (section == null) {
             return -1;
         }
+        return indexOfId(section.getId());
+    }
+
+    int indexOfId(int sectionId) {
         for (int i = 0; i < mSections.size(); i++) {
-            if (mSections.get(i).getId() == section.getId()) {
+            if (mSections.get(i).getId() == sectionId) {
                 return i;
             }
         }
@@ -113,9 +119,12 @@ class SectionAdapter extends RecyclerView.Adapter<SectionAdapter.ViewHolder> {
         }
 
         boolean selected = section.getId() == mSelectedId;
-        holder.itemView.setBackgroundColor(selected
-                ? ContextCompat.getColor(holder.itemView.getContext(), R.color.mobile_drawer_selected)
-                : Color.TRANSPARENT);
+        int accent = ContextCompat.getColor(holder.itemView.getContext(), R.color.brand_accent);
+        int normal = ContextCompat.getColor(holder.itemView.getContext(), R.color.mobile_text_primary);
+        holder.itemView.setBackgroundResource(selected ? R.drawable.bg_kakashi_drawer_selected : 0);
+        holder.title.setTextColor(selected ? accent : normal);
+        holder.title.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
+        ImageViewCompat.setImageTintList(holder.icon, ColorStateList.valueOf(selected ? accent : normal));
 
         holder.itemView.setOnClickListener(v -> {
             if (mClick != null) {

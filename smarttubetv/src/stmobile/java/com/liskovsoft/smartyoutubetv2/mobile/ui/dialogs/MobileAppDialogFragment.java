@@ -27,6 +27,8 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.AppDialogPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.AppDialogView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SheetDragDismissHelper;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import java.util.ArrayDeque;
@@ -262,6 +264,25 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
 
             mRootFrame.setBackgroundResource(R.color.mobile_scrim);
             mRootFrame.setOnClickListener(v -> dismissSheet());
+
+            // Enable interactive swipe-down-to-dismiss on the sheet handle & header, plus smooth rise-in.
+            SheetDragDismissHelper.attachHandle(mHandle, mContent, mRootFrame, this::dismissSheet);
+            SheetDragDismissHelper.attachHandle(mHeader, mContent, mRootFrame, this::dismissSheet);
+            mRootFrame.animate().cancel();
+            mContent.animate().cancel();
+            mRootFrame.setAlpha(0f);
+            mRootFrame.animate().alpha(1f).setDuration(180).setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN).start();
+            mContent.post(() -> {
+                int h = mContent.getHeight();
+                if (h > 0) {
+                    mContent.setTranslationY(h);
+                    mContent.animate()
+                            .translationY(0f)
+                            .setDuration(240)
+                            .setInterpolator(KakashiMotion.SMOOTH_DECEL)
+                            .start();
+                }
+            });
         } else {
             contentLp.height = ViewGroup.LayoutParams.MATCH_PARENT;
             contentLp.gravity = Gravity.TOP;

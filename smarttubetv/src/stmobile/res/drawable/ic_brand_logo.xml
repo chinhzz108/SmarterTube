@@ -1,15 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Canonical SmarterTube mark: an amber rounded "tube" tile with the play triangle
-     knocked out as negative space (evenOdd). Shared shape for splash, launcher
-     foreground, and in-app branding (About screen + drawer header) so they stay in
-     sync. The cut-out shows whatever sits behind it, so it reads on dark or light. -->
+<!--
+    Kakashi Edition emblem: obsidian-steel circular shinobi seal with Mangekyō Sharingan
+    crimson ring accents and a Chidori electric-cyan play mark at center.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Outer brushed headband steel ring -->
     <path
-        android:fillColor="#FFB300"
-        android:fillType="evenOdd"
-        android:pathData="M38,22 L70,22 Q86,22 86,38 L86,70 Q86,86 70,86 L38,86 Q22,86 22,70 L22,38 Q22,22 38,22 Z M44,40 L44,68 L68,54 Z" />
+        android:fillColor="#131A23"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="2.5"
+        android:pathData="M54,14 A40,40 0 1,1 53.99,14 Z" />
+
+    <!-- Subtle inner Sharingan crimson ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#E63946"
+        android:strokeWidth="3"
+        android:pathData="M54,23 A31,31 0 1,1 53.99,23 Z" />
+
+    <!-- Three geometric Mangekyō Sharingan tomoe blades around the ring -->
+    <path
+        android:fillColor="#E63946"
+        android:pathData="M54,20 L58,28 L50,28 Z" />
+    <path
+        android:fillColor="#E63946"
+        android:pathData="M82,70 L73,67 L77,60 Z" />
+    <path
+        android:fillColor="#E63946"
+        android:pathData="M26,70 L31,60 L35,67 Z" />
+
+    <!-- Chidori lightning-edged play triangle -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M45,38 L45,70 L73,54 Z" />
+
+    <!-- Silver core slash accent -->
+    <path
+        android:fillColor="#E8EEF5"
+        android:pathData="M48,44 L48,64 L64,54 Z" />
 </vector>

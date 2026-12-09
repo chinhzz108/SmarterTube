@@ -1,40 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Default (light-mode) brand tokens. Android picks values/ when no -night
-    qualifier matches, i.e. when the system is in light mode (or the user
-    forced "Light" via the in-app Theme setting). The dark variants live in
-    values-night/colors.xml and were the alpha2/alpha3 defaults.
-
-    Use these tokens in layouts and themes; the mobile_* aliases below keep
-    older layout references working unchanged.
+    Kakashi Light Mode ("Konoha Mist / Silver Scroll").
+    Cool silver-slate surfaces with Chidori azure accents and Sharingan crimson highlights.
 -->
 <resources>
-    <color name="brand_primary">#FFFFFFFF</color>
-    <color name="brand_primary_dark">#FFE0E0E0</color>
-    <color name="brand_on_primary">#FF000000</color>
-    <color name="brand_accent">#FFB300</color>
-    <color name="brand_accent_on">#FF000000</color>
+    <color name="brand_primary">#FFF1F5F9</color>
+    <color name="brand_primary_dark">#FFE2E8F0</color>
+    <color name="brand_on_primary">#FF0F172A</color>
+    <color name="brand_accent">#FF0284C7</color>
+    <color name="brand_accent_on">#FFFFFFFF</color>
+
+    <!-- Kakashi signature tokens -->
+    <color name="kakashi_sharingan">#FFDC2626</color>
+    <color name="kakashi_chidori_glow">#260284C7</color>
+    <color name="kakashi_chidori_stroke">#660284C7</color>
+    <color name="kakashi_steel_border">#FFCBD5E1</color>
+    <color name="kakashi_nav_surface">#FFF8FAFC</color>
+    <color name="kakashi_surface_elevated">#FFFFFFFF</color>
+    <color name="kakashi_hud_bg">#E60B1017</color>
 
     <color name="mobile_background">@color/brand_primary</color>
-    <color name="mobile_surface">#FFF5F5F5</color>
+    <color name="mobile_surface">#FFFFFFFF</color>
     <color name="mobile_primary">@color/brand_primary</color>
     <color name="mobile_primary_dark">@color/brand_primary_dark</color>
     <color name="mobile_accent">@color/brand_accent</color>
     <color name="mobile_text_primary">@color/brand_on_primary</color>
-    <color name="mobile_text_secondary">#FF555555</color>
-    <color name="mobile_drawer_selected">#1F000000</color>
+    <color name="mobile_text_secondary">#FF475569</color>
+    <color name="mobile_drawer_selected">#1F0284C7</color>
 
-    <color name="mobile_divider">#1F000000</color>
-    <color name="mobile_thumbnail_placeholder">#FFE0E0E0</color>
+    <color name="mobile_divider">#1F0F172A</color>
+    <color name="mobile_thumbnail_placeholder">#FFDCE3EC</color>
 
-    <!-- Dim behind a bottom-sheet sub-dialog. Theme-independent (same in light/night). -->
-    <color name="mobile_scrim">#99000000</color>
+    <!-- Dim behind a bottom-sheet sub-dialog. -->
+    <color name="mobile_scrim">#9905080D</color>
 
     <!-- Channel page: sort chips + playlist-card stack strips. -->
-    <color name="mobile_chip_background">#FFEDEDED</color>
-    <color name="mobile_playlist_stack_back">#FFC4C4C4</color>
-    <color name="mobile_playlist_stack_front">#FF9E9E9E</color>
+    <color name="mobile_chip_background">#FFE2E8F0</color>
+    <color name="mobile_playlist_stack_back">#FFC4D0DF</color>
+    <color name="mobile_playlist_stack_front">#FF94A3B8</color>
 
     <color name="mobile_dialog_background">#FFFFFFFF</color>
-    <color name="mobile_modern_sheet">#FF212121</color>
+    <color name="mobile_modern_sheet">#FF131A23</color>
 </resources>

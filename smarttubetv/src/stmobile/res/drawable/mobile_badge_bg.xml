@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- YouTube-style duration pill: near-opaque dark rounded rectangle behind the length text. -->
+<!-- Crisp dark obsidian duration pill with 6dp radius and subtle steel edge. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="#CC000000" />
-    <corners android:radius="2dp" />
+    <solid android:color="#D90B0F15" />
+    <stroke
+        android:width="0.75dp"
+        android:color="#338F9EB2" />
+    <corners android:radius="6dp" />
 </shape>

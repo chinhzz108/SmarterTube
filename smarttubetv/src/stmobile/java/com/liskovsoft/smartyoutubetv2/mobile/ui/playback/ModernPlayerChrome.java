@@ -34,6 +34,8 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.track.SubtitleTrack;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SheetDragDismissHelper;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.other.VideoPlayerGlue;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.previewtimebar.StoryboardManager;
@@ -63,7 +65,7 @@ import java.util.List;
 final class ModernPlayerChrome {
     private static final int POLL_MS = 200;
     private static final int SEEK_MAX = 1000;
-    private static final int ACTIVE_TINT = 0xFF3EA6FF; // same "on" tint as the Shorts action rail
+    private static final int ACTIVE_TINT = 0xFF38BDF8; // Kakashi Chidori cyan active tint
     private static final int SHEET_MAX_WIDTH_DP = 560;
     private static final int SHEET_ROW_HEIGHT_DP = 52;
     private static final int PREVIEW_WIDTH_DP = 160;
@@ -97,7 +99,10 @@ final class ModernPlayerChrome {
     private final View mSheetCard;
     private final TextView mSheetTitle;
     private final RecyclerView mSheetList;
+    private final SheetDragDismissHelper mSheetDrag;
     private boolean mSheetShowsUpNext;
+    private boolean mChromeShown;
+    private boolean mSheetClosing;
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mPoll = new Runnable() {
@@ -148,6 +153,11 @@ final class ModernPlayerChrome {
         mSheetTitle = mSheet.findViewById(R.id.modern_sheet_title);
         mSheetList = mSheet.findViewById(R.id.modern_sheet_list);
         mSheetList.setLayoutManager(new LinearLayoutManager(activity));
+        mSheetDrag = SheetDragDismissHelper.create(
+                mSheetCard,
+                mSheet,
+                () -> mSheetList.canScrollVertically(-1),
+                this::finishCloseSheet);
 
         mRoot.findViewById(R.id.modern_collapse).setOnClickListener(v -> mActivity.onBackPressed());
         mCc.setOnClickListener(v -> clickAction(R.id.lb_control_closed_captioning));
@@ -314,7 +324,7 @@ final class ModernPlayerChrome {
         mHandler.removeCallbacks(mPoll);
     }
 
-    /** Show the chrome exactly when the Leanback overlay is shown and the style/layout allow it. */
+    /** Show the chrome with smooth fade transitions when the Leanback overlay state toggles. */
     void sync() {
         boolean show = mHost.style().isModern() && mHost.modernChromeAllowed() && mHost.isOverlayShown();
         if (!show && mSheet.getVisibility() == View.VISIBLE && !mHost.modernChromeAllowed()) {
@@ -324,7 +334,17 @@ final class ModernPlayerChrome {
             mUserSeeking = false; // hidden mid-drag (rotation, PIP): no stop-tracking callback follows
             showPreview(false);
         }
-        mRoot.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show != mChromeShown) {
+            mChromeShown = show;
+            if (show) {
+                KakashiMotion.fadeIn(mRoot, 150);
+            } else {
+                KakashiMotion.fadeOut(mRoot, View.GONE, 190);
+            }
+        } else if (show && mRoot.getVisibility() != View.VISIBLE) {
+            mRoot.setAlpha(1f);
+            mRoot.setVisibility(View.VISIBLE);
+        }
         if (show) {
             update();
         }
@@ -395,13 +415,22 @@ final class ModernPlayerChrome {
         return mSheet.getVisibility() == View.VISIBLE;
     }
 
-    /** Touch routing while the sheet is open: the card handles its own touches; a tap outside closes. */
+    /** Touch routing while the sheet is open: supports swipe-down-to-dismiss + tap outside. */
     boolean handleSheetTouch(MotionEvent event) {
+        if (mSheetClosing) {
+            return true;
+        }
         int[] loc = new int[2];
         mSheetCard.getLocationOnScreen(loc);
         boolean inside = event.getRawX() >= loc[0] && event.getRawX() <= loc[0] + mSheetCard.getWidth()
                 && event.getRawY() >= loc[1] && event.getRawY() <= loc[1] + mSheetCard.getHeight();
-        if (inside) {
+        if (inside || mSheetDrag.isDragging()) {
+            int[] listLoc = new int[2];
+            mSheetList.getLocationOnScreen(listLoc);
+            boolean onHeader = event.getRawY() < listLoc[1];
+            if (mSheetDrag.onTouchEvent(event, onHeader)) {
+                return true;
+            }
             return false;
         }
         if (event.getActionMasked() == MotionEvent.ACTION_UP) {
@@ -410,12 +439,30 @@ final class ModernPlayerChrome {
         return true;
     }
 
-    /** Closes the sheet if it's open; returns whether it was (for Back). */
+    /** Animates the sheet down and hides it; returns whether it was open (for Back). */
     boolean closeSheet() {
-        if (mSheet.getVisibility() != View.VISIBLE) {
+        if (mSheet.getVisibility() != View.VISIBLE || mSheetClosing) {
             return false;
         }
+        mSheetClosing = true;
+        int h = mSheetCard.getHeight() > 0 ? mSheetCard.getHeight() : dp(320);
+        mSheet.animate().cancel();
+        mSheetCard.animate().cancel();
+        mSheet.animate().alpha(0f).setDuration(170).setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN).start();
+        mSheetCard.animate()
+                .translationY(h)
+                .setDuration(190)
+                .setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN)
+                .withEndAction(this::finishCloseSheet)
+                .start();
+        return true;
+    }
+
+    private void finishCloseSheet() {
+        mSheetClosing = false;
         mSheet.setVisibility(View.GONE);
+        mSheet.setAlpha(1f);
+        mSheetCard.setTranslationY(0f);
         if (mSheetShowsUpNext) {
             // Hand the up-next adapter back to the portrait panel's list.
             mSheetList.setAdapter(null);
@@ -425,7 +472,6 @@ final class ModernPlayerChrome {
         } else {
             mSheetList.setAdapter(null);
         }
-        return true;
     }
 
     private void openActionsSheet() {
@@ -595,6 +641,7 @@ final class ModernPlayerChrome {
     }
 
     private void showSheet(int listHeight) {
+        mSheetClosing = false;
         ViewGroup.LayoutParams listLp = mSheetList.getLayoutParams();
         listLp.height = listHeight;
         mSheetList.setLayoutParams(listLp);
@@ -603,8 +650,25 @@ final class ModernPlayerChrome {
         cardLp.width = mLandscape ? Math.min(dp(SHEET_MAX_WIDTH_DP), screenWidth) : ViewGroup.LayoutParams.MATCH_PARENT;
         mSheetCard.setLayoutParams(cardLp);
         mSheetList.scrollToPosition(0);
+
+        boolean alreadyOpen = mSheet.getVisibility() == View.VISIBLE;
         mSheet.setVisibility(View.VISIBLE);
         mSheet.bringToFront();
+        if (!alreadyOpen) {
+            mSheet.animate().cancel();
+            mSheetCard.animate().cancel();
+            mSheet.setAlpha(0f);
+            mSheet.animate().alpha(1f).setDuration(180).setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN).start();
+            mSheetCard.post(() -> {
+                int h = mSheetCard.getHeight() > 0 ? mSheetCard.getHeight() : dp(320);
+                mSheetCard.setTranslationY(h);
+                mSheetCard.animate()
+                        .translationY(0f)
+                        .setDuration(240)
+                        .setInterpolator(KakashiMotion.SMOOTH_DECEL)
+                        .start();
+            });
+        }
     }
 
     private int maxSheetListHeight() {

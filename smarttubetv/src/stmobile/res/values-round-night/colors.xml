@@ -1,17 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Pure-black (AMOLED) overrides for dark mode. Selected by MobileActivity when the
-    "Pure black dark theme" pref is on: it adds the otherwise-unused `round` screen
-    qualifier to the activity's configuration override, so this directory only matches
-    when that pref is on AND the resolved mode is night. Aliases in values-night
-    (mobile_background, mobile_primary, ...) re-resolve against these. Surfaces stay a
-    hair above black so cards/sheets/chips remain distinguishable from the background.
+    Kakashi Pure-Black (AMOLED ANBU Shadow) overrides for dark mode.
 -->
 <resources>
-    <color name="brand_primary">#000000</color>
-    <color name="mobile_surface">#141414</color>
-    <color name="mobile_chip_background">#FF1C1C1C</color>
-    <color name="mobile_divider">#3DFFFFFF</color>
-    <color name="mobile_dialog_background">#FF161616</color>
-    <color name="mobile_modern_sheet">#FF141414</color>
+    <color name="brand_primary">#FF000000</color>
+    <color name="brand_primary_dark">#FF000000</color>
+    <color name="mobile_surface">#FF0B0F15</color>
+    <color name="kakashi_nav_surface">#FA070A0F</color>
+    <color name="kakashi_surface_elevated">#FF121821</color>
+    <color name="kakashi_steel_border">#FF1E2936</color>
+    <color name="mobile_chip_background">#FF131A23</color>
+    <color name="mobile_divider">#FF1C2531</color>
+    <color name="mobile_dialog_background">#FF0E131B</color>
+    <color name="mobile_modern_sheet">#FF0D1219</color>
 </resources>

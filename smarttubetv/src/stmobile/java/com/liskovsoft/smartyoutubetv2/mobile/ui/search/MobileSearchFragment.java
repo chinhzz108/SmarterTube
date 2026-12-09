@@ -370,7 +370,11 @@ public class MobileSearchFragment extends Fragment implements SearchView {
     private void rebuildResults() {
         List<Video> flat = new ArrayList<>();
         for (List<Video> videos : mGroups.values()) {
-            flat.addAll(videos);
+            for (Video v : videos) {
+                if (v != null && !v.isShorts) {
+                    flat.add(v);
+                }
+            }
         }
         mResultsAdapter.setVideos(flat);
         if (!flat.isEmpty()) {

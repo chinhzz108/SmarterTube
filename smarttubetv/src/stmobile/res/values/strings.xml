@@ -2,7 +2,9 @@
 <resources>
     <!-- Phone (stmobile) flavor strings. Kept separate from src/main so upstream merges stay clean. -->
     <!-- Override the launcher name for the phone build (src/main ships it as "SmartTube"). -->
-    <string name="app_name" translatable="false">SmarterTube</string>
+    <string name="app_name" translatable="false">TubeTube</string>
+    <string name="mobile_nav_explore">Explore</string>
+    <string name="mobile_nav_library">Library</string>
     <string name="mobile_signin_instructions">Tap Continue below. A browser opens inside the app — sign in to your Google account, check the code matches, and tap Allow. Then come back here; this screen will close once Google confirms.</string>
     <string name="mobile_signin_code_label">Your sign-in code</string>
     <string name="mobile_signin_continue">Continue in browser</string>
@@ -20,24 +22,24 @@
     <string name="mobile_search_voice_unavailable">Voice search isn\'t available on this device.</string>
 
     <!-- About screen -->
-    <string name="mobile_about_title">About SmarterTube</string>
-    <string name="mobile_about_drawer_entry">About SmarterTube</string>
-    <string name="mobile_about_tagline">Phone &amp; tablet fork of SmartTube</string>
+    <string name="mobile_about_title">About TubeTube</string>
+    <string name="mobile_about_drawer_entry">About TubeTube</string>
+    <string name="mobile_about_tagline">Kakashi Edition • Smooth Android YouTube client</string>
     <string name="mobile_about_version">Version %1$s</string>
-    <string name="mobile_about_body">SmarterTube is a phone and tablet fork of SmartTube by yuliskov. The YouTube client code is upstream\'s work, merged from upstream on every release. This fork adds the phone/tablet UI on top.\n\nLicensed under MIT, same as upstream.</string>
+    <string name="mobile_about_body">TubeTube (Kakashi Edition) is a touch-optimized, distraction-free Android phone YouTube client built on the SmartTube / SmarterTube engine — featuring smooth swipe physics, zero Shorts clutter, and full native playback.\n\nLicensed under MIT.</string>
     <string name="mobile_about_link_upstream">Upstream: github.com/yuliskov/SmartTube</string>
     <string name="mobile_about_link_star">Star on GitHub</string>
-    <string name="mobile_about_link_share">Share SmarterTube</string>
+    <string name="mobile_about_link_share">Share TubeTube</string>
     <string name="mobile_about_link_report">Report a problem</string>
     <string name="mobile_about_link_telegram">Community on Telegram</string>
     <string name="mobile_about_link_discord">Community on Discord</string>
-    <string name="mobile_about_share_text">SmarterTube, a companion to SmartTube for phones and tablets: %1$s</string>
+    <string name="mobile_about_share_text">TubeTube (Kakashi Edition): %1$s</string>
     <string name="mobile_about_no_browser">No app can open this link: %1$s</string>
-    <string name="mobile_about_url_report" translatable="false">https://github.com/CodeSculptor/SmarterTube/issues/new</string>
+    <string name="mobile_about_url_report" translatable="false">https://github.com/chinhzz108/SmarterTube/issues/new</string>
     <string name="mobile_about_url_telegram" translatable="false">https://t.me/SmarterTubeApp</string>
     <string name="mobile_about_url_discord" translatable="false">https://discord.gg/kVCkEWvEjt</string>
     <string name="mobile_about_url_upstream" translatable="false">https://github.com/yuliskov/SmartTube</string>
-    <string name="mobile_about_url_fork" translatable="false">https://github.com/CodeSculptor/SmarterTube</string>
+    <string name="mobile_about_url_fork" translatable="false">https://github.com/chinhzz108/SmarterTube</string>
     <string name="mobile_about_check_updates">Check for updates</string>
     <string name="mobile_about_checking">Checking…</string>
     <string name="mobile_about_up_to_date">You\'re up to date (%1$s).</string>
@@ -49,14 +51,14 @@
     <string name="mobile_update_downloading">Downloading update… tap the notification when it finishes to install.</string>
     <string name="mobile_whats_new_title">What\'s new in %1$s</string>
     <string name="mobile_whats_new_full_notes">Release notes</string>
-    <string name="mobile_update_notice">SmarterTube %1$s is available</string>
+    <string name="mobile_update_notice">TubeTube %1$s is available</string>
     <string name="mobile_update_notice_view">View</string>
     <string name="mobile_update_details_title">Update available: %1$s</string>
-    <string name="mobile_update_details_no_notes">A newer version of SmarterTube is available.</string>
+    <string name="mobile_update_details_no_notes">A newer version of TubeTube is available.</string>
     <string name="mobile_update_later">Later</string>
-    <string name="mobile_about_url_releases" translatable="false">https://github.com/CodeSculptor/SmarterTube/releases</string>
+    <string name="mobile_about_url_releases" translatable="false">https://github.com/chinhzz108/SmarterTube/releases</string>
     <!-- GitHub releases LIST endpoint (not /releases/latest, which hides prereleases/betas). -->
-    <string name="mobile_about_url_releases_api" translatable="false">https://api.github.com/repos/CodeSculptor/SmarterTube/releases?per_page=30</string>
+    <string name="mobile_about_url_releases_api" translatable="false">https://api.github.com/repos/chinhzz108/SmarterTube/releases?per_page=30</string>
 
     <!-- Settings search -->
     <string name="mobile_settings_search_hint">Search settings</string>
@@ -133,7 +135,7 @@
     <string name="mobile_notifications_option_off">Off</string>
     <string name="mobile_notifications_channel_name">New uploads</string>
     <string name="mobile_notifications_prompt_title">Get notified about new uploads?</string>
-    <string name="mobile_notifications_prompt_message">SmarterTube can check your subscriptions in the background and notify you when a channel you follow uploads. You can change this later in Settings → Upload notifications.</string>
+    <string name="mobile_notifications_prompt_message">TubeTube can check your subscriptions in the background and notify you when a channel you follow uploads. You can change this later in Settings → Upload notifications.</string>
     <string name="mobile_notifications_prompt_yes">Turn on</string>
     <string name="mobile_notifications_prompt_no">Not now</string>
     <string name="mobile_uploads_summary_title">New uploads</string>
@@ -146,14 +148,14 @@
 
     <!-- Opt-in anonymous stats (usage heartbeat + crash reports). See mobile/stats/StatsReporter. -->
     <!-- Base URL of the fork's stats Worker (stats-worker/ in the repo). Empty = feature dormant. -->
-    <string name="mobile_stats_endpoint" translatable="false">https://smartertube-stats.codesculptor.workers.dev</string>
+    <string name="mobile_stats_endpoint" translatable="false"></string>
     <string name="mobile_stats_title">Anonymous stats</string>
-    <string name="mobile_stats_prompt_title">Help improve SmarterTube?</string>
-    <string name="mobile_stats_details">SmarterTube can send the developer:\n\n• an anonymous \"app was used today\" count, at most once a day\n• crash reports (code locations only)\n\nEach includes just the app version and Android version, plus a coarse label for how you installed the app (for example F-Droid, Obtainium or a downloaded APK). Crash reports also include the phone model.\n\nNever sent: your account, videos, channels, searches or any ID that could identify you.\n\nYou can change this any time in Settings → Anonymous stats.</string>
+    <string name="mobile_stats_prompt_title">Help improve TubeTube?</string>
+    <string name="mobile_stats_details">TubeTube can send the developer:\n\n• an anonymous \"app was used today\" count, at most once a day\n• crash reports (code locations only)\n\nEach includes just the app version and Android version, plus a coarse label for how you installed the app (for example F-Droid, Obtainium or a downloaded APK). Crash reports also include the phone model.\n\nNever sent: your account, videos, channels, searches or any ID that could identify you.\n\nYou can change this any time in Settings → Anonymous stats.</string>
     <string name="mobile_stats_prompt_yes">Sure</string>
     <string name="mobile_stats_prompt_no">No thanks</string>
     <string name="mobile_stats_whats_sent">What\'s sent?</string>
-    <string name="mobile_stats_crash_title">SmarterTube crashed last time</string>
+    <string name="mobile_stats_crash_title">TubeTube crashed last time</string>
     <string name="mobile_stats_crash_message">Send an anonymous crash report? It contains only code locations, the app and Android versions and the phone model — no account, video or search data.</string>
     <string name="mobile_stats_crash_send">Send</string>
     <string name="mobile_stats_crash_discard">Don\'t send</string>
@@ -205,8 +207,8 @@
     <string name="mobile_offline_saved">Saved for offline</string>
     <string name="mobile_offline_cancel">Cancel</string>
     <string name="mobile_offline_already">Already saved.</string>
-    <string name="mobile_offline_started">Saving started. Find it under Saved videos in the menu.</string>
-    <string name="mobile_offline_started_wifi">Saving will run on Wi-Fi. Find it under Saved videos in the menu.</string>
+    <string name="mobile_offline_started">Saving started. Find it under Saved videos in the top bar or Settings.</string>
+    <string name="mobile_offline_started_wifi">Saving will run on Wi-Fi. Find it under Saved videos in the top bar or Settings.</string>
     <string name="mobile_offline_cant_live">Live streams can\'t be saved.</string>
     <string name="mobile_offline_cant_generic">This video can\'t be saved right now.</string>
     <string name="mobile_offline_no_space">Not enough free space.</string>

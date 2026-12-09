@@ -1,36 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Dark-mode brand tokens. Applied when the system is in dark mode (or when the
-    user picks "Dark" via the in-app Theme setting, which calls
-    AppCompatDelegate.setDefaultNightMode(MODE_NIGHT_YES)).
-
-    These values are the alpha2/alpha3 look - kept byte-identical so existing
-    users see no visual change when they're in dark mode.
+    Kakashi Dark Mode ("Konoha ANBU Night / Copy Ninja").
+    Deep obsidian navy-black surfaces, Jonin tactical slate cards, brushed headband steel
+    hairlines, Kakashi silver-white typography, Chidori electric cyan accents, and
+    Mangekyō Sharingan crimson highlights.
 -->
 <resources>
-    <color name="brand_primary">#0F0F0F</color>
-    <color name="brand_primary_dark">#000000</color>
-    <color name="brand_on_primary">#FFFFFFFF</color>
-    <color name="brand_accent">#FFB300</color>
-    <color name="brand_accent_on">#FF000000</color>
+    <color name="brand_primary">#FF0B0F15</color>
+    <color name="brand_primary_dark">#FF06090D</color>
+    <color name="brand_on_primary">#FFE8EEF5</color>
+    <color name="brand_accent">#FF38BDF8</color>
+    <color name="brand_accent_on">#FF06131C</color>
+
+    <!-- Kakashi signature tokens -->
+    <color name="kakashi_sharingan">#FFE63946</color>
+    <color name="kakashi_chidori_glow">#2E38BDF8</color>
+    <color name="kakashi_chidori_stroke">#7338BDF8</color>
+    <color name="kakashi_steel_border">#FF263242</color>
+    <color name="kakashi_nav_surface">#F510161F</color>
+    <color name="kakashi_surface_elevated">#FF19222E</color>
+    <color name="kakashi_hud_bg">#E60B0F15</color>
 
     <color name="mobile_background">@color/brand_primary</color>
-    <color name="mobile_surface">#212121</color>
+    <color name="mobile_surface">#FF131A23</color>
     <color name="mobile_primary">@color/brand_primary</color>
     <color name="mobile_primary_dark">@color/brand_primary_dark</color>
     <color name="mobile_accent">@color/brand_accent</color>
     <color name="mobile_text_primary">@color/brand_on_primary</color>
-    <color name="mobile_text_secondary">#FFAAAAAA</color>
-    <color name="mobile_drawer_selected">#33FFFFFF</color>
+    <color name="mobile_text_secondary">#FF8F9EB2</color>
+    <color name="mobile_drawer_selected">#2638BDF8</color>
 
-    <color name="mobile_divider">#33FFFFFF</color>
-    <color name="mobile_thumbnail_placeholder">#000000</color>
+    <color name="mobile_divider">#FF222D3B</color>
+    <color name="mobile_thumbnail_placeholder">#FF161E29</color>
 
     <!-- Channel page: sort chips + playlist-card stack strips. -->
-    <color name="mobile_chip_background">#FF272727</color>
-    <color name="mobile_playlist_stack_back">#FF3A3A3A</color>
-    <color name="mobile_playlist_stack_front">#FF5A5A5A</color>
+    <color name="mobile_chip_background">#FF19222E</color>
+    <color name="mobile_playlist_stack_back">#FF263344</color>
+    <color name="mobile_playlist_stack_front">#FF3B4D63</color>
 
-    <color name="mobile_dialog_background">#FF424242</color>
-    <color name="mobile_modern_sheet">#FF212121</color>
+    <color name="mobile_dialog_background">#FF151D27</color>
+    <color name="mobile_modern_sheet">#FF131A23</color>
 </resources>

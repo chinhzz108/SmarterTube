@@ -121,6 +121,11 @@ public class MobileAppDialogActivity extends MobileActivity {
     }
 
     @Override
+    protected boolean usesSlideTransition() {
+        return !mPanelMode && !mSheetMode;
+    }
+
+    @Override
     protected boolean appliesSystemBarInsets() {
         // The sheet copies the player's full-screen + translucent-nav flags and draws its own
         // bottom card over the player; padding it would lift the card off the bottom edge.

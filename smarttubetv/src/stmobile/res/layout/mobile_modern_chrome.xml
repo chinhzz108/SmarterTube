@@ -20,9 +20,11 @@
         android:layout_gravity="top"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="4dp"
-        android:paddingTop="4dp"
-        android:paddingEnd="4dp">
+        android:background="@drawable/bg_kakashi_scrim_top"
+        android:paddingStart="6dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="6dp"
+        android:paddingBottom="10dp">
 
         <ImageButton
             android:id="@+id/modern_collapse"
@@ -118,6 +120,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
+        android:background="@drawable/bg_kakashi_scrim_bottom"
+        android:paddingTop="12dp"
         android:orientation="vertical">
 
         <LinearLayout
@@ -147,19 +151,19 @@
                 android:src="@drawable/ic_modern_fullscreen" />
         </LinearLayout>
 
-        <!-- Draws SponsorBlock / chapter marks too (ModernSeekBar). -->
+        <!-- Generous 36dp touch target height for effortless thumb scrubbing. -->
         <com.liskovsoft.smartyoutubetv2.mobile.ui.playback.ModernSeekBar
             android:id="@+id/modern_seek"
             android:layout_width="match_parent"
-            android:layout_height="24dp"
-            android:maxHeight="3dp"
+            android:layout_height="36dp"
+            android:maxHeight="6dp"
             android:minHeight="3dp"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
             android:progressDrawable="@drawable/modern_seek_track"
             android:thumb="@drawable/modern_seek_thumb"
             android:splitTrack="false"
-            android:thumbOffset="7dp" />
+            android:thumbOffset="8dp" />
 
         <LinearLayout
             android:id="@+id/modern_actions"

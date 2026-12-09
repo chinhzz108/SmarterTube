@@ -6,6 +6,7 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.util.AttributeSet;
+import android.view.MotionEvent;
 import android.widget.SeekBar;
 
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.SeekBarSegment;
@@ -14,23 +15,21 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The Modern player's seek bar (#46 follow-up): a plain SeekBar that also draws the coloured marks
- * upstream feeds the Leanback bar through {@code PlayerUI.setSeekBarSegments} — SponsorBlock
- * segments (only the categories the user enabled colour markers for) and chapter starts.
- *
- * Same semantics as upstream's {@code misc.SeekBar.setSegments}: a list adds marks, null clears
- * them all (a new video).
+ * Kakashi Modern player seek bar: crisp Chidori cyan fill, SponsorBlock & chapter marks,
+ * and dynamic track thickening while actively scrubbing for confident one-handed precision.
  */
 public class ModernSeekBar extends SeekBar {
-    private static final float MIN_MARK_DP = 4f; // chapter starts are points: wide enough to read over video
+    private static final float MIN_MARK_DP = 4f;
+    private static final int TRACK_COLOR = 0x59E8EEF5;
 
     private final List<Mark> mMarks = new ArrayList<>();
     private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF mRect = new RectF();
-    private static final int TRACK_COLOR = 0x99FFFFFF;
     private final float mMinMarkPx;
-    private final float mMarkHeightPx;
+    private final float mNormalTrackPx;
+    private final float mActiveTrackPx;
     private final int mProgressColor;
+    private boolean mScrubbing;
 
     private static final class Mark {
         final float start;
@@ -56,8 +55,27 @@ public class ModernSeekBar extends SeekBar {
         super(context, attrs, defStyleAttr);
         float density = context.getResources().getDisplayMetrics().density;
         mMinMarkPx = MIN_MARK_DP * density;
-        mMarkHeightPx = 3 * density; // the track height (layout's min/maxHeight)
+        mNormalTrackPx = 3.5f * density;
+        mActiveTrackPx = 6f * density;
         mProgressColor = context.getResources().getColor(com.liskovsoft.smartyoutubetv2.tv.R.color.brand_accent);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                mScrubbing = true;
+                invalidate();
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                mScrubbing = false;
+                invalidate();
+                break;
+            default:
+                break;
+        }
+        return super.onTouchEvent(event);
     }
 
     public void addSegments(List<SeekBarSegment> segments) {
@@ -80,36 +98,32 @@ public class ModernSeekBar extends SeekBar {
 
     @Override
     protected synchronized void onDraw(Canvas canvas) {
-        super.onDraw(canvas); // the (transparent) progress drawable and the thumb
+        super.onDraw(canvas);
 
-        // The track is drawn here, not by an XML progress drawable or tints: those are
-        // unreliable below API 21 (#106). Thumb centre runs from the left to the right end of
-        // the padded area (thumbOffset = half the thumb width, see the layout).
+        float trackHeight = mScrubbing ? mActiveTrackPx : mNormalTrackPx;
         float left = getPaddingLeft();
         float trackWidth = getWidth() - getPaddingLeft() - getPaddingRight();
-        float top = getPaddingTop() + (getHeight() - getPaddingTop() - getPaddingBottom() - mMarkHeightPx) / 2f;
-        float bottom = top + mMarkHeightPx;
+        float top = getPaddingTop() + (getHeight() - getPaddingTop() - getPaddingBottom() - trackHeight) / 2f;
+        float bottom = top + trackHeight;
         int max = Math.max(getMax(), 1);
         float progressX = left + trackWidth * Math.min(Math.max(getProgress(), 0), max) / max;
-        float radius = mMarkHeightPx / 2f;
+        float radius = trackHeight / 2f;
+
         mPaint.setColor(TRACK_COLOR);
         mRect.set(left, top, left + trackWidth, bottom);
         canvas.drawRoundRect(mRect, radius, radius, mPaint);
+
         mPaint.setColor(mProgressColor);
         mRect.set(left, top, progressX, bottom);
         canvas.drawRoundRect(mRect, radius, radius, mPaint);
 
-        if (mMarks.isEmpty()) {
-            drawThumb(canvas);
-            return;
-        }
-
-        // Marks sit on the track, under the thumb (redrawn on top below).
-        for (Mark mark : mMarks) {
-            float startX = left + mark.start * trackWidth;
-            float endX = Math.max(left + mark.end * trackWidth, startX + mMinMarkPx);
-            mPaint.setColor(mark.color);
-            canvas.drawRect(startX, top, endX, top + mMarkHeightPx, mPaint);
+        if (!mMarks.isEmpty()) {
+            for (Mark mark : mMarks) {
+                float startX = left + mark.start * trackWidth;
+                float endX = Math.max(left + mark.end * trackWidth, startX + mMinMarkPx);
+                mPaint.setColor(mark.color);
+                canvas.drawRect(startX, top, endX, bottom, mPaint);
+            }
         }
 
         drawThumb(canvas);
@@ -118,7 +132,6 @@ public class ModernSeekBar extends SeekBar {
     private void drawThumb(Canvas canvas) {
         Drawable thumb = getThumb();
         if (thumb != null) {
-            // Same transform AbsSeekBar.drawThumb uses.
             int saveCount = canvas.save();
             canvas.translate(getPaddingLeft() - getThumbOffset(), getPaddingTop());
             thumb.draw(canvas);

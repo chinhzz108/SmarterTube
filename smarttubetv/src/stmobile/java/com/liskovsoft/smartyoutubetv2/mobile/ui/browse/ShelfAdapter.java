@@ -54,6 +54,8 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
         mClick = click;
         mLongClick = longClick;
         mScrollEnd = scrollEnd;
+        mPool.setMaxRecycledViews(VideoCardAdapter.STYLE_VIDEO, 18);
+        mPool.setMaxRecycledViews(VideoCardAdapter.STYLE_SHORT, 12);
     }
 
     /**
@@ -61,26 +63,34 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
      * existing shelf is simply replaced; an unseen group id becomes a new shelf.
      */
     public void appendGroup(VideoGroup group) {
+        if (group == null || group.isShorts()) {
+            return;
+        }
+        List<Video> raw = group.getVideos();
+        List<Video> all = new ArrayList<>();
+        if (raw != null) {
+            for (Video v : raw) {
+                if (v != null && !v.isShorts) {
+                    all.add(v);
+                }
+            }
+        }
+        if (all.isEmpty()) {
+            return;
+        }
         int idx = mIds.indexOf(group.getId());
         if (idx >= 0) {
-            // Continuation of an existing shelf. Append only the new tail to the inner
-            // adapter via a range-insert, and do NOT notifyItemChanged on the outer row:
-            // re-binding the row re-runs onBindViewHolder -> holder.list.setAdapter(...),
-            // which snaps the shelf's horizontal scroll back to the start (the "first
-            // sideways swipe resets" bug).
             VideoCardAdapter adapter = mAdapters.get(idx);
-            List<Video> all = group.getVideos();
             int oldCount = adapter.getItemCount();
-            if (all != null && all.size() > oldCount) {
+            if (all.size() > oldCount) {
                 adapter.appendVideos(all.subList(oldCount, all.size()));
-            } else if (all != null && all.size() < oldCount) {
-                // Shrunk (a refresh, not a continuation) — full replace; no scroll to keep.
+            } else if (all.size() < oldCount) {
                 adapter.setVideos(all);
             }
             mGroups.set(idx, group);
         } else {
             VideoCardAdapter adapter = new VideoCardAdapter(mCardWidth, mClick, mLongClick);
-            adapter.setVideos(group.getVideos());
+            adapter.setVideos(all);
             mIds.add(group.getId());
             mTitles.add(group.getTitle() != null ? group.getTitle() : "");
             mAdapters.add(adapter);
@@ -129,9 +139,12 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
         View view = LayoutInflater.from(parent.getContext())
                 .inflate(R.layout.mobile_shelf, parent, false);
         ViewHolder holder = new ViewHolder(view);
-        holder.list.setLayoutManager(
-                new LinearLayoutManager(parent.getContext(), LinearLayoutManager.HORIZONTAL, false));
+        LinearLayoutManager lm = new LinearLayoutManager(parent.getContext(), LinearLayoutManager.HORIZONTAL, false);
+        lm.setInitialPrefetchItemCount(4);
+        holder.list.setLayoutManager(lm);
         holder.list.setRecycledViewPool(mPool);
+        holder.list.setItemViewCacheSize(4);
+        holder.list.setNestedScrollingEnabled(false);
         if (mScrollEnd != null) {
             holder.list.addOnScrollListener(new HorizontalScrollEndListener(holder));
         }

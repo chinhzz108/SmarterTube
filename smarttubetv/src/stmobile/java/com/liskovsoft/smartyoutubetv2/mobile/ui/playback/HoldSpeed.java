@@ -1,6 +1,7 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.playback;
 
 import android.app.Activity;
+import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -11,11 +12,12 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
+import com.liskovsoft.smartyoutubetv2.tv.R;
+
 /**
- * Press and hold on the video to play at 2x while held (phone, non-Shorts). Watches touches without
- * consuming them until the hold fires; then it asks the host to cancel whatever the finger had
- * started (tap, swipe, seek) and consumes the rest of the gesture. Releasing restores the exact
- * previous speed.
+ * Press and hold on the video to play at 2x while held (phone, non-Shorts).
+ * Restyled with the Kakashi Chidori HUD pill, smooth spring scale-in, and subtle haptic feedback.
  */
 final class HoldSpeed {
     interface Host {
@@ -42,7 +44,20 @@ final class HoldSpeed {
         float target = mPolicy.begin(mHost.getSpeed());
         if (Float.isNaN(target)) return;
         mHost.setSpeed(target);
+        KakashiMotion.hapticTick(mIndicator);
+        mIndicator.animate().cancel();
+        mIndicator.setAlpha(0f);
+        mIndicator.setScaleX(0.86f);
+        mIndicator.setScaleY(0.86f);
         mIndicator.setVisibility(View.VISIBLE);
+        mIndicator.bringToFront();
+        mIndicator.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(150)
+                .setInterpolator(KakashiMotion.SOFT_SPRING)
+                .start();
         mHost.onHoldStarted(mDown);
     }
 
@@ -53,17 +68,18 @@ final class HoldSpeed {
         mTimeoutMs = ViewConfiguration.getLongPressTimeout();
         float d = activity.getResources().getDisplayMetrics().density;
         mIndicator = new TextView(activity);
-        mIndicator.setText("2x \u25B6\u25B6");
-        mIndicator.setTextColor(0xFFFFFFFF);
+        mIndicator.setText("⚡ 2x");
+        mIndicator.setTextColor(0xFF38BDF8);
+        mIndicator.setTypeface(null, Typeface.BOLD);
         mIndicator.setTextSize(14);
-        mIndicator.setPadding((int) (12 * d), (int) (6 * d), (int) (12 * d), (int) (6 * d));
-        mIndicator.setBackgroundColor(0x99000000);
+        mIndicator.setPadding((int) (16 * d), (int) (7 * d), (int) (16 * d), (int) (7 * d));
+        mIndicator.setBackgroundResource(R.drawable.bg_kakashi_hud_pill);
         mIndicator.setVisibility(View.GONE);
         mIndicator.setClickable(false);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        lp.topMargin = (int) (72 * d);
+        lp.topMargin = (int) (64 * d);
         ViewGroup content = activity.findViewById(android.R.id.content);
         if (content != null) {
             content.addView(mIndicator, lp);
@@ -78,10 +94,6 @@ final class HoldSpeed {
         return mPolicy.isHolding();
     }
 
-    /**
-     * @param canStart whether a DOWN at this point may begin a hold (checked on DOWN only)
-     * @return true if the event was consumed (a hold is active)
-     */
     boolean handle(MotionEvent e, boolean canStart) {
         int action = e.getActionMasked();
         if (mPolicy.isHolding()) {
@@ -116,14 +128,14 @@ final class HoldSpeed {
         return false;
     }
 
-    /** Restores the previous speed and hides the indicator; safe to call any time. */
+    /** Restores the previous speed and fades out the indicator; safe to call any time. */
     void release() {
         cancelPending();
         float restore = mPolicy.end();
         if (!Float.isNaN(restore)) {
             mHost.setSpeed(restore);
         }
-        mIndicator.setVisibility(View.GONE);
+        KakashiMotion.fadeOut(mIndicator, View.GONE, 140);
     }
 
     private void cancelPending() {

@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Compact up-next row (YouTube-style): small 16:9 thumbnail left, title + meta right. -->
 <LinearLayout
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -7,24 +6,23 @@
     android:orientation="horizontal"
     android:paddingStart="12dp"
     android:paddingEnd="12dp"
-    android:paddingTop="6dp"
-    android:paddingBottom="6dp"
+    android:paddingTop="7dp"
+    android:paddingBottom="7dp"
     android:background="?android:attr/selectableItemBackground">
 
-    <!-- Frame wraps the thumbnail so the duration badge can overlay its bottom-right. -->
     <FrameLayout
-        android:layout_width="168dp"
-        android:layout_height="94dp">
+        android:id="@+id/row_thumb_frame"
+        android:layout_width="164dp"
+        android:layout_height="92dp">
 
         <ImageView
             android:id="@+id/row_thumb"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:scaleType="centerCrop"
-            android:background="#FF222222"
+            android:background="@color/mobile_thumbnail_placeholder"
             android:contentDescription="@null" />
 
-        <!-- YouTube-style red "watched" bar along the bottom edge (bound via VideoCardAdapter). -->
         <ProgressBar
             android:id="@+id/row_progress"
             style="?android:attr/progressBarStyleHorizontal"
@@ -40,13 +38,13 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|end"
-            android:layout_margin="4dp"
+            android:layout_margin="5dp"
             android:background="@drawable/mobile_badge_bg"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp"
+            android:paddingStart="5dp"
+            android:paddingEnd="5dp"
             android:paddingTop="1dp"
             android:paddingBottom="1dp"
-            android:textColor="#FFFFFFFF"
+            android:textColor="#FFE8EEF5"
             android:textSize="11sp"
             android:textStyle="bold"
             android:visibility="gone" />
@@ -63,8 +61,10 @@
             android:id="@+id/row_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textColor="@android:color/white"
+            android:textColor="#FFE8EEF5"
             android:textSize="14sp"
+            android:textStyle="bold"
+            android:lineSpacingExtra="1dp"
             android:maxLines="2"
             android:ellipsize="end" />
 
@@ -73,7 +73,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingTop="4dp"
-            android:textColor="#FFAAAAAA"
+            android:textColor="#FF8F9EB2"
             android:textSize="12sp"
             android:maxLines="2"
             android:ellipsize="end" />
