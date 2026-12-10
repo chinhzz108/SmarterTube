@@ -11,6 +11,7 @@ import android.support.v4.media.session.MediaSessionCompat;
 import android.text.TextUtils;
 import android.text.style.ClickableSpan;
 import android.view.GestureDetector;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -18,6 +19,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -26,10 +28,12 @@ import android.widget.TextView;
 
 import androidx.constraintlayout.widget.ConstraintLayout;
 import androidx.constraintlayout.widget.ConstraintSet;
+import androidx.core.graphics.Insets;
+import androidx.core.view.DisplayCutoutCompat;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
-
-import androidx.core.view.ViewCompat;
 
 import com.bumptech.glide.Glide;
 import com.liskovsoft.mediaserviceinterfaces.MediaItemService;
@@ -243,7 +247,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     // Set while SwipeGestures replays a held touch through the normal path, so it isn't re-captured.
     private boolean mReplayingTouch;
     // Display-cutout bands that cover the ends of an edge (#47, see CutoutGuard).
-    private androidx.core.graphics.Insets mCutoutBands = androidx.core.graphics.Insets.NONE;
+    private Insets mCutoutBands = Insets.NONE;
+    // Explicit orientation synced from onConfigurationChanged/Activity so rotation never lags.
+    private int mOrientation = Configuration.ORIENTATION_UNDEFINED;
+    private boolean mSurfaceSyncAttached;
     // Hides the Shorts chrome (action rail + back button + seek bar). Only ever scheduled when
     // the auto-hide setting is on, so firing always means "hide now".
     private final Runnable mHideShortsChr = () -> setShortsChrome(false);
@@ -307,11 +314,14 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         // applyMobileLayout does a full re-apply (ratio + control/decor visibility + chrome)
         // instead of early-returning because the state looks unchanged.
         mLayoutState = -1;
+        mOrientation = getResources().getConfiguration().orientation;
         // The player style may have changed in Settings while we were away (#46).
         mStyle = MobilePlayerStylePrefs.getStyle(requireContext());
         mSwipeEnabled = MobilePlayerStylePrefs.isSwipeGesturesEnabled(requireContext());
         mHoldSpeedEnabled = MobilePlayerStylePrefs.isHoldSpeedEnabled(requireContext());
+        ensureSurfaceLayoutSyncAttached();
         applyMobileLayout();
+        syncSurfaceLayout();
         if (mModernChrome != null) mModernChrome.start();
         updateSettingsButton();
         if (mResumeAfterSettings) {
@@ -441,6 +451,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     @Override
     public void onDestroyView() {
         mLiveChat.release();
+        mSurfaceSyncAttached = false;
         // Keep the receiver while the view is merely recreated or minimised: ChatController keeps
         // feeding it and never re-sends it. Drop it only when the player is really being left.
         Activity activity = getActivity();
@@ -486,8 +497,119 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
+        mOrientation = newConfig.orientation;
         super.onConfigurationChanged(newConfig);
+        resetTransientInteractionsForRotation();
+        // Invalidate layout state so Portrait <-> Landscape <-> Reverse-Landscape always re-applies
+        // constraints, chrome sizing, safe insets, and TextureView bounds cleanly.
+        mLayoutState = -1;
         applyMobileLayout();
+        syncSurfaceLayout();
+        if (mRoot != null) {
+            ViewCompat.requestApplyInsets(mRoot);
+            mRoot.post(this::onPostRotationLayout);
+        }
+    }
+
+    /** Single orientation source of truth shared with MobilePlaybackActivity. */
+    private boolean isPortraitOrientation() {
+        Activity activity = getActivity();
+        if (activity instanceof MobilePlaybackActivity) {
+            return !((MobilePlaybackActivity) activity).isLandscapeOrientation();
+        }
+        int orientation = mOrientation != Configuration.ORIENTATION_UNDEFINED
+                ? mOrientation
+                : getResources().getConfiguration().orientation;
+        return orientation == Configuration.ORIENTATION_PORTRAIT;
+    }
+
+    /** Cancels in-flight swipes, 2x hold, pinch zoom, and drag transforms cleanly on rotation. */
+    private void resetTransientInteractionsForRotation() {
+        if (mSwipe != null) mSwipe.cancel();
+        if (mHoldSpeed != null) mHoldSpeed.release();
+        resetPinchZoom();
+        mStripDownInVideo = false;
+        mStripAllowUp = false;
+        mStripDragging = false;
+        mStripDragDir = 0;
+        mOverlayTapCandidate = false;
+        mOverlaySwipeExitCandidate = false;
+        recycleVelocityTrackers();
+        View playerView = getView();
+        if (playerView != null) {
+            playerView.animate().cancel();
+            playerView.setScaleX(1f);
+            playerView.setScaleY(1f);
+            playerView.setTranslationX(0f);
+            playerView.setTranslationY(0f);
+            playerView.setAlpha(1f);
+            if (VERSION.SDK_INT >= 28) {
+                playerView.resetPivot();
+            }
+        }
+        Activity activity = getActivity();
+        if (activity instanceof MobilePlaybackActivity) {
+            ((MobilePlaybackActivity) activity).resetVisualTransformsForRotation();
+        }
+    }
+
+    /** Post-layout settlement pass after orientation/size swap completes. */
+    private void onPostRotationLayout() {
+        if (!isAdded() || mRoot == null) return;
+        applyCutoutPadding();
+        if (mModernChrome != null) {
+            mModernChrome.applyOrientation(!isPortraitOrientation());
+            mModernChrome.sync();
+        }
+        syncSurfaceLayout();
+    }
+
+    /**
+     * Prevents SurfacePlaybackFragment.scaleIfNeeded() from leaving TextureView frozen at the
+     * previous orientation's pixel dimensions after Portrait <-> Landscape rotation or Fill/Fit.
+     */
+    private void ensureSurfaceLayoutSyncAttached() {
+        if (mSurfaceSyncAttached || getView() == null) {
+            return;
+        }
+        View surfaceRoot = getView().findViewById(R.id.surface_root);
+        if (surfaceRoot == null) {
+            return;
+        }
+        mSurfaceSyncAttached = true;
+        surfaceRoot.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
+                syncSurfaceLayout();
+                // Also run after the frame in case AspectRatioFrameLayout's deferred listener
+                // triggers scaleIfNeeded() with stale pre-layout dimensions.
+                v.post(this::syncSurfaceLayout);
+            }
+        });
+    }
+
+    private void syncSurfaceLayout() {
+        View root = getView();
+        if (root == null) return;
+        View surfaceRoot = root.findViewById(R.id.surface_root);
+        if (surfaceRoot == null) return;
+        View surfaceView;
+        try {
+            surfaceView = getSurfaceView();
+        } catch (RuntimeException ignored) {
+            return;
+        }
+        if (surfaceView == null || !(surfaceView.getLayoutParams() instanceof FrameLayout.LayoutParams)) {
+            return;
+        }
+        int[] target = PlayerRotationPolicy.resolveSurfaceLayout(
+                surfaceRoot.getWidth(), surfaceRoot.getHeight(), surfaceRoot.getRotation());
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
+        if (lp.width != target[0] || lp.height != target[1] || lp.gravity != Gravity.CENTER) {
+            lp.width = target[0];
+            lp.height = target[1];
+            lp.gravity = Gravity.CENTER;
+            surfaceView.setLayoutParams(lp);
+        }
     }
 
     /**
@@ -500,6 +622,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         super.onVideoSizeChanged(width, height);
         mVideoWidth = width;
         mVideoHeight = height;
+        syncSurfaceLayout();
         if (mUprightFullscreen && !isVideoVertical()) {
             setUprightFullscreen(false);
         }
@@ -571,10 +694,17 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     public void setUprightFullscreen(boolean on) {
         if (mUprightFullscreen != on) {
             mUprightFullscreen = on;
-            applyMobileLayout();
+            resetTransientInteractionsForRotation();
             Activity act = getActivity();
             if (act instanceof MobilePlaybackActivity) {
                 ((MobilePlaybackActivity) act).reapplyFullscreen();
+            }
+            mLayoutState = -1;
+            applyMobileLayout();
+            syncSurfaceLayout();
+            if (mRoot != null) {
+                ViewCompat.requestApplyInsets(mRoot);
+                mRoot.post(this::onPostRotationLayout);
             }
         }
     }
@@ -1457,6 +1587,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         setResize(mFillScreen
                 ? com.google.android.exoplayer2.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 : com.google.android.exoplayer2.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        syncSurfaceLayout();
+        View playerView = getView();
+        if (playerView != null) {
+            playerView.post(this::syncSurfaceLayout);
+        }
     }
 
     /**
@@ -1804,7 +1939,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             return;
         }
 
-        boolean portrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+        boolean portrait = isPortraitOrientation();
         Video video = PlaybackPresenter.instance(getContext()).getVideo();
         boolean isShorts = video != null && video.isShorts;
         boolean inPip = isInPipMode();
@@ -1918,6 +2053,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                     R.id.mobile_shorts_nav_bar, ConstraintSet.TOP, 0);
         }
         if (strip) {
+            if (showPanel) {
+                set.connect(R.id.mobile_below_video_panel, ConstraintSet.BOTTOM,
+                        R.id.mobile_shorts_nav_bar, ConstraintSet.TOP);
+            }
             set.setVisibility(R.id.mobile_below_video_panel, showPanel ? View.VISIBLE : View.GONE);
             set.setVisibility(R.id.mobile_shorts_info_bar, isShorts ? View.VISIBLE : View.GONE);
             set.setVisibility(R.id.mobile_shorts_nav_bar, View.VISIBLE);
@@ -1931,6 +2070,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         }
         set.applyTo(mRoot);
         applyCutoutPadding();
+        if (mModernChrome != null) {
+            mModernChrome.applyOrientation(!portrait);
+            mModernChrome.sync();
+        }
+        syncSurfaceLayout();
 
         // Non-Shorts: make sure the Leanback control row is visible (a prior Shorts auto-hide
         // may have left it INVISIBLE). In Shorts, setShortsChrome owns the control row.
@@ -2048,19 +2192,28 @@ public class MobilePlaybackFragment extends PlaybackFragment {
      * button and the top of the video. Track the bands to avoid as the insets change.
      */
     // System bar & display cutout insets (for portrait clearance & symmetric landscape bar padding).
-    private androidx.core.graphics.Insets mSystemBarInsets = androidx.core.graphics.Insets.NONE;
-    private androidx.core.graphics.Insets mSafeCutoutInsets = androidx.core.graphics.Insets.NONE;
+    private Insets mSystemBarInsets = Insets.NONE;
+    private Insets mSystemBarInsetsIgnoringVis = Insets.NONE;
+    private Insets mSafeCutoutInsets = Insets.NONE;
+
+    private void updateInsetsFrom(Activity activity, WindowInsetsCompat insets) {
+        if (insets == null) return;
+        if (activity != null) {
+            mCutoutBands = CutoutGuard.bands(activity, insets);
+        }
+        mSystemBarInsets = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+        mSystemBarInsetsIgnoringVis = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars());
+        DisplayCutoutCompat cutout = insets.getDisplayCutout();
+        mSafeCutoutInsets = cutout != null
+                ? Insets.of(
+                        cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
+                        cutout.getSafeInsetRight(), cutout.getSafeInsetBottom())
+                : Insets.NONE;
+    }
 
     private void initCutoutGuard(Activity activity) {
         ViewCompat.setOnApplyWindowInsetsListener(mRoot, (v, insets) -> {
-            mCutoutBands = CutoutGuard.bands(activity, insets);
-            mSystemBarInsets = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars());
-            androidx.core.view.DisplayCutoutCompat cutout = insets.getDisplayCutout();
-            mSafeCutoutInsets = cutout != null
-                    ? androidx.core.graphics.Insets.of(
-                            cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
-                            cutout.getSafeInsetRight(), cutout.getSafeInsetBottom())
-                    : androidx.core.graphics.Insets.NONE;
+            updateInsetsFrom(activity, insets);
             v.post(this::applyCutoutPadding);
             return insets; // pass through untouched: the player's own views lay out as before
         });
@@ -2079,29 +2232,39 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 || playerView.getPaddingRight() != 0 || playerView.getPaddingBottom() != 0)) {
             playerView.setPadding(0, 0, 0, 0);
         }
-        boolean portrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+        // Pull fresh root insets synchronously when available so orientation changes never read
+        // stale cutout/bar measurements from the previous orientation.
+        WindowInsetsCompat liveInsets = ViewCompat.getRootWindowInsets(mRoot);
+        if (liveInsets != null) {
+            updateInsetsFrom(getActivity(), liveInsets);
+        }
+
+        boolean portrait = isPortraitOrientation();
         boolean fullscreen = !portrait || mUprightFullscreen || isInPipMode();
-        int top = 0;
-        int bottom = 0;
-        if (!fullscreen) {
-            int[] loc = new int[2];
-            mRoot.getLocationInWindow(loc);
-            int topNeed = Math.max(mCutoutBands.top, mSystemBarInsets.top);
-            top = Math.max(0, topNeed - loc[1]);
-            // Only apply bottom nav inset if the root itself extends behind the navigation bar.
-            View decor = getActivity() != null ? getActivity().getWindow().getDecorView() : null;
-            int decorH = decor != null ? decor.getHeight() : 0;
-            int rootBottomInWindow = loc[1] + mRoot.getHeight();
-            if (decorH > 0 && decorH - rootBottomInWindow < mSystemBarInsets.bottom) {
-                bottom = Math.max(0, mSystemBarInsets.bottom - (decorH - rootBottomInWindow));
-            }
+        boolean edgeToEdgeDecor = VERSION.SDK_INT >= 30;
+        Insets sysBars = edgeToEdgeDecor ? mSystemBarInsetsIgnoringVis : mSystemBarInsets;
+
+        int[] loc = new int[2];
+        mRoot.getLocationInWindow(loc);
+        View decor = getActivity() != null ? getActivity().getWindow().getDecorView() : null;
+        int decorH = decor != null ? decor.getHeight() : 0;
+        int topCutout = Math.max(mCutoutBands.top, mSafeCutoutInsets.top);
+
+        int[] pad = PlayerRotationPolicy.resolveRootPadding(
+                fullscreen, edgeToEdgeDecor,
+                sysBars.left, sysBars.top, sysBars.right, sysBars.bottom,
+                topCutout, loc[1], mRoot.getHeight(), decorH);
+        if (mRoot.getPaddingLeft() != pad[0] || mRoot.getPaddingTop() != pad[1]
+                || mRoot.getPaddingRight() != pad[2] || mRoot.getPaddingBottom() != pad[3]) {
+            mRoot.setPadding(pad[0], pad[1], pad[2], pad[3]);
         }
-        if (mRoot.getPaddingLeft() != 0 || mRoot.getPaddingTop() != top
-                || mRoot.getPaddingRight() != 0 || mRoot.getPaddingBottom() != bottom) {
-            mRoot.setPadding(0, top, 0, bottom);
-        }
+
         if (mModernChrome != null) {
-            mModernChrome.setCutoutBands(androidx.core.graphics.Insets.max(mCutoutBands, mSafeCutoutInsets));
+            Insets rawCutout = Insets.max(mCutoutBands, mSafeCutoutInsets);
+            int[] safe = PlayerRotationPolicy.sanitizeCutoutForOrientation(
+                    !portrait, mRoot.getWidth(), mRoot.getHeight(),
+                    rawCutout.left, rawCutout.top, rawCutout.right, rawCutout.bottom);
+            mModernChrome.setCutoutBands(Insets.of(safe[0], safe[1], safe[2], safe[3]));
         }
     }
 
@@ -2286,6 +2449,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         float y = rawY - loc[1];
         int size = (int) (96 * getResources().getDisplayMetrics().density);
         ImageView heart = new ImageView(requireContext());
+        heart.setId(View.generateViewId());
         heart.setImageResource(R.drawable.ic_shorts_heart);
         heart.setColorFilter(0xFFE63946); // Kakashi Sharingan crimson burst
         heart.setLayoutParams(new ViewGroup.LayoutParams(size, size));
@@ -2877,6 +3041,13 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             mPanel = null;
             return false;
         }
+
+        mRoot.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
+                v.post(this::onPostRotationLayout);
+            }
+        });
+        ensureSurfaceLayoutSyncAttached();
 
         // Keep the Shorts button rows and strip decor (title/quality/date) hidden across glue
         // rebuilds (#50). Outside Shorts both are handled by the layout/overlay paths already.

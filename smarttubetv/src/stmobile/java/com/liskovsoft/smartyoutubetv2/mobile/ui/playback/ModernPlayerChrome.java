@@ -78,7 +78,9 @@ final class ModernPlayerChrome {
     private final TextView mTitle;
     private final TextView mChannel;
     private final ImageButton mCc;
+    private final ImageButton mPrevious;
     private final ImageButton mPlayPause;
+    private final ImageButton mNext;
     private final TextView mTime;
     private final ImageButton mFill;
     private final ImageButton mFullscreen;
@@ -133,7 +135,9 @@ final class ModernPlayerChrome {
         mTitle = mRoot.findViewById(R.id.modern_title);
         mChannel = mRoot.findViewById(R.id.modern_channel);
         mCc = mRoot.findViewById(R.id.modern_cc);
+        mPrevious = mRoot.findViewById(R.id.modern_previous);
         mPlayPause = mRoot.findViewById(R.id.modern_play_pause);
+        mNext = mRoot.findViewById(R.id.modern_next);
         mTime = mRoot.findViewById(R.id.modern_time);
         mFill = mRoot.findViewById(R.id.modern_fill);
         mFullscreen = mRoot.findViewById(R.id.modern_fullscreen);
@@ -351,7 +355,8 @@ final class ModernPlayerChrome {
             } else {
                 KakashiMotion.fadeOut(mRoot, View.GONE, 190);
             }
-        } else if (show && mRoot.getVisibility() != View.VISIBLE) {
+        } else if (show && (mRoot.getVisibility() != View.VISIBLE || mRoot.getAlpha() < 0.99f)) {
+            mRoot.animate().cancel();
             mRoot.setAlpha(1f);
             mRoot.setVisibility(View.VISIBLE);
         }
@@ -364,6 +369,11 @@ final class ModernPlayerChrome {
     void applyOrientation(boolean landscape) {
         mLandscape = landscape;
         boolean fullscreen = landscape || mHost.isUprightFullscreen();
+        // Never leave top/centre controls hidden if orientation flipped mid-scrub.
+        if (mUserSeeking || mPreview.getVisibility() == View.VISIBLE) {
+            mUserSeeking = false;
+            showPreview(false);
+        }
         // Portrait strip keeps the title block's space (it pushes CC/settings to the right) but not its text.
         mTitleBlock.setVisibility(fullscreen ? View.VISIBLE : View.INVISIBLE);
         mActions.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
@@ -371,6 +381,7 @@ final class ModernPlayerChrome {
             mFill.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
             updateFillButton();
         }
+        applyTransportSizing(fullscreen);
         int previewWidth = dp(landscape ? PREVIEW_WIDTH_LANDSCAPE_DP : PREVIEW_WIDTH_DP);
         ViewGroup.LayoutParams imageLp = mPreviewImage.getLayoutParams();
         imageLp.width = previewWidth;
@@ -381,8 +392,64 @@ final class ModernPlayerChrome {
         mPreviewChapter.setLayoutParams(chapterLp);
         applySidePadding();
         mFullscreen.setImageResource(fullscreen ? R.drawable.ic_modern_fullscreen_exit : R.drawable.ic_modern_fullscreen);
-        if (mSheet.getVisibility() == View.VISIBLE) {
-            closeSheet();
+        // Dismiss any open sheet immediately on rotation so the Up-Next adapter returns straight to
+        // the portrait RecyclerView without waiting for a 190ms slide-out animation.
+        if (mSheet.getVisibility() == View.VISIBLE || mSheetClosing) {
+            dismissSheetImmediate();
+        }
+    }
+
+    /**
+     * Scales transport controls & seek bar cleanly between spacious cinema fullscreen and compact
+     * portrait 16:9 strip so centre buttons never collide with the bottom timestamp/seek bar.
+     */
+    private void applyTransportSizing(boolean fullscreen) {
+        int sideSize = dp(fullscreen ? 48 : 40);
+        int sidePad = dp(fullscreen ? 12 : 10);
+        int playSize = dp(fullscreen ? 64 : 52);
+        int playPad = dp(fullscreen ? 16 : 13);
+        int playMargin = dp(fullscreen ? 44 : 28);
+        int seekHeight = dp(fullscreen ? 32 : 24);
+        int fsSize = dp(fullscreen ? 42 : 36);
+        int fsPad = dp(fullscreen ? 9 : 7);
+
+        resizeButton(mPrevious, sideSize, sidePad, 0);
+        resizeButton(mPlayPause, playSize, playPad, playMargin);
+        resizeButton(mNext, sideSize, sidePad, 0);
+        resizeButton(mFullscreen, fsSize, fsPad, -1);
+
+        ViewGroup.LayoutParams seekLp = mSeek.getLayoutParams();
+        if (seekLp != null && seekLp.height != seekHeight) {
+            seekLp.height = seekHeight;
+            mSeek.setLayoutParams(seekLp);
+        }
+    }
+
+    private static void resizeButton(View btn, int sizePx, int padPx, int horizMarginPx) {
+        if (btn == null) return;
+        ViewGroup.LayoutParams lp = btn.getLayoutParams();
+        boolean changed = false;
+        if (lp != null) {
+            if (lp.width != sizePx || lp.height != sizePx) {
+                lp.width = sizePx;
+                lp.height = sizePx;
+                changed = true;
+            }
+            if (horizMarginPx >= 0 && lp instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+                if (mlp.leftMargin != horizMarginPx || mlp.rightMargin != horizMarginPx) {
+                    mlp.leftMargin = horizMarginPx;
+                    mlp.rightMargin = horizMarginPx;
+                    changed = true;
+                }
+            }
+            if (changed) {
+                btn.setLayoutParams(lp);
+            }
+        }
+        if (btn.getPaddingLeft() != padPx || btn.getPaddingTop() != padPx
+                || btn.getPaddingRight() != padPx || btn.getPaddingBottom() != padPx) {
+            btn.setPadding(padPx, padPx, padPx, padPx);
         }
     }
 
@@ -408,13 +475,13 @@ final class ModernPlayerChrome {
             mBottom.setPadding(padH, dp(20), padH, bottomPad);
         } else if (fullscreen) {
             int padH = dp(14);
-            int topPad = Math.max(dp(28), mCutoutBands.top + dp(8));
+            int topPad = Math.max(dp(24), mCutoutBands.top + dp(8));
             int bottomPad = Math.max(dp(18), mCutoutBands.bottom + dp(8));
             mTopBar.setPadding(padH, topPad, padH, dp(18));
             mBottom.setPadding(padH, dp(20), padH, bottomPad);
         } else {
-            mTopBar.setPadding(dp(8), dp(6), dp(8), dp(14));
-            mBottom.setPadding(dp(10), dp(12), dp(10), dp(4));
+            mTopBar.setPadding(dp(8), dp(4), dp(8), dp(6));
+            mBottom.setPadding(dp(10), dp(4), dp(10), dp(2));
         }
     }
 
@@ -500,6 +567,12 @@ final class ModernPlayerChrome {
                 .withEndAction(this::finishCloseSheet)
                 .start();
         return true;
+    }
+
+    private void dismissSheetImmediate() {
+        mSheet.animate().cancel();
+        mSheetCard.animate().cancel();
+        finishCloseSheet();
     }
 
     private void finishCloseSheet() {
@@ -690,7 +763,9 @@ final class ModernPlayerChrome {
         listLp.height = listHeight;
         mSheetList.setLayoutParams(listLp);
         ViewGroup.LayoutParams cardLp = mSheetCard.getLayoutParams();
-        int screenWidth = mActivity.getResources().getDisplayMetrics().widthPixels;
+        int screenWidth = mSheet.getWidth() > 0
+                ? mSheet.getWidth()
+                : mActivity.getResources().getDisplayMetrics().widthPixels;
         cardLp.width = mLandscape ? Math.min(dp(SHEET_MAX_WIDTH_DP), screenWidth) : ViewGroup.LayoutParams.MATCH_PARENT;
         mSheetCard.setLayoutParams(cardLp);
         mSheetList.scrollToPosition(0);

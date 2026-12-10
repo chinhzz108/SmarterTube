@@ -4,10 +4,13 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Point;
+import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -15,6 +18,8 @@ import android.view.OrientationEventListener;
 import android.view.View;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.Nullable;
+import androidx.core.view.ViewCompat;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.Lifecycle;
 
@@ -55,6 +60,9 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     private static final long ROTATION_SETTLE_MS = 600;
     private static final long REHIDE_DELAY_MS = 300;
     private final Runnable mReassertFullscreen = this::reassertFullscreen;
+    // Explicit orientation tracked straight from onCreate/onConfigurationChanged so layout & bars
+    // never read a lagging Resources.getConfiguration().orientation mid-rotation.
+    private int mCurrentOrientation = Configuration.ORIENTATION_UNDEFINED;
 
     @Override
     protected void initTheme() {
@@ -78,6 +86,8 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        mCurrentOrientation = getResources().getConfiguration().orientation;
+        syncDisplayMetricsToWindow(null);
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         // Clear MotherActivity's FitSystemWindows default so landscape/upright fullscreen renders
         // truly edge-to-edge without an extra status/cutout letterbox band.
@@ -168,7 +178,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         PlaybackPresenter presenter = PlaybackPresenter.instance(this);
         Video video = presenter.getVideo();
         boolean shorts = video != null && video.isShorts;
-        if (!shorts && getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE) {
+        if (!shorts && isLandscapeOrientation()) {
             toggleFullscreen(); // Back leaves landscape full-screen back to portrait first (like YouTube)
             return;
         }
@@ -551,6 +561,11 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         mSlidingDown = false;
     }
 
+    /** Clears any in-flight drag/minimize scale, alpha, rounded clip, or window translucency on rotation. */
+    public void resetVisualTransformsForRotation() {
+        resetSlide();
+    }
+
     @SuppressWarnings("deprecation")
     private void suppressSystemTransition() {
         try {
@@ -703,7 +718,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
      * until it's pressed again.
      */
     public void toggleFullscreen() {
-        boolean portrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+        boolean portrait = !isLandscapeOrientation();
         if (mMobileFragment != null) {
             // Vertical video: upright full-screen instead of landscape bars (and back again).
             boolean vertical = mMobileFragment.isVideoVertical();
@@ -788,11 +803,18 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
+        mCurrentOrientation = newConfig.orientation;
+        resetVisualTransformsForRotation();
+        syncDisplayMetricsToWindow(newConfig);
         reapplyFullscreen();
-        // Again once the rotation has been laid out, and once it has settled: some ROMs (MIUI, a
-        // Lenovo) show the status bar again as a rotation from portrait finishes.
+        super.onConfigurationChanged(newConfig);
+        // MotherActivity.applyCustomConfig() overwrites Resources DisplayMetrics with cached
+        // first-orientation portrait dimensions; immediately realign widthPixels/heightPixels.
+        syncDisplayMetricsToWindow(newConfig);
+        // Re-request insets & re-assert system bar visibility once the new orientation lays out
+        // and settles (handles ROMs that re-peek status bars mid-rotation).
         View decor = getWindow().getDecorView();
+        ViewCompat.requestApplyInsets(decor);
         decor.removeCallbacks(mReassertFullscreen);
         decor.post(mReassertFullscreen);
         decor.postDelayed(mReassertFullscreen, ROTATION_SETTLE_MS);
@@ -822,12 +844,20 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         });
     }
 
+    /** True when the player's target/current configuration is landscape. */
+    public boolean isLandscapeOrientation() {
+        int orientation = mCurrentOrientation != Configuration.ORIENTATION_UNDEFINED
+                ? mCurrentOrientation
+                : getResources().getConfiguration().orientation;
+        return orientation == Configuration.ORIENTATION_LANDSCAPE;
+    }
+
     /** True only when watching edge-to-edge fullscreen video (landscape or upright fullscreen). */
     public boolean isFullscreenPlayer() {
         if (isInPipMode()) {
             return false;
         }
-        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        boolean landscape = isLandscapeOrientation();
         boolean uprightFull = mMobileFragment != null && mMobileFragment.isUprightFullscreen();
         return landscape || uprightFull;
     }
@@ -839,11 +869,56 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         if (isFullscreenPlayer()) {
             ImmersiveBars.applyFullscreenPlayer(this);
         } else {
-            ImmersiveBars.showSystemBars(this);
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+            ImmersiveBars.showSystemBarsEdgeToEdge(this);
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP
+                    && android.os.Build.VERSION.SDK_INT < 30) {
                 getWindow().setStatusBarColor(0xFF0B0F15);
                 getWindow().setNavigationBarColor(0xFF0B0F15);
             }
+        }
+        View decor = getWindow() != null ? getWindow().getDecorView() : null;
+        if (decor != null) {
+            ViewCompat.requestApplyInsets(decor);
+        }
+    }
+
+    /**
+     * Keeps Resources DisplayMetrics widthPixels/heightPixels aligned to the real window
+     * orientation and keeps density consistent across rotation (countering MotherActivity.initDpi(),
+     * which copies cached first-orientation portrait metrics over landscape on every rotation).
+     */
+    @SuppressWarnings("deprecation")
+    private void syncDisplayMetricsToWindow(@Nullable Configuration config) {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        DisplayMetrics cached = getCachedDisplayMetrics();
+        if (cached != null && cached.density > 0f) {
+            dm.density = cached.density;
+            dm.scaledDensity = cached.scaledDensity;
+            dm.densityDpi = cached.densityDpi;
+        }
+        int orientation = config != null && config.orientation != Configuration.ORIENTATION_UNDEFINED
+                ? config.orientation
+                : (mCurrentOrientation != Configuration.ORIENTATION_UNDEFINED
+                        ? mCurrentOrientation
+                        : getResources().getConfiguration().orientation);
+        boolean landscape = orientation == Configuration.ORIENTATION_LANDSCAPE;
+
+        int winW = 0;
+        int winH = 0;
+        if (Build.VERSION.SDK_INT >= 30) {
+            Rect bounds = getWindowManager().getCurrentWindowMetrics().getBounds();
+            winW = bounds.width();
+            winH = bounds.height();
+        } else {
+            Point p = new Point();
+            getWindowManager().getDefaultDisplay().getRealSize(p);
+            winW = p.x;
+            winH = p.y;
+        }
+        int[] synced = PlayerRotationPolicy.syncMetricsDimensions(landscape, winW, winH);
+        if (synced[0] > 0 && synced[1] > 0) {
+            dm.widthPixels = synced[0];
+            dm.heightPixels = synced[1];
         }
     }
 
@@ -863,6 +938,8 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        mCurrentOrientation = getResources().getConfiguration().orientation;
+        syncDisplayMetricsToWindow(null);
         mSlidingDown = false;
         MiniPlayerState.setMinimised(false); // expanded (bar tap, notification, new video)
         slideUpIfRequested();

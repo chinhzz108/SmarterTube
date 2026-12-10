@@ -60,6 +60,55 @@ public final class ImmersiveBars {
         }
     }
 
+    /**
+     * Shows system status & navigation bars while keeping DecorView consistently edge-to-edge
+     * (setDecorFitsSystemWindows=false) on API 30+.
+     *
+     * Used by the portrait player so switching Portrait <-> Landscape NEVER flips
+     * setDecorFitsSystemWindows(true <-> false) mid-rotation — eliminating multi-frame DecorView
+     * relayout races, double status bar gaps, and clipped bottom bars. The player root pads itself
+     * directly from WindowInsetsCompat.getInsetsIgnoringVisibility(systemBars).
+     */
+    public static void showSystemBarsEdgeToEdge(Activity activity) {
+        if (activity == null || activity.isFinishing()) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 30) {
+            showSystemBars(activity);
+            return;
+        }
+        Window window = activity.getWindow();
+        if (window == null) {
+            return;
+        }
+        window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+
+        WindowManager.LayoutParams attrs = window.getAttributes();
+        if (attrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+            attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(attrs);
+        }
+
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        window.setStatusBarContrastEnforced(false);
+        window.setNavigationBarContrastEnforced(false);
+
+        View decor = window.getDecorView();
+        decor.setFitsSystemWindows(false);
+        WindowCompat.setDecorFitsSystemWindows(window, false);
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decor);
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(false);
+            controller.setAppearanceLightNavigationBars(false);
+            controller.show(WindowInsetsCompat.Type.systemBars());
+        }
+    }
+
     /** Hides system bars and expands cleanly across short-edge cutouts for fullscreen video. */
     public static void applyFullscreenPlayer(Activity activity) {
         if (activity == null || activity.isFinishing()) {
@@ -84,6 +133,10 @@ public final class ImmersiveBars {
             window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
             window.setStatusBarColor(Color.TRANSPARENT);
             window.setNavigationBarColor(Color.TRANSPARENT);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
         }
 
         View decor = window.getDecorView();
