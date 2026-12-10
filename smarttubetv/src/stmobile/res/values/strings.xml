@@ -12,6 +12,8 @@
     <string name="mobile_signin_code_label">Your sign-in code</string>
     <string name="mobile_signin_continue">Continue in browser</string>
     <string name="mobile_signin_done_return">Done? Return to app</string>
+    <string name="mobile_signin_returning">Signed in! Returning to TubeTube…</string>
+    <string name="mobile_signin_return_now">Return to TubeTube</string>
     <string name="mobile_signin_error_title">Sign-in failed</string>
     <string name="mobile_signin_error_generic">%1$s</string>
     <string name="mobile_signin_retry">Retry sign-in</string>

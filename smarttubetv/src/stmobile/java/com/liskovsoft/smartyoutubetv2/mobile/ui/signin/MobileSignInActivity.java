@@ -12,6 +12,18 @@ import com.liskovsoft.smartyoutubetv2.tv.R;
  * for the stmobile flavor (wired in MobileApplication).
  */
 public class MobileSignInActivity extends MobileActivity {
+    private boolean mSuppressExitTransition;
+
+    /** Skip the horizontal slide exit when collapsing back to Home from an OAuth Custom Tab. */
+    public void setSuppressExitTransition(boolean suppress) {
+        mSuppressExitTransition = suppress;
+    }
+
+    @Override
+    protected boolean usesSlideTransition() {
+        return !mSuppressExitTransition;
+    }
+
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);

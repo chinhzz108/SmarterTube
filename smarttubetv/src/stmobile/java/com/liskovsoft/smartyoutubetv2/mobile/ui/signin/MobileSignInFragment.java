@@ -1,8 +1,11 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.signin;
 
 import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
@@ -16,9 +19,10 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.browser.customtabs.CustomTabsClient;
 import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.browser.customtabs.CustomTabsServiceConnection;
+import androidx.browser.customtabs.CustomTabsSession;
 import androidx.fragment.app.Fragment;
 
-import java.util.Arrays;
 import java.util.List;
 
 import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
@@ -30,6 +34,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.views.SignInView;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.MobileBrowseActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.dialogs.MobileAppDialogActivity;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerTasks;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
 
@@ -54,7 +59,19 @@ public class MobileSignInFragment extends Fragment implements SignInView {
     private LinearLayout mErrorBlock;
     private TextView mErrorBody;
     private boolean mBrowserLaunched;
+    private boolean mSignInCompleted;
+    private boolean mReturningHome;
+    private int mAccountsBeforeBrowser;
     private String mFullSignInUrl;
+    private String mCustomTabPackage;
+    private boolean mCustomTabServiceBound;
+    @Nullable
+    private CustomTabsSession mCustomTabsSession;
+    @Nullable
+    private CustomTabsServiceConnection mCustomTabsConnection;
+
+    private static final int REQ_CUSTOM_TAB = 4001;
+    private static final long RETURN_FALLBACK_DELAY_MS = 180L;
 
     // Bounded auto-retry of the user-code fetch. The device-code flow occasionally errors
     // on a transient OS-resolver miss (UnknownHostException) — the app's network stack is
@@ -104,12 +121,27 @@ public class MobileSignInFragment extends Fragment implements SignInView {
         view.findViewById(R.id.signin_retry_button).setOnClickListener(v -> retrySignIn());
 
         mPresenter.onViewInitialized();
+        warmUpCustomTabs();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        Activity activity = getActivity();
+        if (activity == null || mReturningHome) {
+            return;
+        }
+        if (SignInReturnPolicy.shouldFinishToHomeOnResume(
+                mBrowserLaunched, mSignInCompleted, mAccountsBeforeBrowser, accountCount())) {
+            finishToHome(activity);
+        }
     }
 
     @Override
     public void onDestroy() {
         super.onDestroy();
         mHandler.removeCallbacksAndMessages(null);
+        unbindCustomTabs();
         if (mPresenter != null) {
             mPresenter.onViewDestroyed();
         }
@@ -152,6 +184,12 @@ public class MobileSignInFragment extends Fragment implements SignInView {
                 : signInUrl + "?user_code=" + userCode.replace(" ", "-");
         mCodeView.setText(userCode);
         mBrowserButton.setEnabled(true);
+        if (mCustomTabsSession != null) {
+            try {
+                mCustomTabsSession.mayLaunchUrl(Uri.parse(mFullSignInUrl), null, null);
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private void showError(@Nullable String message) {
@@ -190,6 +228,9 @@ public class MobileSignInFragment extends Fragment implements SignInView {
         }
         mAutoRetries = 0; // manual retry restores the auto-retry budget
         mBrowserLaunched = false;
+        mSignInCompleted = false;
+        mReturningHome = false;
+        mAccountsBeforeBrowser = accountCount();
         hideError();
         mBrowserButton.setEnabled(false);
         mCodeView.setText("");
@@ -210,38 +251,95 @@ public class MobileSignInFragment extends Fragment implements SignInView {
 
     @Override
     public void close() {
-        // Sign-in succeeded. Land on a clean Home: CLEAR_TOP finishes everything stacked
-        // above the Home root — this sign-in screen AND any Settings/Accounts dialog the
-        // sign-in was launched from — so the account-selection dialog the presenter opens
-        // next sits over Home, and dismissing it returns to Home, not a stale Settings page.
-        // (returnToApp()'s REORDER_TO_FRONT only reorders and would leave that Settings
-        // dialog in the back stack; it stays for the manual "Done" button, which needs to
-        // pull our task above the Chrome Custom Tab.)
         Activity activity = getActivity();
-        if (activity == null) {
+        if (activity == null || activity.isFinishing() || mReturningHome) {
             return;
         }
+
+        mSignInCompleted = true;
 
         // Right after this returns, YTSignInPresenter force-shows the account-selection
         // dialog (show(true)) — even for a single account. On a fresh single-account
         // sign-in that picker is redundant (the service already auto-selected the new
-        // account), and dismissing it strands the user on whatever section Home last
-        // showed (Settings). Suppress that one redundant dialog when there's <=1 account;
-        // MobileAppDialogActivity consumes the one-shot flag and finishes itself. With 2+
-        // accounts we leave the picker so the user can choose.
-        if (accountCount() <= 1) {
+        // account). Suppress that one redundant dialog when there's <=1 account.
+        if (SignInReturnPolicy.shouldSuppressAccountPicker(accountCount())) {
             MobileAppDialogActivity.suppressNextDialog();
         }
 
+        showReturningState();
+
+        // Dismiss an in-task Custom Tab child cleanly (allowed without BAL restriction) so
+        // MobileSignInActivity resumes into foreground and hands straight off to Home.
+        try {
+            activity.finishActivity(REQ_CUSTOM_TAB);
+        } catch (Exception ignored) {
+        }
+
+        if (isResumed()) {
+            finishToHome(activity);
+            return;
+        }
+
+        // Wait briefly for finishActivity(REQ_CUSTOM_TAB) to collapse the Custom Tab and invoke
+        // onResume(); if the browser ran in an external task instead, fall back to pulling the
+        // browse task forward.
+        mHandler.removeCallbacks(mReturnFallbackRunnable);
+        mHandler.postDelayed(mReturnFallbackRunnable, RETURN_FALLBACK_DELAY_MS);
+    }
+
+    private void showReturningState() {
+        if (mTitleView instanceof TextView) {
+            ((TextView) mTitleView).setText(R.string.mobile_signin_returning);
+        }
+        if (mDoneButton != null) {
+            mDoneButton.setText(R.string.mobile_signin_return_now);
+            mDoneButton.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private final Runnable mReturnFallbackRunnable = () -> {
+        Activity activity = getActivity();
+        if (activity == null || activity.isFinishing() || mReturningHome) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && activity.isDestroyed()) {
+            return;
+        }
+        if (isResumed()) {
+            finishToHome(activity);
+            return;
+        }
+        MiniPlayerTasks.bringBrowseForward(activity);
+        Intent intent = new Intent(activity, MobileBrowseActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        try {
+            activity.startActivity(intent);
+        } catch (Exception ignored) {
+        }
+        BrowsePresenter.instance(activity).selectSection(MediaGroup.TYPE_HOME);
+    };
+
+    private void finishToHome(@NonNull Activity activity) {
+        if (mReturningHome || activity.isFinishing()) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && activity.isDestroyed()) {
+            return;
+        }
+        mReturningHome = true;
+        mHandler.removeCallbacks(mReturnFallbackRunnable);
+        if (activity instanceof MobileSignInActivity) {
+            ((MobileSignInActivity) activity).setSuppressExitTransition(true);
+        }
         Intent intent = new Intent(activity, MobileBrowseActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         activity.startActivity(intent);
+        activity.overridePendingTransition(0, 0);
         activity.finish();
-
-        // Force Home onto the Home feed regardless of which section (e.g. Settings) was
-        // showing when sign-in began — this is the equivalent of tapping the Home menu
-        // item. No-ops safely if Home isn't ready yet; MobileBrowseFragment's
-        // autoSelectDefaultSection is the backstop.
+        activity.overridePendingTransition(0, 0);
         BrowsePresenter.instance(activity).selectSection(MediaGroup.TYPE_HOME);
     }
 
@@ -256,20 +354,73 @@ public class MobileSignInFragment extends Fragment implements SignInView {
     }
 
     /**
-     * Bring the app's task to the foreground. The Custom Tab opens YouTube's
-     * activation page in its OWN task (Chrome's), so {@code CLEAR_TOP} alone does not
-     * cover it — {@code REORDER_TO_FRONT} pulls our task on top of Chrome's.
+     * Bring the app's task to the foreground manually. If sign-in already completed, exit directly
+     * to Home cleanly.
      */
     private void returnToApp() {
         Activity activity = getActivity();
         if (activity == null) {
             return;
         }
+        if (SignInReturnPolicy.shouldFinishToHomeOnResume(
+                mBrowserLaunched, mSignInCompleted, mAccountsBeforeBrowser, accountCount())) {
+            finishToHome(activity);
+            return;
+        }
+        MiniPlayerTasks.bringBrowseForward(activity);
         Intent intent = new Intent(activity, MobileBrowseActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
                 | Intent.FLAG_ACTIVITY_SINGLE_TOP
                 | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         activity.startActivity(intent);
+    }
+
+    private void warmUpCustomTabs() {
+        Context context = getContext();
+        if (context == null || mCustomTabServiceBound) {
+            return;
+        }
+        mCustomTabPackage = resolveCustomTabsBrowser();
+        if (mCustomTabPackage == null) {
+            return;
+        }
+        Context appContext = context.getApplicationContext();
+        mCustomTabsConnection = new CustomTabsServiceConnection() {
+            @Override
+            public void onCustomTabsServiceConnected(@NonNull ComponentName name, @NonNull CustomTabsClient client) {
+                try {
+                    client.warmup(0L);
+                    mCustomTabsSession = client.newSession(null);
+                    if (mCustomTabsSession != null && mFullSignInUrl != null) {
+                        mCustomTabsSession.mayLaunchUrl(Uri.parse(mFullSignInUrl), null, null);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName name) {
+                mCustomTabsSession = null;
+            }
+        };
+        try {
+            mCustomTabServiceBound = CustomTabsClient.bindCustomTabsService(
+                    appContext, mCustomTabPackage, mCustomTabsConnection);
+        } catch (Exception ignored) {
+            mCustomTabServiceBound = false;
+        }
+    }
+
+    private void unbindCustomTabs() {
+        if (mCustomTabServiceBound && getContext() != null && mCustomTabsConnection != null) {
+            try {
+                getContext().getApplicationContext().unbindService(mCustomTabsConnection);
+            } catch (Exception ignored) {
+            }
+        }
+        mCustomTabServiceBound = false;
+        mCustomTabsConnection = null;
+        mCustomTabsSession = null;
     }
 
     private String resolveCustomTabsBrowser() {
@@ -280,36 +431,39 @@ public class MobileSignInFragment extends Fragment implements SignInView {
         if (pkg != null) {
             return pkg;
         }
-        List<String> candidates = Arrays.asList(
-                "com.android.chrome",
-                "com.sec.android.app.sbrowser",
-                "com.chrome.beta",
-                "com.brave.browser",
-                "org.mozilla.firefox");
-        return CustomTabsClient.getPackageName(getContext(), candidates);
+        return CustomTabsClient.getPackageName(
+                getContext(), SignInReturnPolicy.getPreferredCustomTabPackages(), true);
     }
 
     /**
-     * Opens the activation URL in an in-app Chrome Custom Tab, pinned to a Custom Tabs-
-     * supporting browser so Android's intent resolution can't hand youtube.com to the
-     * YouTube app's deep-link handler. Falls back to an external browser if no provider
-     * is available.
+     * Opens the activation URL in an in-app Chrome Custom Tab via {@code startActivityForResult}
+     * inside TubeTube's task so {@link #close()} can dismiss it with {@code finishActivity} as
+     * soon as Google confirms sign-in. Falls back to an external browser if no Custom Tabs
+     * provider is available.
      */
     private void openInBrowser() {
-        if (mFullSignInUrl == null || getContext() == null) {
+        Activity activity = getActivity();
+        if (mFullSignInUrl == null || activity == null || activity.isFinishing()) {
             return;
         }
+        mAccountsBeforeBrowser = accountCount();
+        mSignInCompleted = false;
+        mReturningHome = false;
         try {
-            CustomTabsIntent customTabs = new CustomTabsIntent.Builder()
+            CustomTabsIntent.Builder builder = mCustomTabsSession != null
+                    ? new CustomTabsIntent.Builder(mCustomTabsSession)
+                    : new CustomTabsIntent.Builder();
+            CustomTabsIntent customTabs = builder
                     .setShowTitle(true)
                     .build();
-            String browserPkg = resolveCustomTabsBrowser();
+            String browserPkg = mCustomTabPackage != null ? mCustomTabPackage : resolveCustomTabsBrowser();
             if (browserPkg != null) {
                 customTabs.intent.setPackage(browserPkg);
             }
-            customTabs.launchUrl(getContext(), Uri.parse(mFullSignInUrl));
+            customTabs.intent.setData(Uri.parse(mFullSignInUrl));
+            activity.startActivityForResult(customTabs.intent, REQ_CUSTOM_TAB);
         } catch (Exception e) {
-            Utils.openLinkExt(getContext(), mFullSignInUrl);
+            Utils.openLinkExt(activity, mFullSignInUrl);
         }
         mBrowserLaunched = true;
         if (mDoneButton != null) {
