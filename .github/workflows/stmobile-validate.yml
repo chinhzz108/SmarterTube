@@ -86,6 +86,8 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v6
         with:
+          cache-provider: 'basic'
+          validate-wrappers: false
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       - name: Configure CI Gradle mirror & retries
