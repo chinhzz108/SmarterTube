@@ -1,7 +1,10 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.playback;
 
+import com.google.android.exoplayer2.Format;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
+import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.TrackSelectorManager;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.track.MediaTrack;
+import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.track.VideoTrack;
 
 import org.junit.Test;
 
@@ -60,5 +63,49 @@ public class VideoQualitySelectorTest {
         assertEquals(2160, VideoQualitySelector.resolutionBucket(3840, 1600));
         assertEquals(720, VideoQualitySelector.resolutionBucket(1280, 720));
         assertEquals(144, VideoQualitySelector.resolutionBucket(256, 144));
+    }
+
+    private static FormatItem stubTrackFormat(String id, String codecs, int w, int h, boolean isDefault) {
+        VideoTrack track = new VideoTrack(TrackSelectorManager.RENDERER_INDEX_VIDEO);
+        if (!isDefault) {
+            track.format = Format.createVideoSampleFormat(id, null, codecs, -1, -1, w, h, 30f, null, null);
+        }
+        return new FormatItem() {
+            @Override public int getId() { return id != null ? id.hashCode() : 0; }
+            @Override public String getFormatId() { return id; }
+            @Override public CharSequence getTitle() { return null; }
+            @Override public boolean isDefault() { return isDefault; }
+            @Override public boolean isSelected() { return false; }
+            @Override public boolean isPreset() { return false; }
+            @Override public float getFrameRate() { return 30f; }
+            @Override public String getLanguage() { return null; }
+            @Override public int getWidth() { return isDefault ? 0 : w; }
+            @Override public int getHeight() { return isDefault ? 0 : h; }
+            @Override public int getType() { return FormatItem.TYPE_VIDEO; }
+            @Override public MediaTrack getTrack() { return track; }
+        };
+    }
+
+    @Test
+    public void rejectsDisabledAndCorruptibleAutoFormats() {
+        // null & NO_VIDEO (isDefault=true, null Format)
+        assertTrue(VideoQualitySelector.isVideoDisabledOrCorrupted(null));
+        assertTrue(VideoQualitySelector.isVideoDisabledOrCorrupted(stubTrackFormat(null, null, 0, 0, true)));
+        // FormatItem.VIDEO_AUTO shape: both id and codecs are null -> deserializes to NO_VIDEO on reload!
+        assertTrue(VideoQualitySelector.isVideoDisabledOrCorrupted(
+                stubTrackFormat(null, null, Integer.MAX_VALUE, Integer.MAX_VALUE, false)));
+        assertFalse(VideoQualitySelector.isSafeToPersist(
+                stubTrackFormat(null, null, Integer.MAX_VALUE, Integer.MAX_VALUE, false)));
+        // Zero dimensions
+        assertTrue(VideoQualitySelector.isVideoDisabledOrCorrupted(stubTrackFormat("137", "avc1", 0, 0, false)));
+
+        // Safe Auto ceiling preset (id=null, codecs="vp9") & concrete YouTube tracks MUST pass!
+        FormatItem safeAuto = stubTrackFormat(null, "vp9", 1920, 1080, false);
+        FormatItem concrete = stubTrackFormat("247", "vp9", 1280, 720, false);
+        FormatItem idOnly = stubTrackFormat("18", null, 640, 360, false);
+        assertFalse(VideoQualitySelector.isVideoDisabledOrCorrupted(safeAuto));
+        assertTrue(VideoQualitySelector.isSafeToPersist(safeAuto));
+        assertTrue(VideoQualitySelector.isSafeToPersist(concrete));
+        assertTrue(VideoQualitySelector.isSafeToPersist(idOnly));
     }
 }

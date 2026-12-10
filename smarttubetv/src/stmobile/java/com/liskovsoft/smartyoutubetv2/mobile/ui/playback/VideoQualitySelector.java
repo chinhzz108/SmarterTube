@@ -1,6 +1,7 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.playback;
 
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
+import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.track.MediaTrack;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -133,6 +134,40 @@ public final class VideoQualitySelector {
     /** True when the saved video preference is Auto / default adaptive selection. */
     public static boolean isAutoMode(FormatItem savedPref) {
         return savedPref == null || savedPref.isDefault() || savedPref.getHeight() <= 0;
+    }
+
+    /**
+     * True when a video {@link FormatItem} would disable ExoPlayer's video renderer (pitch-black
+     * screen with audio only) either immediately or after {@code ExoFormatItem.from(String)}
+     * reloads it from SharedPreferences.
+     *
+     * Catches {@code null}, {@link FormatItem#NO_VIDEO} ({@code isDefault() == true}), and
+     * {@link FormatItem#VIDEO_AUTO} (whose {@code id} and {@code codecs} are both empty, causing
+     * upstream {@code ExoFormatItem.from(spec)} to deserialize it as {@link FormatItem#NO_VIDEO}).
+     */
+    public static boolean isVideoDisabledOrCorrupted(FormatItem format) {
+        if (format == null || format.isDefault()) {
+            return true;
+        }
+        MediaTrack track = format.getTrack();
+        if (track != null) {
+            if (track.format == null) {
+                return true;
+            }
+            boolean emptyId = track.format.id == null || track.format.id.isEmpty();
+            boolean emptyCodecs = track.format.codecs == null || track.format.codecs.isEmpty();
+            if (emptyId && emptyCodecs) {
+                return true;
+            }
+            return track.format.width <= 0 && track.format.height <= 0;
+        }
+        boolean emptyFormatId = format.getFormatId() == null || format.getFormatId().isEmpty();
+        return (format.getHeight() <= 0 && format.getWidth() <= 0) || emptyFormatId;
+    }
+
+    /** Inverse of {@link #isVideoDisabledOrCorrupted(FormatItem)}: safe to pass to PlayerData. */
+    public static boolean isSafeToPersist(FormatItem format) {
+        return !isVideoDisabledOrCorrupted(format);
     }
 
     /** True if {@code choice} matches the currently playing format tier. */

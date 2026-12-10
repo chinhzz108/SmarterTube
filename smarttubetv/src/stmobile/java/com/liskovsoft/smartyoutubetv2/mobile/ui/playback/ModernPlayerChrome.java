@@ -39,6 +39,7 @@ import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.track.SubtitleTrack;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SheetDragDismissHelper;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobilePlayerStylePrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.other.VideoPlayerGlue;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.previewtimebar.StoryboardManager;
@@ -113,6 +114,7 @@ final class ModernPlayerChrome {
     private boolean mSheetShowsUpNext;
     private boolean mChromeShown;
     private boolean mSheetClosing;
+    private String mHealedBlackVideoId;
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mPoll = new Runnable() {
@@ -380,6 +382,39 @@ final class ModernPlayerChrome {
         }
         if (show) {
             update();
+        } else {
+            // Keep the portrait cyan Quality pill accurate even while controls are auto-hidden,
+            // and auto-heal if ExoPlayer ever ended up with NO_VIDEO while playing audio.
+            mHost.refreshPortraitQualityBadge(currentQualityShortLabel());
+        }
+        healActiveBlackVideoIfNeeded();
+    }
+
+    /** Runtime safety net: if audio is playing with NO_VIDEO selected, restore safe Auto video. */
+    private void healActiveBlackVideoIfNeeded() {
+        PlaybackView player = PlaybackPresenter.instance(mActivity).getPlayer();
+        if (player == null || !player.isEngineInitialized() || !player.containsMedia()) {
+            return;
+        }
+        Video video = player.getVideo();
+        String videoId = video != null ? video.videoId : null;
+        if (videoId == null || videoId.equals(mHealedBlackVideoId)) {
+            return;
+        }
+        FormatItem active = player.getVideoFormat();
+        if (active != null && active.isDefault()) {
+            List<FormatItem> available = player.getVideoFormats();
+            if (available != null && available.size() > 1) {
+                mHealedBlackVideoId = videoId;
+                FormatItem safeAuto = MobilePlayerStylePrefs.resolveSafeAutoVideoFormat(mActivity);
+                PlayerData pd = PlayerData.instance(mActivity);
+                pd.setTempVideoFormat(null);
+                pd.setFormat(safeAuto);
+                pd.persistNow();
+                MobilePlayerStylePrefs.setAutoVideoQuality(mActivity, true);
+                player.setFormat(safeAuto);
+                android.util.Log.w("TubeTubePlayback", "Auto-healed active NO_VIDEO track for " + videoId);
+            }
         }
     }
 
@@ -842,11 +877,13 @@ final class ModernPlayerChrome {
     private static final class VideoQualityAction extends Action {
         final FormatItem format;
         final String displayLabel;
+        final boolean isAuto;
 
-        VideoQualityAction(FormatItem format, String rowLabel, String displayLabel) {
+        VideoQualityAction(FormatItem format, String rowLabel, String displayLabel, boolean isAuto) {
             super(R.id.action_mobile_video_quality_item, rowLabel);
             this.format = format;
             this.displayLabel = displayLabel;
+            this.isAuto = isAuto;
         }
     }
 
@@ -869,10 +906,14 @@ final class ModernPlayerChrome {
     private boolean isVideoQualityAutoMode() {
         PlayerData pd = PlayerData.instance(mActivity);
         FormatItem temp = pd.getTempVideoFormat();
-        if (temp != null) {
-            return VideoQualitySelector.isAutoMode(temp);
+        if (temp != null && VideoQualitySelector.isSafeToPersist(temp)) {
+            return false;
         }
-        return VideoQualitySelector.isAutoMode(pd.getFormat(FormatItem.TYPE_VIDEO));
+        FormatItem saved = pd.getFormat(FormatItem.TYPE_VIDEO);
+        if (VideoQualitySelector.isVideoDisabledOrCorrupted(saved)) {
+            return true;
+        }
+        return MobilePlayerStylePrefs.isAutoVideoQuality(mActivity);
     }
 
     private String currentQualitySummary() {
@@ -903,12 +944,13 @@ final class ModernPlayerChrome {
 
         List<Action> rows = new ArrayList<>();
         rows.add(new Action(R.id.action_mobile_back, mActivity.getString(R.string.mobile_player_back_to_settings)));
-        rows.add(new VideoQualityAction(FormatItem.VIDEO_AUTO,
+        rows.add(new VideoQualityAction(null,
                 autoMode ? "✓  " + autoText : autoText,
-                mActivity.getString(R.string.mobile_player_quality_auto)));
+                mActivity.getString(R.string.mobile_player_quality_auto),
+                true));
         for (VideoQualitySelector.Choice c : choices) {
             boolean selected = !autoMode && VideoQualitySelector.matchesActive(c, active);
-            rows.add(new VideoQualityAction(c.format, selected ? "✓  " + c.label : c.label, c.label));
+            rows.add(new VideoQualityAction(c.format, selected ? "✓  " + c.label : c.label, c.label, false));
         }
         if (allFormats != null && allFormats.size() > choices.size()) {
             rows.add(new Action(R.id.action_mobile_video_quality_all,
@@ -935,7 +977,7 @@ final class ModernPlayerChrome {
                         ? fmt.getTitle().toString()
                         : (VideoQualitySelector.shortLabel(fmt) != null ? VideoQualitySelector.shortLabel(fmt) : fmt.getFormatId());
                 boolean selected = activeId != null && activeId.equals(fmt.getFormatId());
-                rows.add(new VideoQualityAction(fmt, selected ? "✓  " + title : title, title));
+                rows.add(new VideoQualityAction(fmt, selected ? "✓  " + title : title, title, false));
             }
         }
         mSheetTitle.setText(R.string.mobile_player_quality_advanced);
@@ -943,28 +985,41 @@ final class ModernPlayerChrome {
         showSheet(Math.min(rows.size() * dp(SHEET_ROW_HEIGHT_DP), maxSheetListHeight()));
     }
 
-    private void applyVideoQuality(FormatItem format, String displayLabel) {
+    private void applyVideoQuality(FormatItem format, String displayLabel, boolean isAuto) {
         PlaybackView player = PlaybackPresenter.instance(mActivity).getPlayer();
-        if (player == null || format == null) {
+        if (player == null) {
             return;
         }
-        player.setFormat(format);
         PlayerData pd = PlayerData.instance(mActivity);
-        if (format == FormatItem.VIDEO_AUTO) {
+        FormatItem target;
+        if (isAuto) {
+            // Never persist FormatItem.VIDEO_AUTO (empty id+codecs deserializes as NO_VIDEO
+            // in ExoFormatItem.from(spec), turning all future videos pitch-black!).
+            target = MobilePlayerStylePrefs.resolveSafeAutoVideoFormat(mActivity);
+            MobilePlayerStylePrefs.setAutoVideoQuality(mActivity, true);
             pd.setTempVideoFormat(null);
-            pd.setFormat(FormatItem.VIDEO_AUTO);
+            pd.setFormat(target);
+            pd.persistNow();
         } else {
+            if (!VideoQualitySelector.isSafeToPersist(format)) {
+                return;
+            }
+            target = format;
+            MobilePlayerStylePrefs.setAutoVideoQuality(mActivity, false);
             FormatItem saved = pd.getFormat(FormatItem.TYPE_VIDEO);
             if (saved != null && saved.isPreset()) {
-                pd.setTempVideoFormat(format);
+                pd.setTempVideoFormat(target);
             } else {
-                pd.setFormat(format);
+                pd.setFormat(target);
+                pd.persistNow();
             }
         }
+        player.setFormat(target);
         if (!player.containsMedia()) {
             player.reloadPlayback();
         }
-        mHost.refreshPortraitQualityBadge(format == FormatItem.VIDEO_AUTO ? currentQualityShortLabel() : displayLabel);
+        mHost.refreshPortraitQualityBadge(isAuto ? currentQualityShortLabel() : displayLabel);
+        mHandler.postDelayed(() -> mHost.refreshPortraitQualityBadge(currentQualityShortLabel()), 450);
         Toast.makeText(mActivity,
                 mActivity.getString(R.string.mobile_player_quality_set, displayLabel),
                 Toast.LENGTH_SHORT).show();
@@ -1320,7 +1375,7 @@ final class ModernPlayerChrome {
                 if (action instanceof VideoQualityAction) {
                     VideoQualityAction qa = (VideoQualityAction) action;
                     closeSheet();
-                    applyVideoQuality(qa.format, qa.displayLabel);
+                    applyVideoQuality(qa.format, qa.displayLabel, qa.isAuto);
                     return;
                 }
                 if (action.getId() == R.id.action_mobile_chapters) {

@@ -127,6 +127,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         MiniPlayerState.setMinimised(false);
+        resetSlide();
         mSlideUpPending = intent != null && intent.getBooleanExtra(MiniPlayerTasks.EXTRA_EXPAND, false);
         applyOrientationForCurrentVideo();
     }
@@ -325,6 +326,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     private static final long MINIMIZE_GLIDE_MS = 165;
     private boolean mSlidingDown;
+    private int mGlideGeneration;
     private boolean mSlideUpPending;
     private boolean mTranslucentActive;
 
@@ -425,6 +427,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     /** Springs back smoothly to full portrait playback if the user cancels the downward drag. */
     public void cancelInteractiveMinimize() {
+        mGlideGeneration++;
         View root = findViewById(R.id.mobile_playback_root);
         View video = getVideoSurfaceContainer();
         View panel = findViewById(R.id.mobile_below_video_panel);
@@ -474,6 +477,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
             return;
         }
         mSlidingDown = true;
+        final int glideGen = ++mGlideGeneration;
         float density = getResources().getDisplayMetrics().density;
         float rootH = root.getHeight();
         // Target right over the docked Mini-Player bar (just above the 60dp Home bottom nav).
@@ -511,6 +515,9 @@ public class MobilePlaybackActivity extends PlaybackActivity {
                 .setDuration(dur)
                 .setInterpolator(KakashiMotion.DECEL_QUINT)
                 .withEndAction(() -> {
+                    if (glideGen != mGlideGeneration) {
+                        return; // cancelled by a new video launch or expand before glide finished
+                    }
                     mSlidingDown = false;
                     then.run();
                 })
@@ -621,6 +628,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     }
 
     private void resetSlide() {
+        mGlideGeneration++;
         resetVisualStateOnly();
         setWindowTranslucent(false);
         mSlidingDown = false;

@@ -291,8 +291,38 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     @Override
     public void onStart() {
+        healDisabledVideoFormatPref();
         super.onStart();
         mNetworkResume.start();
+    }
+
+    /** Ensures PlayerData never feeds NO_VIDEO / VIDEO_AUTO into ExoPlayer on start or resume. */
+    private void healDisabledVideoFormatPref() {
+        Context ctx = getContext();
+        if (ctx == null) {
+            return;
+        }
+        PlayerData pd = PlayerData.instance(ctx);
+        FormatItem saved = pd.getFormat(FormatItem.TYPE_VIDEO);
+        FormatItem temp = pd.getTempVideoFormat();
+        boolean healed = false;
+        FormatItem safeAuto = null;
+        if (VideoQualitySelector.isVideoDisabledOrCorrupted(saved)) {
+            safeAuto = MobilePlayerStylePrefs.resolveSafeAutoVideoFormat(ctx);
+            pd.setFormat(safeAuto);
+            MobilePlayerStylePrefs.setAutoVideoQuality(ctx, true);
+            healed = true;
+        }
+        if (temp != null && VideoQualitySelector.isVideoDisabledOrCorrupted(temp)) {
+            pd.setTempVideoFormat(null);
+            healed = true;
+        }
+        if (healed) {
+            pd.persistNow();
+            if (safeAuto != null && isEngineInitialized()) {
+                setFormat(safeAuto);
+            }
+        }
     }
 
     @Override
@@ -312,6 +342,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     @Override
     public void onResume() {
+        healDisabledVideoFormatPref();
         super.onResume();
         // PiP across lock/unlock (#69): the shared onResume clears the engine block, but unlocking
         // the phone resumes this fragment while the PiP window is still up, so the next lock's
@@ -333,6 +364,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         ensureSurfaceLayoutSyncAttached();
         applyMobileLayout();
         syncSurfaceLayout();
+        ensureVideoSurfaceVisible();
         if (mModernChrome != null) mModernChrome.start();
         updateSettingsButton();
         if (mResumeAfterSettings) {
@@ -633,12 +665,45 @@ public class MobilePlaybackFragment extends PlaybackFragment {
      * portrait-locked 9:16 Shorts layout crops those and puts the nav bar over the picture, so once
      * the real frame size is known a landscape "Short" is demoted to a regular video.
      */
+    /** Restores visibility/alpha if a cancelled minimize animation or surface swap left video hidden. */
+    private void ensureVideoSurfaceVisible() {
+        if (MiniPlayerState.isMinimised()) {
+            return;
+        }
+        View playerView = getView();
+        if (playerView != null && (playerView.getAlpha() < 0.99f || playerView.getVisibility() != View.VISIBLE)) {
+            playerView.animate().cancel();
+            playerView.setVisibility(View.VISIBLE);
+            playerView.setAlpha(1f);
+            playerView.setScaleX(1f);
+            playerView.setScaleY(1f);
+            playerView.setTranslationY(0f);
+        }
+        try {
+            View surface = getSurfaceView();
+            if (surface != null) {
+                if (surface.getVisibility() != View.VISIBLE) {
+                    surface.setVisibility(View.VISIBLE);
+                }
+                if (surface.getAlpha() < 0.99f) {
+                    surface.setAlpha(1f);
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Surface not attached yet.
+        }
+    }
+
     @Override
     protected void onVideoSizeChanged(int width, int height) {
         super.onVideoSizeChanged(width, height);
         mVideoWidth = width;
         mVideoHeight = height;
         syncSurfaceLayout();
+        ensureVideoSurfaceVisible();
+        if (mModernChrome != null) {
+            refreshPortraitQualityBadge(mModernChrome.currentQualityShortLabel());
+        }
         if (mUprightFullscreen && !isVideoVertical()) {
             setUprightFullscreen(false);
         }
@@ -744,6 +809,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             bindHeader(video);
         }
         applyMobileLayout();
+        ensureVideoSurfaceVisible();
 
         // Keep the lockscreen notification header in sync with the current video.
         // The MediaSession persists across video changes, so onMediaSessionCreated isn't

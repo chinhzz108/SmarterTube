@@ -3,6 +3,9 @@ package com.liskovsoft.smartyoutubetv2.mobile.ui.prefs;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.liskovsoft.sharedutils.helpers.DeviceHelpers;
+import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
+
 /**
  * Phone "Player style" setting (#46): which controls the regular (non-Shorts) player shows and
  * what a tap on the video does.
@@ -25,6 +28,7 @@ public final class MobilePlayerStylePrefs {
     private static final String KEY_SWIPE_BRIGHTNESS = "swipe_brightness";
     private static final String KEY_MINI_PLAYER = "mini_player";
     private static final String KEY_HOLD_SPEED = "hold_speed";
+    private static final String KEY_AUTO_VIDEO_QUALITY = "auto_video_quality";
 
     public enum Style {
         CLASSIC, MODERN, TAP_TO_PAUSE;
@@ -133,6 +137,30 @@ public final class MobilePlayerStylePrefs {
 
     public static void setMiniPlayerEnabled(Context context, boolean enabled) {
         prefs(context).edit().putBoolean(KEY_MINI_PLAYER, enabled).apply();
+    }
+
+    /** Whether the phone Video Quality picker is in Auto mode (as opposed to a fixed resolution). */
+    public static boolean isAutoVideoQuality(Context context) {
+        return prefs(context).getBoolean(KEY_AUTO_VIDEO_QUALITY, true);
+    }
+
+    public static void setAutoVideoQuality(Context context, boolean auto) {
+        prefs(context).edit().putBoolean(KEY_AUTO_VIDEO_QUALITY, auto).apply();
+    }
+
+    /**
+     * Safe, persistable Auto video ceiling format (non-empty {@code codecs}) so upstream
+     * {@code ExoFormatItem.from(spec)} never deserializes it as {@link FormatItem#NO_VIDEO}.
+     */
+    public static FormatItem resolveSafeAutoVideoFormat(Context context) {
+        try {
+            if (DeviceHelpers.isVP9ResolutionSupported(1080)) {
+                return FormatItem.VIDEO_FHD_VP9_60;
+            }
+        } catch (Throwable ignored) {
+            // Fall back to universal AVC if MediaCodecList probing fails on an exotic ROM.
+        }
+        return FormatItem.VIDEO_FHD_AVC_60;
     }
 
     private static SharedPreferences prefs(Context context) {

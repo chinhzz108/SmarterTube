@@ -40,6 +40,7 @@ import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 import com.liskovsoft.smartyoutubetv2.mobile.notifications.NotificationPollWorker;
 import com.liskovsoft.smartyoutubetv2.mobile.stats.StatsReporter;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.playback.MobilePlaybackActivity;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.playback.VideoQualitySelector;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileNotificationPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobilePlayerStylePrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileShortsPrefs;
@@ -80,6 +81,7 @@ public class MobileApplication extends MainApplication {
         // seeds fresh (no cross-account false alerts) and re-evaluate the poll schedule.
         MobileNotificationPrefs.clearSeenIds(this);
         NotificationPollWorker.schedule(this);
+        healCorruptedVideoFormat();
     };
 
     private java.lang.ref.WeakReference<Activity> mForeground;
@@ -107,6 +109,7 @@ public class MobileApplication extends MainApplication {
         // and apply phone-optimized networking BEFORE any OkHttp/YouTube client is built.
         System.setProperty("http.keepAlive", "true");
         optimizePhonePlaybackNetworkingOnce();
+        healCorruptedVideoFormat();
 
         // Opt-in anonymous usage heartbeat: at most once a day, whenever any screen starts.
         // No-op unless the user opted in (see StatsReporter).
@@ -242,6 +245,36 @@ public class MobileApplication extends MainApplication {
             }
 
             prefs.edit().putBoolean("phone_playback_net_opt_v1", true).apply();
+        }
+    }
+
+    /**
+     * Self-heals any persisted {@link FormatItem#NO_VIDEO} or {@link FormatItem#VIDEO_AUTO}
+     * preference (which upstream {@code ExoFormatItem.from(spec)} deserializes as video-disabled,
+     * causing pitch-black video with audio only across every video). Runs on every cold launch and
+     * profile switch so affected installs recover automatically without clearing app data.
+     */
+    private void healCorruptedVideoFormat() {
+        try {
+            PlayerData playerData = PlayerData.instance(this);
+            FormatItem saved = playerData.getFormat(FormatItem.TYPE_VIDEO);
+            FormatItem temp = playerData.getTempVideoFormat();
+            boolean healed = false;
+            if (VideoQualitySelector.isVideoDisabledOrCorrupted(saved)) {
+                playerData.setFormat(MobilePlayerStylePrefs.resolveSafeAutoVideoFormat(this));
+                MobilePlayerStylePrefs.setAutoVideoQuality(this, true);
+                healed = true;
+            }
+            if (temp != null && VideoQualitySelector.isVideoDisabledOrCorrupted(temp)) {
+                playerData.setTempVideoFormat(null);
+                healed = true;
+            }
+            if (healed) {
+                playerData.persistNow();
+                android.util.Log.w("TubeTubePlayback", "Healed disabled/corrupted video format back to safe Auto 1080p");
+            }
+        } catch (Throwable ignored) {
+            // Best-effort startup guard.
         }
     }
 
