@@ -136,12 +136,12 @@ android {
 
             def newApkName
             if (flavor == "mobile") {
-                // SmarterTube asset naming (docs/VERSIONING.md, docs/UPDATER_COMPATIBILITY.md):
-                //   SmarterTube-v0.4.2-beta.1-st31.94-<arch>.apk
+                // TubeTube mobile APK naming:
+                //   TubeTube-v1.0.0-rc.4-st32.93-<arch>.apk
                 // The updater's ApkAssetSelector matches the <arch> token; '+' is not filename-safe
                 // so the "+st" metadata separator becomes "-st".
                 def assetVersion = version.replace("+", "-")
-                newApkName = sprintf("SmarterTube-%s-%s.apk", [assetVersion, arch])
+                newApkName = sprintf("TubeTube-%s-%s.apk", [assetVersion, arch])
             } else {
                 // Upstream TV flavors keep their existing naming.
                 newApkName = sprintf("%s_%s_%s_%s.apk", [project, flavor, version, arch])

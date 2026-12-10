@@ -35,7 +35,7 @@ public final class ApkDownloader {
             }
             String name = Uri.parse(url).getLastPathSegment();
             if (name == null || !name.toLowerCase().endsWith(".apk")) {
-                name = "SmarterTube-update.apk";
+                name = "TubeTube-update.apk";
             }
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url))
                     .setTitle(name)

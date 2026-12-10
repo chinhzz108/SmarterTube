@@ -189,7 +189,7 @@ public final class CastController {
         mScreen = screen;
         mTvName = tvName != null && !tvName.isEmpty() ? tvName : mContext.getString(R.string.mobile_cast_tv_default);
         CastPrefs.saveScreen(mContext, screen.screenId, mTvName);
-        LoungeClient client = new LoungeClient(CastPrefs.deviceId(mContext), "SmarterTube (" + Build.MODEL + ")");
+        LoungeClient client = new LoungeClient(CastPrefs.deviceId(mContext), "TubeTube (" + Build.MODEL + ")");
         mClient = client;
         client.connect(screen, new LoungeClient.Listener() {
             @Override

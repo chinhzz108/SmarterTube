@@ -87,7 +87,7 @@ public class MobileOfflinePlayerActivity extends AppCompatActivity {
                     Toast.makeText(MobileOfflinePlayerActivity.this, R.string.mobile_offline_damaged, Toast.LENGTH_LONG).show();
                 }
             });
-            DefaultDataSourceFactory factory = new DefaultDataSourceFactory(this, Util.getUserAgent(this, "SmarterTube"));
+            DefaultDataSourceFactory factory = new DefaultDataSourceFactory(this, Util.getUserAgent(this, "TubeTube"));
             ExtractorMediaSource.Factory sources = new ExtractorMediaSource.Factory(factory);
             List<MediaSource> tracks = new ArrayList<>();
             for (File f : new File[]{mStore.videoFile(mMeta.videoId), mStore.audioFile(mMeta.videoId)}) {

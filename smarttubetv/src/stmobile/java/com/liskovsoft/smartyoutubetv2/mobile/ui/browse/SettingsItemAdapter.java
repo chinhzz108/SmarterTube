@@ -1,5 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.browse;
 
+import android.content.res.ColorStateList;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -7,6 +8,8 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
+import androidx.core.widget.ImageViewCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.SettingsItem;
@@ -47,6 +50,12 @@ class SettingsItemAdapter extends RecyclerView.Adapter<SettingsItemAdapter.ViewH
         SettingsItem item = mItems.get(position);
         holder.title.setText(item.title);
         if (item.imageResId > 0) {
+            if (item.imageResId == R.drawable.ic_brand_logo) {
+                ImageViewCompat.setImageTintList(holder.icon, null);
+            } else {
+                ImageViewCompat.setImageTintList(holder.icon, ColorStateList.valueOf(
+                        ContextCompat.getColor(holder.icon.getContext(), R.color.mobile_text_primary)));
+            }
             holder.icon.setImageResource(item.imageResId);
             holder.icon.setVisibility(View.VISIBLE);
         } else {
