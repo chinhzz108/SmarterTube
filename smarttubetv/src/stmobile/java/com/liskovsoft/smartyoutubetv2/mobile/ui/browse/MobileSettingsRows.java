@@ -125,7 +125,7 @@ final class MobileSettingsRows {
                     context.getString(R.string.mobile_settings_check_updates,
                             ReleaseNotes.displayTag(BuildConfig.VERSION_NAME)),
                     () -> MobileUpdateFlow.checkInteractive(context, null),
-                    R.drawable.ic_modern_save));
+                    R.drawable.ic_settings_update));
             items.add(new SettingsItem(
                     context.getString(R.string.mobile_about_drawer_entry),
                     () -> context.startActivity(new Intent(context, MobileAboutActivity.class)),

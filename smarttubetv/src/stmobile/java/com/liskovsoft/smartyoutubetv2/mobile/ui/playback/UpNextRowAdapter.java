@@ -283,7 +283,6 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
             if (thumbFrame != null) {
                 KakashiMotion.clipRounded(thumbFrame, 10f);
             }
-            KakashiMotion.attachPressScale(v);
             thumb = v.findViewById(R.id.row_thumb);
             duration = v.findViewById(R.id.row_duration);
             progress = v.findViewById(R.id.row_progress);

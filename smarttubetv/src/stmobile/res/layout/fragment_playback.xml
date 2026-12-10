@@ -87,7 +87,7 @@
         android:src="@drawable/ic_shorts_back"
         android:background="@android:color/transparent"
         android:scaleType="center"
-        android:visibility="visible"
+        android:visibility="invisible"
         android:contentDescription="@string/mobile_back"
         app:layout_constraintStart_toStartOf="@id/playback_controls_fragment"
         app:layout_constraintTop_toTopOf="@id/playback_controls_fragment"
@@ -621,9 +621,14 @@
             android:background="?android:attr/selectableItemBackground">
             <ImageView android:layout_width="22dp" android:layout_height="22dp"
                 android:src="@drawable/ic_shorts_nav_playlists"/>
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            <TextView
+                android:id="@+id/shorts_nav_playlists_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:paddingTop="3dp"
-                android:textSize="11sp" android:text="@string/header_playlists" android:textColor="#FFE8EEF5"/>
+                android:textSize="11sp"
+                android:text="@string/mobile_nav_library"
+                android:textColor="#FFE8EEF5"/>
         </LinearLayout>
 
         <LinearLayout
@@ -634,11 +639,19 @@
             android:orientation="vertical"
             android:gravity="center"
             android:background="?android:attr/selectableItemBackground">
-            <ImageView android:layout_width="22dp" android:layout_height="22dp"
-                android:src="@drawable/ic_shorts_nav_you"/>
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            <ImageView
+                android:id="@+id/shorts_nav_you_icon"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@drawable/ic_modern_settings"/>
+            <TextView
+                android:id="@+id/shorts_nav_you_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:paddingTop="3dp"
-                android:textSize="11sp" android:text="@string/mobile_nav_you" android:textColor="#FFE8EEF5"/>
+                android:textSize="11sp"
+                android:text="@string/header_settings"
+                android:textColor="#FFE8EEF5"/>
         </LinearLayout>
     </LinearLayout>
 
@@ -740,10 +753,10 @@
             android:gravity="center_vertical"
             android:paddingStart="16dp"
             android:background="?android:attr/selectableItemBackground">
-            <TextView android:layout_width="28dp" android:layout_height="wrap_content"
-                android:gravity="center" android:textSize="20sp" android:text="📺"/>
+            <ImageView android:layout_width="22dp" android:layout_height="22dp"
+                android:src="@drawable/ic_shorts_nav_you"/>
             <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-                android:layout_weight="1" android:paddingStart="12dp"
+                android:layout_weight="1" android:paddingStart="14dp"
                 android:textColor="@android:color/white" android:textSize="15sp"
                 android:text="@string/mobile_my_channel"/>
         </LinearLayout>
@@ -757,10 +770,10 @@
             android:gravity="center_vertical"
             android:paddingStart="16dp"
             android:background="?android:attr/selectableItemBackground">
-            <TextView android:layout_width="28dp" android:layout_height="wrap_content"
-                android:gravity="center" android:textSize="20sp" android:text="🕐"/>
+            <ImageView android:layout_width="22dp" android:layout_height="22dp"
+                android:src="@drawable/ic_history_vector"/>
             <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-                android:layout_weight="1" android:paddingStart="12dp"
+                android:layout_weight="1" android:paddingStart="14dp"
                 android:textColor="@android:color/white" android:textSize="15sp"
                 android:text="@string/header_history"/>
         </LinearLayout>
@@ -774,10 +787,10 @@
             android:gravity="center_vertical"
             android:paddingStart="16dp"
             android:background="?android:attr/selectableItemBackground">
-            <TextView android:layout_width="28dp" android:layout_height="wrap_content"
-                android:gravity="center" android:textSize="20sp" android:text="📝"/>
+            <ImageView android:layout_width="22dp" android:layout_height="22dp"
+                android:src="@drawable/ic_shorts_nav_playlists"/>
             <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-                android:layout_weight="1" android:paddingStart="12dp"
+                android:layout_weight="1" android:paddingStart="14dp"
                 android:textColor="@android:color/white" android:textSize="15sp"
                 android:text="@string/header_playlists"/>
         </LinearLayout>
@@ -791,10 +804,10 @@
             android:gravity="center_vertical"
             android:paddingStart="16dp"
             android:background="?android:attr/selectableItemBackground">
-            <TextView android:layout_width="28dp" android:layout_height="wrap_content"
-                android:gravity="center" android:textSize="20sp" android:text="⚙"/>
+            <ImageView android:layout_width="22dp" android:layout_height="22dp"
+                android:src="@drawable/ic_modern_settings"/>
             <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-                android:layout_weight="1" android:paddingStart="12dp"
+                android:layout_weight="1" android:paddingStart="14dp"
                 android:textColor="@android:color/white" android:textSize="15sp"
                 android:text="@string/header_settings"/>
         </LinearLayout>
@@ -933,28 +946,30 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
-            android:textColor="#FFF2F6FA"
-            android:textSize="13sp"
+            android:textColor="#FFFFFFFF"
+            android:textSize="14sp"
             android:textStyle="bold"
             android:visibility="gone" />
     </LinearLayout>
 
-    <!-- Pinch to zoom label (#85): "Zoomed to fill" / "Original", shown briefly. Not interactive. -->
+    <!-- Pinch / Fill zoom label (#85): sits cleanly below the top title bar (never overlaps title). -->
     <TextView
         android:id="@+id/mobile_zoom_label"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
+        android:elevation="12dp"
         android:background="@drawable/bg_kakashi_hud_pill"
         android:paddingStart="16dp"
         android:paddingTop="8dp"
         android:paddingEnd="16dp"
         android:paddingBottom="8dp"
-        android:textColor="#FFE8EEF5"
+        android:textColor="#FFFFFFFF"
         android:textSize="14sp"
         android:textStyle="bold"
         android:visibility="gone"
+        app:layout_constraintVertical_bias="0.22"
         app:layout_constraintTop_toTopOf="@id/playback_controls_fragment"
+        app:layout_constraintBottom_toBottomOf="@id/playback_controls_fragment"
         app:layout_constraintStart_toStartOf="@id/playback_controls_fragment"
         app:layout_constraintEnd_toEndOf="@id/playback_controls_fragment" />
 

@@ -389,14 +389,17 @@ final class SwipeGestures {
         long appliedDeltaSec = (mSeekTargetMs - mSeekStartMs) / 1000L;
 
         mHandler.removeCallbacks(mHideIndicator);
-        mIndicatorIcon.setVisibility(View.GONE);
+        mIndicatorIcon.setVisibility(View.VISIBLE);
+        mIndicatorIcon.setImageResource(appliedDeltaSec >= 0
+                ? R.drawable.ic_player_skip_next : R.drawable.ic_player_skip_previous);
+        mIndicatorIcon.setColorFilter(0xFF38BDF8);
         mIndicatorLevel.setVisibility(View.VISIBLE);
         mIndicatorLevel.setProgress(mSeekDurationMs > 0
                 ? (int) (100L * mSeekTargetMs / mSeekDurationMs) : 0);
         if (mIndicatorValue != null) {
-            String arrow = appliedDeltaSec >= 0 ? "⏩ +" : "⏪ -";
+            String sign = appliedDeltaSec >= 0 ? "+" : "-";
             long absSec = Math.abs(appliedDeltaSec);
-            String deltaLabel = arrow + formatTime(absSec * 1000L);
+            String deltaLabel = sign + formatTime(absSec * 1000L);
             mIndicatorValue.setText(deltaLabel + "  •  " + formatTime(mSeekTargetMs) + " / " + formatTime(mSeekDurationMs));
             mIndicatorValue.setVisibility(View.VISIBLE);
         }
@@ -407,6 +410,7 @@ final class SwipeGestures {
         mHandler.removeCallbacks(mHideIndicator);
         int pct = Math.round(Math.max(0f, Math.min(1f, level)) * 100);
         mIndicatorIcon.setVisibility(View.VISIBLE);
+        mIndicatorIcon.clearColorFilter();
         mIndicatorIcon.setImageResource(mVolume ? R.drawable.ic_swipe_volume : R.drawable.ic_swipe_brightness);
         mIndicatorLevel.setVisibility(View.VISIBLE);
         mIndicatorLevel.setProgress(pct);

@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <set xmlns:android="http://schemas.android.com/apk/res/android"
-    android:interpolator="@android:anim/accelerate_decelerate_interpolator">
+    android:interpolator="@android:anim/decelerate_interpolator">
     <translate
         android:fromXDelta="0"
-        android:toXDelta="18%p"
-        android:duration="200" />
+        android:toXDelta="5%p"
+        android:duration="155" />
     <alpha
         android:fromAlpha="1.0"
         android:toAlpha="0.0"
-        android:duration="180" />
+        android:duration="140" />
 </set>

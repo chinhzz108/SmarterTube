@@ -107,6 +107,8 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         MiniPlayerTasks.syncRecentsVisibility(this, true);
         registerBackCallback();
         if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN,
+                    R.anim.kakashi_player_enter, R.anim.kakashi_player_stay);
             overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0);
         }
     }
@@ -173,6 +175,13 @@ public class MobilePlaybackActivity extends PlaybackActivity {
             return;
         }
 
+        if (mMobileFragment != null && mMobileFragment.isModernSheetOpen()) {
+            mMobileFragment.closeModernSheet();
+            return;
+        }
+        if (mMobileFragment != null && mMobileFragment.closeOpenPortraitSheets()) {
+            return;
+        }
         if (mMobileFragment != null && mMobileFragment.isUprightFullscreen()) {
             mMobileFragment.setUprightFullscreen(false); // Back leaves upright full-screen first
             return;
@@ -487,28 +496,28 @@ public class MobilePlaybackActivity extends PlaybackActivity {
                 return;
             }
             root.setBackgroundColor(Color.argb(180, 11, 15, 21));
-            video.setPivotX(video.getWidth() * 0.25f);
+            video.setPivotX(video.getWidth() * 0.5f);
             video.setPivotY(0f);
-            video.setTranslationY(h * 0.26f);
-            video.setScaleX(0.86f);
-            video.setScaleY(0.86f);
-            video.setAlpha(0.75f);
+            video.setTranslationY(h * 0.10f);
+            video.setScaleX(0.96f);
+            video.setScaleY(0.96f);
+            video.setAlpha(0.85f);
             if (panel != null) {
                 panel.setAlpha(0f);
-                panel.setTranslationY(h * 0.10f);
-                panel.animate().alpha(1f).translationY(0f).setDuration(190)
+                panel.setTranslationY(h * 0.04f);
+                panel.animate().alpha(1f).translationY(0f).setDuration(165)
                         .setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
             }
             if (nav != null) {
                 nav.setAlpha(0f);
-                nav.animate().alpha(1f).setDuration(190).start();
+                nav.animate().alpha(1f).setDuration(165).start();
             }
             video.animate()
                     .translationY(0f)
                     .scaleX(1f)
                     .scaleY(1f)
                     .alpha(1f)
-                    .setDuration(190)
+                    .setDuration(165)
                     .setInterpolator(KakashiMotion.SMOOTH_DECEL)
                     .withEndAction(() -> {
                         resetVisualStateOnly();
@@ -691,14 +700,24 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        // Back closes an open Modern settings / More videos sheet (#46). Caught here, before the
-        // player's own key handling, which would otherwise treat Back as leaving the video.
-        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && mMobileFragment != null
-                && mMobileFragment.isModernSheetOpen()) {
-            if (event.getAction() == KeyEvent.ACTION_UP) {
-                mMobileFragment.closeModernSheet();
+        // Intercept Back BEFORE PlaybackActivity/Leanback's TV PlayerUIController can swallow it
+        // (upstream TV requires 2-3 Back presses to hide controls / exit). On a phone, 1 Back
+        // press must immediately: (1) close any open sheet, (2) exit fullscreen back to portrait,
+        // or (3) minimize portrait playback to the Mini-Player.
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && !isInPipMode()) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                return true;
             }
-            return true;
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                if (mMobileFragment != null && mMobileFragment.isModernSheetOpen()) {
+                    mMobileFragment.closeModernSheet();
+                } else if (mMobileFragment != null && mMobileFragment.closeOpenPortraitSheets()) {
+                    // closed You / Save-to-playlist sheet
+                } else {
+                    handleBack("keyevent");
+                }
+                return true;
+            }
         }
         return super.dispatchKeyEvent(event);
     }

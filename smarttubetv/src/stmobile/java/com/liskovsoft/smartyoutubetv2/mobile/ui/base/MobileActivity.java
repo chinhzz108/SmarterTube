@@ -127,8 +127,12 @@ public abstract class MobileActivity extends MotherActivity {
                 && intent.getComponent() != null
                 && getPackageName().equals(intent.getComponent().getPackageName())) {
             String target = intent.getComponent().getClassName();
-            if (!target.endsWith("MobileAppDialogActivity")
-                    && !target.endsWith("MobilePlaybackActivity")) {
+            if (target.endsWith("MobilePlaybackActivity")) {
+                if (!intent.getBooleanExtra(
+                        com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerTasks.EXTRA_EXPAND, false)) {
+                    overridePendingTransition(R.anim.kakashi_player_enter, R.anim.kakashi_player_stay);
+                }
+            } else if (!target.endsWith("MobileAppDialogActivity")) {
                 overridePendingTransition(R.anim.kakashi_slide_in_right, R.anim.kakashi_slide_out_left);
             }
         }

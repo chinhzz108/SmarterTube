@@ -2186,6 +2186,20 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         return mModernChrome != null && mModernChrome.closeSheet();
     }
 
+    /** Back: closes the portrait/Shorts You or Save-to-playlist sheet if open. */
+    boolean closeOpenPortraitSheets() {
+        boolean closed = false;
+        if (mShortsProfileSheet != null && mShortsProfileSheet.getVisibility() == View.VISIBLE) {
+            closeShortsProfileSheet();
+            closed = true;
+        }
+        if (mShortsPlaylistSheet != null && mShortsPlaylistSheet.getVisibility() == View.VISIBLE) {
+            closeShortsPlaylistSheet();
+            closed = true;
+        }
+        return closed;
+    }
+
     /**
      * Notched phones (#47): the player runs full screen into the cutout area. That's fine for a
      * centred camera hole, but a corner notch or MIUI's blacked-out notch strip covers the back
@@ -3259,19 +3273,27 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             mShortsNavBar.findViewById(R.id.shorts_nav_subscriptions).setOnClickListener(v ->
                     navigateToSection(MediaGroup.TYPE_SUBSCRIPTIONS));
             mShortsNavBar.findViewById(R.id.shorts_nav_playlists).setOnClickListener(v -> {
-                if (mShortsPlaylistSheet != null
-                        && mShortsPlaylistSheet.getVisibility() == View.VISIBLE) {
-                    closeShortsPlaylistSheet();
+                if (mLayoutState == 2) {
+                    if (mShortsPlaylistSheet != null
+                            && mShortsPlaylistSheet.getVisibility() == View.VISIBLE) {
+                        closeShortsPlaylistSheet();
+                    } else {
+                        openShortsPlaylistSheet();
+                    }
                 } else {
-                    openShortsPlaylistSheet();
+                    navigateToSection(MediaGroup.TYPE_USER_PLAYLISTS);
                 }
             });
             mShortsNavBar.findViewById(R.id.shorts_nav_you).setOnClickListener(v -> {
-                if (mShortsProfileSheet != null
-                        && mShortsProfileSheet.getVisibility() == View.VISIBLE) {
-                    closeShortsProfileSheet();
+                if (mLayoutState == 2) {
+                    if (mShortsProfileSheet != null
+                            && mShortsProfileSheet.getVisibility() == View.VISIBLE) {
+                        closeShortsProfileSheet();
+                    } else {
+                        openShortsProfileSheet();
+                    }
                 } else {
-                    openShortsProfileSheet();
+                    openAppSettings();
                 }
             });
         }

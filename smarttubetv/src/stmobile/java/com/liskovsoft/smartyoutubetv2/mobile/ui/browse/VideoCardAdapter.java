@@ -191,7 +191,6 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         ViewHolder holder = new ViewHolder(view, viewType);
         holder.thumbFrame.getLayoutParams().height = thumbHeight(viewType, mCardWidth);
         KakashiMotion.clipRounded(holder.thumbFrame, viewType == STYLE_SHORT ? 14f : 12f);
-        KakashiMotion.attachPressScale(view);
         return holder;
     }
 
