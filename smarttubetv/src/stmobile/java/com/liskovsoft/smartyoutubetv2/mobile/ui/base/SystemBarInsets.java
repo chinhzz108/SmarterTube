@@ -52,13 +52,12 @@ public final class SystemBarInsets {
         boolean stableBarInsets = Build.VERSION.SDK_INT < 30
                 && GeneralData.instance(activity).isFullscreenModeEnabled();
         ViewCompat.setOnApplyWindowInsetsListener(content, (v, insets) -> {
-            // Visible bars only: a hidden bar reports 0, so the default Fullscreen mode (bars
-            // hidden) keeps its full-bleed layout. No cutout inset for the same reason: with the
-            // bars hidden the content deliberately runs up under the camera hole.
+            // Visible bars + IME (soft keyboard) so adjustResize composers never sit behind keyboard.
             Insets bars = stableBarInsets ? Insets.NONE : insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
             // ...except a cutout band over the ends of the bars' edges, which hides buttons (#47).
             Insets cutout = CutoutGuard.bands(activity, insets);
-            Insets pad = Insets.max(bars, cutout);
+            Insets pad = Insets.max(Insets.max(bars, cutout), ime);
             v.setPadding(left + pad.left, top + pad.top, right + pad.right, bottom + pad.bottom);
             // Fully consumed, which stops dispatch to the children, as the platform's own fitting
             // does. With Fullscreen mode off, the FitSystemWindows theme sets fitsSystemWindows on

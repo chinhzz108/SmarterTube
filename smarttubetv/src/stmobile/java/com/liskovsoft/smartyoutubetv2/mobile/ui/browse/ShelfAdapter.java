@@ -1,5 +1,7 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.browse;
 
+import android.os.Parcelable;
+import android.util.SparseArray;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -11,6 +13,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
+import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import java.util.ArrayList;
@@ -42,6 +45,8 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
     // last video off the *group*, where the Video↔Group back-reference is guaranteed
     // (the cards' raw Video objects sometimes lose it on Home's mixed-source shelves).
     private final List<VideoGroup> mGroups = new ArrayList<>();
+    private final List<Long> mFingerprints = new ArrayList<>();
+    private final SparseArray<Parcelable> mScrollStates = new SparseArray<>();
     private final RecyclerView.RecycledViewPool mPool;
 
     public ShelfAdapter(int cardWidth, VideoCardAdapter.OnVideoAction click,
@@ -81,28 +86,22 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
         if (group == null || (mHideShorts && group.isShorts())) {
             return;
         }
-        List<Video> raw = group.getVideos();
-        List<Video> all = new ArrayList<>();
-        if (raw != null) {
-            for (Video v : raw) {
-                if (v != null && (!mHideShorts || !v.isShorts)) {
-                    all.add(v);
-                }
-            }
-        }
-        if (all.isEmpty()) {
+        List<Video> all = TubeTubeRustBridge.filterAndDedupVideos(group.getVideos(), mHideShorts);
+        if (all == null || all.isEmpty()) {
             return;
         }
-        int idx = mIds.indexOf(group.getId());
+        long fp = TubeTubeRustBridge.feedFingerprintVideos(all);
+        int idx = group.getId() != 0 ? mIds.indexOf(group.getId()) : -1;
         if (idx >= 0) {
             VideoCardAdapter adapter = mAdapters.get(idx);
             int oldCount = adapter.getItemCount();
             if (all.size() > oldCount) {
                 adapter.appendVideos(all.subList(oldCount, all.size()));
-            } else if (all.size() < oldCount) {
+            } else if (all.size() != oldCount || mFingerprints.get(idx) != fp) {
                 adapter.setVideos(all);
             }
             mGroups.set(idx, group);
+            mFingerprints.set(idx, fp);
         } else {
             VideoCardAdapter adapter = new VideoCardAdapter(mCardWidth, mClick, mLongClick);
             adapter.setVideos(all);
@@ -110,8 +109,82 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
             mTitles.add(group.getTitle() != null ? group.getTitle() : "");
             mAdapters.add(adapter);
             mGroups.add(group);
+            mFingerprints.add(fp);
             notifyItemInserted(mAdapters.size() - 1);
         }
+    }
+
+    /**
+     * In-place SWR live shelf swap: if {@code group} is a continuation of a shelf already placed
+     * in {@code [0, nextIndex)}, appends/updates it in place and returns {@code nextIndex};
+     * otherwise replaces slot {@code nextIndex} without clearing shelves below it (skipping rebind
+     * when title & videos match the cached snapshot) and returns {@code nextIndex + 1}.
+     */
+    public int replaceOrAppendSwrGroup(int nextIndex, VideoGroup group) {
+        if (group == null || (mHideShorts && group.isShorts())) {
+            return nextIndex;
+        }
+        List<Video> all = TubeTubeRustBridge.filterAndDedupVideos(group.getVideos(), mHideShorts);
+        if (all == null || all.isEmpty()) {
+            return nextIndex;
+        }
+        int gid = group.getId();
+        int scanLimit = Math.min(Math.max(0, nextIndex), mIds.size());
+        if (gid != 0) {
+            for (int i = 0; i < scanLimit; i++) {
+                if (mIds.get(i) == gid) {
+                    updateShelfSlot(i, group, all, true);
+                    return nextIndex;
+                }
+            }
+        }
+        if (nextIndex < 0 || nextIndex >= mAdapters.size()) {
+            appendGroup(group);
+            return mAdapters.size();
+        }
+        updateShelfSlot(nextIndex, group, all, false);
+        return nextIndex + 1;
+    }
+
+    private void updateShelfSlot(int index, VideoGroup group, List<Video> all, boolean allowAppend) {
+        String newTitle = group.getTitle() != null ? group.getTitle() : "";
+        long fp = TubeTubeRustBridge.feedFingerprintVideos(all);
+        boolean titleChanged = !newTitle.equals(mTitles.get(index));
+        VideoCardAdapter adapter = mAdapters.get(index);
+        int oldCount = adapter.getItemCount();
+        boolean videosChanged = mFingerprints.get(index) != fp || oldCount != all.size();
+        mIds.set(index, group.getId());
+        mTitles.set(index, newTitle);
+        mGroups.set(index, group);
+        mFingerprints.set(index, fp);
+        if (videosChanged) {
+            if (allowAppend && all.size() > oldCount) {
+                adapter.appendVideos(all.subList(oldCount, all.size()));
+            } else {
+                adapter.setVideos(all);
+            }
+        }
+        if (titleChanged) {
+            notifyItemChanged(index);
+        }
+    }
+
+    /** Removes trailing stale cached shelves beyond {@code keepCount} once live load completes. */
+    public void trimToCount(int keepCount) {
+        int target = Math.max(0, keepCount);
+        int current = mAdapters.size();
+        if (target >= current) {
+            return;
+        }
+        int removed = current - target;
+        for (int i = current - 1; i >= target; i--) {
+            mIds.remove(i);
+            mTitles.remove(i);
+            mAdapters.remove(i);
+            mGroups.remove(i);
+            mFingerprints.remove(i);
+        }
+        notifyItemRangeRemoved(target, removed);
     }
 
     /** Resize every shelf's cards (rotation changes the screen width the cards are a share of). */
@@ -144,6 +217,8 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
         mTitles.clear();
         mAdapters.clear();
         mGroups.clear();
+        mFingerprints.clear();
+        mScrollStates.clear();
         notifyDataSetChanged();
     }
 
@@ -160,6 +235,7 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
         ViewHolder holder = new ViewHolder(view);
         LinearLayoutManager lm = new LinearLayoutManager(parent.getContext(), LinearLayoutManager.HORIZONTAL, false);
         lm.setInitialPrefetchItemCount(4);
+        holder.list.setHasFixedSize(true);
         holder.list.setLayoutManager(lm);
         holder.list.setRecycledViewPool(mPool);
         holder.list.setItemViewCacheSize(4);
@@ -173,16 +249,33 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
+        int rawId = mIds.get(position);
+        int shelfKey = rawId != 0 ? rawId : -(position + 1);
+        holder.boundShelfKey = shelfKey;
         holder.title.setText(mTitles.get(position));
         if (holder.scrollEndListener != null) {
             holder.scrollEndListener.reset();
         }
         holder.list.setAdapter(mAdapters.get(position));
+        RecyclerView.LayoutManager lm = holder.list.getLayoutManager();
+        if (lm != null) {
+            Parcelable saved = mScrollStates.get(shelfKey);
+            if (saved != null) {
+                lm.onRestoreInstanceState(saved);
+            } else {
+                lm.scrollToPosition(0);
+            }
+        }
     }
 
     @Override
     public void onViewRecycled(@NonNull ViewHolder holder) {
         super.onViewRecycled(holder);
+        RecyclerView.LayoutManager lm = holder.list.getLayoutManager();
+        if (lm != null && holder.boundShelfKey != Integer.MIN_VALUE) {
+            mScrollStates.put(holder.boundShelfKey, lm.onSaveInstanceState());
+        }
+        holder.boundShelfKey = Integer.MIN_VALUE;
         if (holder.scrollEndListener != null) {
             holder.scrollEndListener.reset();
         }
@@ -203,6 +296,7 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
     static class ViewHolder extends RecyclerView.ViewHolder {
         final TextView title;
         final RecyclerView list;
+        int boundShelfKey = Integer.MIN_VALUE;
         HorizontalScrollEndListener scrollEndListener;
 
         ViewHolder(View itemView) {

@@ -179,7 +179,10 @@ jobs:
         run: bash .github/scripts/build-rust-android.sh
 
       - name: Run unit tests & build signed Release APKs
-        run: ./gradlew :smarttubetv:testStmobileDebugUnitTest :smarttubetv:assembleStmobileRelease --no-daemon
+        run: |
+          ./gradlew :smarttubetv:testStmobileDebugUnitTest :smarttubetv:assembleStmobileRelease --no-daemon
+          echo "=== JVM Benchmark Results ==="
+          grep -h "JVM_BENCH_CSV" smarttubetv/build/test-results/testStmobileDebugUnitTest/TEST-*.xml || true
 
       - name: Verify release APKs are signed and contain native Rust core
         run: |

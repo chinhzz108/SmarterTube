@@ -18,7 +18,10 @@ import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileNotificationPrefs;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -27,11 +30,9 @@ import io.reactivex.disposables.Disposable;
 /**
  * Fast, non-blocking live Notifications refresher.
  *
- * Previously, the Notifications tab only updated when WorkManager's 15-minute periodic
- * {@link NotificationPollWorker} ran — so opening or pulling-to-refresh Notifications often showed
- * an empty or stale list. This helper fetches the Subscriptions uploads feed asynchronously with a
- * strict 8-second timeout, updates {@link MobileNotificationPrefs} (Rust TTFC binary cache), and
- * invokes the UI callback immediately with fresh items.
+ * Fetches the Subscriptions uploads feed asynchronously with a strict 8-second timeout, updates
+ * {@link MobileNotificationPrefs} off the main thread (preserving existing pickup timestamps and
+ * syncing seen IDs so background polling doesn't fire duplicate alerts), and notifies the UI.
  */
 public final class NotificationLiveRefresher {
     private static final String TAG = "NotifLiveRefresh";
@@ -39,6 +40,11 @@ public final class NotificationLiveRefresher {
     private static final int MAX_ITEMS = 35;
 
     private static final Handler sMain = new Handler(Looper.getMainLooper());
+    private static final ExecutorService sIo = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "TubeTubeNotifIo");
+        t.setDaemon(true);
+        return t;
+    });
     private static final AtomicBoolean sInFlight = new AtomicBoolean(false);
 
     public interface Callback {
@@ -85,25 +91,40 @@ public final class NotificationLiveRefresher {
                         return;
                     }
                     sMain.removeCallbacks(timeout);
-                    sInFlight.set(false);
-                    boolean updated = false;
-                    List<MediaItem> items = group != null ? group.getMediaItems() : null;
-                    if (items != null && !items.isEmpty()) {
-                        List<Video> videos = new ArrayList<>();
-                        for (MediaItem item : items) {
-                            if (item != null && item.getVideoId() != null && !item.isShorts()) {
-                                videos.add(Video.from(item));
-                                if (videos.size() >= MAX_ITEMS) {
-                                    break;
+                    final List<MediaItem> rawItems = group != null ? group.getMediaItems() : null;
+                    final List<MediaItem> snapshot = rawItems != null ? new ArrayList<>(rawItems) : null;
+                    sIo.execute(() -> {
+                        boolean updated = false;
+                        try {
+                            if (snapshot != null && !snapshot.isEmpty()) {
+                                List<Video> videos = new ArrayList<>();
+                                List<String> seenIds = new ArrayList<>();
+                                for (MediaItem item : snapshot) {
+                                    if (item == null || item.getVideoId() == null || item.isUpcoming()) {
+                                        continue;
+                                    }
+                                    seenIds.add(item.getVideoId());
+                                    if (!item.isShorts() && videos.size() < MAX_ITEMS) {
+                                        videos.add(Video.from(item));
+                                    }
+                                }
+                                if (!videos.isEmpty()) {
+                                    // Foreground refresh while viewing Notifications: preserve existing
+                                    // timestamps and don't re-light the unread dot.
+                                    updated = MobileNotificationPrefs.addToHistory(app, videos, false);
+                                }
+                                if (!seenIds.isEmpty()) {
+                                    LinkedHashSet<String> prevSeen = MobileNotificationPrefs.getSeenIds(app);
+                                    MobileNotificationPrefs.saveSeenIds(app, seenIds, prevSeen);
                                 }
                             }
+                        } catch (Exception e) {
+                            Log.w(TAG, "Live notification persist error: " + e.getMessage());
+                        } finally {
+                            sInFlight.set(false);
                         }
-                        if (!videos.isEmpty()) {
-                            MobileNotificationPrefs.addToHistory(app, videos);
-                            updated = true;
-                        }
-                    }
-                    notifyDone(cb, updated);
+                        notifyDone(cb, updated);
+                    });
                 },
                 error -> {
                     if (finished.compareAndSet(false, true)) {

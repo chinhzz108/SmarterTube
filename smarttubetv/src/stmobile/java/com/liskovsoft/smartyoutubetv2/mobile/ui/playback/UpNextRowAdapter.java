@@ -1,5 +1,9 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.playback;
 
+import android.app.Activity;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.os.Build;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -14,13 +18,18 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.DecodeFormat;
+import com.bumptech.glide.load.engine.DiskCacheStrategy;
+import com.bumptech.glide.request.RequestOptions;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.VideoCardAdapter;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Compact up-next list for the portrait player panel: small 16:9 thumbnail left, title and
@@ -39,12 +48,37 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         void onVideo(Video video);
     }
 
+    private static final RequestOptions THUMB_OPTS = new RequestOptions()
+            .format(DecodeFormat.PREFER_RGB_565)
+            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+            .dontAnimate();
+
     private final List<Video> mVideos = new ArrayList<>();
+    private final Set<String> mVideoIds = new HashSet<>();
     private final List<Video> mChapters = new ArrayList<>();
+    private int mChaptersVersion;
     private final OnVideo mClick;
     private final OnVideo mLongClick;
     private View mPortraitHeader;
     private boolean mShowHeader;
+
+    private static boolean isContextAlive(Context context) {
+        if (context == null) {
+            return false;
+        }
+        Context c = context;
+        while (c instanceof ContextWrapper) {
+            if (c instanceof Activity) {
+                Activity a = (Activity) c;
+                if (a.isFinishing()) {
+                    return false;
+                }
+                return Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1 || !a.isDestroyed();
+            }
+            c = ((ContextWrapper) c).getBaseContext();
+        }
+        return true;
+    }
 
     public UpNextRowAdapter(OnVideo click, OnVideo longClick) {
         mClick = click;
@@ -63,7 +97,11 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         boolean next = show && mPortraitHeader != null;
         if (mShowHeader != next) {
             mShowHeader = next;
-            notifyDataSetChanged();
+            if (next) {
+                notifyItemInserted(0);
+            } else {
+                notifyItemRemoved(0);
+            }
         }
     }
 
@@ -71,10 +109,13 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         if (videos == null || videos.isEmpty()) {
             return;
         }
-        // Several suggestion groups can carry the same video — keep the first occurrence only.
-        List<Video> fresh = new ArrayList<>();
+        // Several suggestion groups (or even a single batch) can carry the same video — O(1) dedup.
+        List<Video> fresh = new ArrayList<>(videos.size());
         for (Video video : videos) {
-            if (video != null && !containsId(video.videoId)) {
+            if (video == null) {
+                continue;
+            }
+            if (video.videoId == null || mVideoIds.add(video.videoId)) {
                 fresh.add(video);
             }
         }
@@ -93,6 +134,7 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         if (chapters != null) {
             mChapters.addAll(chapters);
         }
+        mChaptersVersion++;
         boolean has = !mChapters.isEmpty();
         int idx = headerCount();
         if (had && has) {
@@ -113,25 +155,22 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         return headerCount() + (mChapters.isEmpty() ? 0 : 1);
     }
 
-    private boolean containsId(String videoId) {
-        if (videoId == null) {
-            return false;
-        }
-        for (Video video : mVideos) {
-            if (videoId.equals(video.videoId)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     public void remove(List<Video> videos) {
         if (videos == null) {
             return;
         }
         boolean changed = mVideos.removeAll(videos);
+        if (changed) {
+            mVideoIds.clear();
+            for (Video v : mVideos) {
+                if (v != null && v.videoId != null) {
+                    mVideoIds.add(v.videoId);
+                }
+            }
+        }
         if (!mChapters.isEmpty() && !videos.isEmpty() && videos.get(0) != null && videos.get(0).isChapter) {
             mChapters.clear();
+            mChaptersVersion++;
             changed = true;
         }
         if (changed) {
@@ -157,7 +196,9 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
 
     public void clear() {
         mVideos.clear();
+        mVideoIds.clear();
         mChapters.clear();
+        mChaptersVersion++;
         notifyDataSetChanged();
     }
 
@@ -188,7 +229,19 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         if (viewType == TYPE_CHAPTERS) {
             return new ChaptersHolder(inflater.inflate(R.layout.mobile_up_next_chapters, parent, false));
         }
-        return new Holder(inflater.inflate(R.layout.mobile_up_next_row, parent, false));
+        Holder holder = new Holder(inflater.inflate(R.layout.mobile_up_next_row, parent, false));
+        holder.itemView.setOnClickListener(v -> {
+            if (mClick != null && holder.boundVideo != null) {
+                mClick.onVideo(holder.boundVideo);
+            }
+        });
+        holder.itemView.setOnLongClickListener(v -> {
+            if (mLongClick != null && holder.boundVideo != null) {
+                mLongClick.onVideo(holder.boundVideo);
+            }
+            return true;
+        });
+        return holder;
     }
 
     @Override
@@ -209,12 +262,13 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
             return;
         }
         if (holder instanceof ChaptersHolder) {
-            ((ChaptersHolder) holder).bind(mChapters, mClick);
+            ((ChaptersHolder) holder).bind(mChapters, mChaptersVersion, mClick);
             return;
         }
 
         Holder h = (Holder) holder;
         Video video = mVideos.get(position - offset());
+        h.boundVideo = video;
 
         h.title.setText(video.getTitle() != null ? video.getTitle() : "");
 
@@ -222,9 +276,13 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         h.subtitle.setText(TextUtils.isEmpty(subtitle)
                 ? (video.getAuthor() != null ? video.getAuthor() : "") : subtitle);
 
-        Glide.with(h.itemView.getContext())
-                .load(video.getCardImageUrl())
-                .into(h.thumb);
+        Context ctx = h.itemView.getContext();
+        if (isContextAlive(ctx)) {
+            Glide.with(ctx)
+                    .load(video.getCardImageUrl())
+                    .apply(THUMB_OPTS)
+                    .into(h.thumb);
+        }
 
         // Duration/length badge overlaid on the thumbnail (matches the browse grid card).
         // Explicit GONE branch because rows are recycled.
@@ -237,34 +295,39 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         }
 
         VideoCardAdapter.bindWatchedBar(h.progress, h.duration, video);
+    }
 
-        h.itemView.setOnClickListener(v -> {
-            if (mClick != null) {
-                mClick.onVideo(video);
+    @Override
+    public void onViewRecycled(@NonNull RecyclerView.ViewHolder holder) {
+        super.onViewRecycled(holder);
+        if (holder instanceof Holder) {
+            Holder h = (Holder) holder;
+            Context ctx = h.itemView.getContext();
+            if (isContextAlive(ctx)) {
+                Glide.with(ctx).clear(h.thumb);
             }
-        });
-        // Long-press opens the video context menu, as on Home thumbnails (VideoCardAdapter).
-        h.itemView.setOnLongClickListener(v -> {
-            if (mLongClick != null) {
-                mLongClick.onVideo(video);
-            }
-            return true;
-        });
+            h.boundVideo = null;
+        }
     }
 
     /** The "Chapters" label + horizontal strip of chapter cards. */
     static class ChaptersHolder extends RecyclerView.ViewHolder {
         final ChapterCardAdapter adapter = new ChapterCardAdapter();
+        int boundVersion = -1;
 
         ChaptersHolder(View v) {
             super(v);
             RecyclerView list = v.findViewById(R.id.chapters_list);
+            list.setHasFixedSize(true);
             list.setLayoutManager(new LinearLayoutManager(v.getContext(), LinearLayoutManager.HORIZONTAL, false));
             list.setAdapter(adapter);
         }
 
-        void bind(List<Video> chapters, OnVideo click) {
-            adapter.set(chapters, click);
+        void bind(List<Video> chapters, int version, OnVideo click) {
+            if (boundVersion != version) {
+                boundVersion = version;
+                adapter.set(chapters, click);
+            }
         }
     }
 
@@ -287,29 +350,46 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         @NonNull
         @Override
         public CardHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-            return new CardHolder(LayoutInflater.from(parent.getContext())
+            CardHolder h = new CardHolder(LayoutInflater.from(parent.getContext())
                     .inflate(R.layout.mobile_up_next_chapter_card, parent, false));
+            h.itemView.setOnClickListener(v -> {
+                if (mClick != null && h.boundChapter != null) {
+                    mClick.onVideo(h.boundChapter);
+                }
+            });
+            return h;
         }
 
         @Override
         public void onBindViewHolder(@NonNull CardHolder h, int position) {
             Video chapter = mItems.get(position);
+            h.boundChapter = chapter;
             h.title.setText(chapter.getTitle() != null ? chapter.getTitle() : "");
             h.time.setText(chapter.badge != null ? chapter.badge : "");
-            Glide.with(h.itemView.getContext())
-                    .load(chapter.getCardImageUrl())
-                    .into(h.thumb);
-            h.itemView.setOnClickListener(v -> {
-                if (mClick != null) {
-                    mClick.onVideo(chapter);
-                }
-            });
+            Context ctx = h.itemView.getContext();
+            if (isContextAlive(ctx)) {
+                Glide.with(ctx)
+                        .load(chapter.getCardImageUrl())
+                        .apply(THUMB_OPTS)
+                        .into(h.thumb);
+            }
+        }
+
+        @Override
+        public void onViewRecycled(@NonNull CardHolder holder) {
+            super.onViewRecycled(holder);
+            Context ctx = holder.itemView.getContext();
+            if (isContextAlive(ctx)) {
+                Glide.with(ctx).clear(holder.thumb);
+            }
+            holder.boundChapter = null;
         }
 
         static class CardHolder extends RecyclerView.ViewHolder {
             final ImageView thumb;
             final TextView time;
             final TextView title;
+            Video boundChapter;
 
             CardHolder(View v) {
                 super(v);
@@ -335,6 +415,7 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         final ProgressBar progress;
         final TextView title;
         final TextView subtitle;
+        Video boundVideo;
 
         Holder(View v) {
             super(v);

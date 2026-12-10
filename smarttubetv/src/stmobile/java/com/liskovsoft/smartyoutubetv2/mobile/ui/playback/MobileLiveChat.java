@@ -322,8 +322,8 @@ final class MobileLiveChat {
             sb.setSpan(new StyleSpan(Typeface.BOLD), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             sb.append(": ").append(m.text);
             holder.text.setText(sb);
-            if (m.photoUrl != null && !m.photoUrl.isEmpty()) {
-                Glide.with(holder.avatar).load(m.photoUrl).circleCrop().into(holder.avatar);
+            if (m.photoUrl != null && !m.photoUrl.isEmpty() && isContextAlive(holder.avatar.getContext())) {
+                Glide.with(holder.avatar.getContext()).load(m.photoUrl).circleCrop().into(holder.avatar);
             } else {
                 holder.avatar.setImageDrawable(null);
             }
@@ -331,7 +331,28 @@ final class MobileLiveChat {
 
         @Override
         public void onViewRecycled(@NonNull Holder holder) {
-            Glide.with(holder.avatar).clear(holder.avatar);
+            android.content.Context ctx = holder.avatar.getContext();
+            if (isContextAlive(ctx)) {
+                Glide.with(ctx).clear(holder.avatar);
+            } else {
+                holder.avatar.setImageDrawable(null);
+            }
+        }
+
+        private boolean isContextAlive(android.content.Context context) {
+            android.content.Context c = context;
+            while (c instanceof android.content.ContextWrapper) {
+                if (c instanceof android.app.Activity) {
+                    android.app.Activity a = (android.app.Activity) c;
+                    if (a.isFinishing()) {
+                        return false;
+                    }
+                    return android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.JELLY_BEAN_MR1
+                            || !a.isDestroyed();
+                }
+                c = ((android.content.ContextWrapper) c).getBaseContext();
+            }
+            return c != null;
         }
 
         final class Holder extends RecyclerView.ViewHolder {

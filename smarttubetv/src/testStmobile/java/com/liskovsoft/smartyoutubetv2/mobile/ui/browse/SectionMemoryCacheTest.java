@@ -55,4 +55,13 @@ public class SectionMemoryCacheTest {
         assertEquals(0L, SectionMemoryCache.ttlForSection(MediaGroup.TYPE_NOTIFICATIONS));
         assertEquals(0L, SectionMemoryCache.ttlForSection(MediaGroup.TYPE_PLAYBACK_QUEUE));
     }
+
+    @Test
+    public void backwardClockSkewInvalidatesSnapshotInsteadOfKeepingItForever() {
+        SectionMemoryCache cache = new SectionMemoryCache();
+        Video v = new Video();
+        v.videoId = "skew001";
+        cache.putGrid("acct1", MediaGroup.TYPE_HOME, Collections.singletonList(v), 11L, null, 2_000_000L);
+        assertNull(cache.getFresh("acct1", MediaGroup.TYPE_HOME, 1_999_000L));
+    }
 }

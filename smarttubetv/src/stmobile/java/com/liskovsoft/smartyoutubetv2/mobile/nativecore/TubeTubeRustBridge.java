@@ -6,7 +6,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
 
 import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -17,13 +17,13 @@ import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 
 /**
- * JNI bridge to TubeTube's native Rust core ({@code libtubetube_rust.so} v0.2.0).
+ * JNI bridge to TubeTube's native Rust core ({@code libtubetube_rust.so} v0.4.0).
  *
  * Accelerates CPU/text/serialization/allocation-heavy paths on Android:
  * 1. Vietnamese + Latin Unicode diacritic folding & fuzzy Levenshtein-1 search scoring.
- * 2. Zero-GC FNV-1a 64-bit video feed deduplication & Shorts filtering.
+ * 2. Open-addressing FNV-1a 64-bit video feed deduplication & zero-alloc SWR diff fingerprinting.
  * 3. Single-pass zero-regex rich-text scanner (URLs, #hashtags, timestamps) with UTF-16 offsets.
- * 4. LZ-compressed CRC32 binary feed/notifications cache codec (`TTFC`).
+ * 4. Word-accelerated LZ + Slice-by-8 CRC32 binary feed/notifications cache codec (`TTFC`).
  * 5. Compact YouTube InnerTube comment/reply Protobuf Base64 token encoder.
  * 6. Tactile rubber-band physics for DesignBookmark-inspired drag/dock interactions.
  *
@@ -31,6 +31,7 @@ import java.util.zip.CRC32;
  */
 public final class TubeTubeRustBridge {
     private static final String TAG = "TubeTubeRust";
+    static final Charset UTF_8 = Charset.forName("UTF-8");
 
     public static final int LINK_TYPE_URL = 1;
     public static final int LINK_TYPE_HASHTAG = 2;
@@ -38,11 +39,18 @@ public final class TubeTubeRustBridge {
 
     private static final byte[] TTFC_MAGIC = new byte[]{'T', 'T', 'F', 'C'};
     private static final byte TTFC_VERSION = 1;
+    private static final byte TTFC_FLAG_COMPRESSED = 1;
     private static final int TTFC_HEADER_LEN = 22;
 
-    private static final Pattern FALLBACK_URL = Pattern.compile("https?://[^\\s<>\"]+");
-    private static final Pattern FALLBACK_HASHTAG = Pattern.compile("(?<![\\p{L}\\p{N}_&/#])#[\\p{L}\\p{N}_]+");
-    private static final Pattern FALLBACK_TIMESTAMP = Pattern.compile("(?<![\\d:])(?:\\d{1,2}:)?[0-5]?\\d:[0-5]\\d(?![\\d:])");
+    private static final long FNV1A_OFFSET = 0xcbf29ce484222325L;
+    private static final long FNV1A_PRIME = 0x100000001b3L;
+
+    /** Lazy holder so Android cold start never compiles 3 ICU Unicode regexes when Rust loads. */
+    private static final class FallbackPatterns {
+        static final Pattern URL = Pattern.compile("https?://[^\\s\\u00A0\\u3000<>\"]+");
+        static final Pattern HASHTAG = Pattern.compile("(?<![\\p{L}\\p{N}_&/#])#[\\p{L}\\p{N}_]+");
+        static final Pattern TIMESTAMP = Pattern.compile("(?<![\\d:])(?:\\d{1,2}:)?[0-5]?\\d:[0-5]\\d(?![\\d:])");
+    }
 
     private static final boolean sNativeLoaded;
     private static final String sNativeVersion;
@@ -93,13 +101,10 @@ public final class TubeTubeRustBridge {
         return foldVietnameseAsciiJava(input);
     }
 
-    /** Logarithmic rubber-band resistance for overscroll / interactive drag physics. */
+    /** Logarithmic rubber-band resistance for overscroll / interactive drag physics (inline, zero JNI). */
     public static float rubberBand(float offset, float maxRange) {
         if (maxRange <= 0f || offset == 0f) {
             return 0f;
-        }
-        if (sNativeLoaded) {
-            return nativeRubberBand(offset, maxRange);
         }
         float sign = offset < 0f ? -1f : 1f;
         float abs = Math.abs(offset);
@@ -118,14 +123,48 @@ public final class TubeTubeRustBridge {
         if (titles == null || titles.length == 0) {
             return new byte[0];
         }
-        byte[] raw = packSettingsRaw(titles, contexts, summaries, extras, false);
         if (sNativeLoaded) {
+            byte[] raw = packSettingsRaw(titles, contexts, summaries, extras, false);
             byte[] folded = nativeBuildFoldedSettingsIndex(raw);
             if (folded != null && folded.length >= 4) {
                 return folded;
             }
         }
         return packSettingsRaw(titles, contexts, summaries, extras, true);
+    }
+
+    /**
+     * Extracts the pre-folded title strings (field 0 of each record) directly from a folded flat
+     * index buffer, avoiding N separate `foldText()` JNI calls during settings compilation.
+     */
+    public static String[] extractFoldedTitles(byte[] foldedPacked, int expectedCount) {
+        String[] out = new String[Math.max(0, expectedCount)];
+        if (foldedPacked == null || foldedPacked.length < 4 || expectedCount <= 0) {
+            return out;
+        }
+        int count = getIntLE(foldedPacked, 0);
+        if (count < 0 || count > (foldedPacked.length - 4) / 8) {
+            return out;
+        }
+        int limit = Math.min(count, expectedCount);
+        int pos = 4;
+        for (int i = 0; i < limit; i++) {
+            for (int k = 0; k < 4; k++) {
+                if (pos > foldedPacked.length - 2) {
+                    return out;
+                }
+                int flen = (foldedPacked[pos] & 0xFF) | ((foldedPacked[pos + 1] & 0xFF) << 8);
+                pos += 2;
+                if (flen < 0 || flen > foldedPacked.length - pos) {
+                    return out;
+                }
+                if (k == 0) {
+                    out[i] = new String(foldedPacked, pos, flen, UTF_8);
+                }
+                pos += flen;
+            }
+        }
+        return out;
     }
 
     /**
@@ -138,9 +177,7 @@ public final class TubeTubeRustBridge {
         }
         if (sNativeLoaded) {
             int[] res = nativeScoreSettingsFlat(foldedIndex, query != null ? query : "");
-            if (res != null) {
-                return res;
-            }
+            return res != null ? res : new int[0];
         }
         return scoreSettingsFlatJava(foldedIndex, query);
     }
@@ -211,46 +248,61 @@ public final class TubeTubeRustBridge {
         return fnv1a64Java(packedIds, 0, packedIds.length);
     }
 
-    /** Order-sensitive 64-bit fingerprint for a grid list of videos (SWR no-flicker diffing). */
+    /**
+     * Order-sensitive 64-bit FNV-1a fingerprint for a grid list of videos (SWR no-flicker diffing).
+     * Streams UTF-8 bytes directly into FNV-1a with ZERO StringBuilder/byte[]/JNI allocations,
+     * producing a bit-identical hash to Rust {@code feed_fingerprint}.
+     */
     public static long feedFingerprintVideos(List<Video> videos) {
         if (videos == null || videos.isEmpty()) {
             return 0L;
         }
-        StringBuilder sb = new StringBuilder(videos.size() * 14);
+        long hash = FNV1A_OFFSET;
         for (int i = 0; i < videos.size(); i++) {
             Video v = videos.get(i);
             if (v != null) {
-                if (v.videoId != null) sb.append(v.videoId);
-                else if (v.title != null) sb.append(v.title);
+                if (v.videoId != null) hash = fnv1aUpdateUtf8(hash, v.videoId);
+                else if (v.playlistId != null) hash = fnv1aUpdateUtf8(hash, v.playlistId);
+                else if (v.title != null) hash = fnv1aUpdateUtf8(hash, v.title);
             }
-            sb.append('\n');
+            hash = (hash ^ '\n') * FNV1A_PRIME;
         }
-        return feedFingerprintBytes(sb.toString().getBytes(StandardCharsets.UTF_8));
+        return hash;
     }
 
-    /** Order-sensitive 64-bit fingerprint for a list of row shelves (SWR no-flicker diffing). */
+    /**
+     * Order-sensitive 64-bit FNV-1a fingerprint for a list of row shelves (SWR no-flicker diffing).
+     * Streams UTF-8 bytes directly with ZERO StringBuilder/byte[]/JNI allocations.
+     */
     public static long feedFingerprintGroups(List<VideoGroup> groups) {
         if (groups == null || groups.isEmpty()) {
             return 0L;
         }
-        StringBuilder sb = new StringBuilder(groups.size() * 128);
+        long hash = FNV1A_OFFSET;
+        boolean any = false;
         for (int i = 0; i < groups.size(); i++) {
             VideoGroup g = groups.get(i);
             if (g == null || g.isEmpty()) continue;
-            sb.append('#').append(g.getTitle() != null ? g.getTitle() : "").append(':');
+            any = true;
+            hash = (hash ^ '#') * FNV1A_PRIME;
+            if (g.getTitle() != null) {
+                hash = fnv1aUpdateUtf8(hash, g.getTitle());
+            }
+            hash = (hash ^ ':') * FNV1A_PRIME;
             List<Video> videos = g.getVideos();
             if (videos != null) {
                 for (int j = 0; j < videos.size(); j++) {
                     Video v = videos.get(j);
-                    if (v != null && v.videoId != null) {
-                        sb.append(v.videoId);
+                    if (v != null) {
+                        if (v.videoId != null) hash = fnv1aUpdateUtf8(hash, v.videoId);
+                        else if (v.playlistId != null) hash = fnv1aUpdateUtf8(hash, v.playlistId);
                     }
-                    sb.append(',');
+                    hash = (hash ^ ',') * FNV1A_PRIME;
                 }
             }
-            sb.append('\n');
+            hash = (hash ^ '\n') * FNV1A_PRIME;
         }
-        return feedFingerprintBytes(sb.toString().getBytes(StandardCharsets.UTF_8));
+        return any ? hash : 0L;
     }
 
     /** Packs multiple UTF-8 strings into `[u32 count][u32 byteLen, utf8]*` for batch Rust scanning. */
@@ -262,7 +314,7 @@ public final class TubeTubeRustBridge {
         writeIntLE(bos, texts.size());
         for (int i = 0; i < texts.size(); i++) {
             String s = texts.get(i);
-            byte[] b = (s != null ? s : "").getBytes(StandardCharsets.UTF_8);
+            byte[] b = (s != null ? s : "").getBytes(UTF_8);
             writeIntLE(bos, b.length);
             bos.write(b, 0, b.length);
         }
@@ -279,9 +331,7 @@ public final class TubeTubeRustBridge {
         }
         if (sNativeLoaded) {
             int[] res = nativeScanRichLinksBatch(packedTexts, includeTimestamps);
-            if (res != null) {
-                return res;
-            }
+            return res != null ? res : new int[0];
         }
         return scanRichLinksBatchJava(packedTexts, includeTimestamps);
     }
@@ -309,7 +359,7 @@ public final class TubeTubeRustBridge {
             return new int[0];
         }
         if (sNativeLoaded) {
-            byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+            byte[] utf8 = text.getBytes(UTF_8);
             int[] res = nativeScanRichLinksUtf8(utf8, includeTimestamps);
             if (res != null) {
                 return res;
@@ -396,52 +446,65 @@ public final class TubeTubeRustBridge {
     static int[] scanRichLinksJava(String s, boolean includeTimestamps) {
         int len = s.length();
         boolean[] taken = new boolean[len];
-        List<Integer> list = new ArrayList<>();
+        List<int[]> matches = new ArrayList<>();
 
-        Matcher m = FALLBACK_URL.matcher(s);
+        Matcher m = FallbackPatterns.URL.matcher(s);
         while (m.find()) {
+            int start = m.start();
+            int schemeLen = s.startsWith("https://", start) ? 8 : 7;
             int end = m.end();
-            while (end > m.start() + 1 && ".,;:!?)]}'".indexOf(s.charAt(end - 1)) >= 0) {
+            while (end > start + schemeLen && ".,;:!?)]}'".indexOf(s.charAt(end - 1)) >= 0) {
                 end--;
             }
-            list.add(LINK_TYPE_URL);
-            list.add(m.start());
-            list.add(end);
-            list.add(0);
-            for (int i = m.start(); i < end; i++) taken[i] = true;
+            if (end <= start + schemeLen) {
+                continue;
+            }
+            matches.add(new int[]{LINK_TYPE_URL, start, end, 0});
+            for (int i = start; i < end; i++) taken[i] = true;
         }
 
-        m = FALLBACK_HASHTAG.matcher(s);
+        m = FallbackPatterns.HASHTAG.matcher(s);
         while (m.find()) {
-            if (taken[m.start()]) continue;
-            list.add(LINK_TYPE_HASHTAG);
-            list.add(m.start());
-            list.add(m.end());
-            list.add(0);
-            for (int i = m.start(); i < m.end(); i++) taken[i] = true;
+            int start = m.start();
+            int end = m.end();
+            if (isRangeTaken(taken, start, end)) continue;
+            matches.add(new int[]{LINK_TYPE_HASHTAG, start, end, 0});
+            for (int i = start; i < end; i++) taken[i] = true;
         }
 
         if (includeTimestamps) {
-            m = FALLBACK_TIMESTAMP.matcher(s);
+            m = FallbackPatterns.TIMESTAMP.matcher(s);
             while (m.find()) {
-                if (taken[m.start()]) continue;
+                int start = m.start();
+                int end = m.end();
+                if (isRangeTaken(taken, start, end)) continue;
                 int secs = 0;
                 for (String part : m.group().split(":")) {
                     secs = secs * 60 + Integer.parseInt(part);
                 }
-                list.add(LINK_TYPE_TIMESTAMP);
-                list.add(m.start());
-                list.add(m.end());
-                list.add(secs);
-                for (int i = m.start(); i < m.end(); i++) taken[i] = true;
+                matches.add(new int[]{LINK_TYPE_TIMESTAMP, start, end, secs});
+                for (int i = start; i < end; i++) taken[i] = true;
             }
         }
 
-        int[] out = new int[list.size()];
-        for (int i = 0; i < out.length; i++) {
-            out[i] = list.get(i);
+        java.util.Collections.sort(matches, (a, b) -> Integer.compare(a[1], b[1]));
+        int[] out = new int[matches.size() * 4];
+        for (int i = 0; i < matches.size(); i++) {
+            int[] q = matches.get(i);
+            int base = i * 4;
+            out[base] = q[0];
+            out[base + 1] = q[1];
+            out[base + 2] = q[2];
+            out[base + 3] = q[3];
         }
         return out;
+    }
+
+    private static boolean isRangeTaken(boolean[] taken, int start, int end) {
+        for (int i = start; i < end; i++) {
+            if (taken[i]) return true;
+        }
+        return false;
     }
 
     static byte[] packFeedBlobJava(long savedAtMs, byte[] payload) {
@@ -460,19 +523,35 @@ public final class TubeTubeRustBridge {
     }
 
     static byte[] unpackFeedBlobJava(byte[] blob, long[] outSavedAtMs) {
-        if (blob.length < TTFC_HEADER_LEN
+        if (blob == null || blob.length < TTFC_HEADER_LEN
                 || blob[0] != 'T' || blob[1] != 'T' || blob[2] != 'F' || blob[3] != 'C'
-                || blob[4] != TTFC_VERSION || blob[5] != 0) {
+                || blob[4] != TTFC_VERSION) {
+            return null;
+        }
+        int flags = blob[5] & 0xFF;
+        if ((flags & ~TTFC_FLAG_COMPRESSED) != 0) {
             return null;
         }
         long savedAt = getLongLE(blob, 6);
         int rawLen = getIntLE(blob, 14);
         int expectedCrc = getIntLE(blob, 18);
-        if (rawLen < 0 || rawLen > 16 * 1024 * 1024 || blob.length != TTFC_HEADER_LEN + rawLen) {
+        if (rawLen < 0 || rawLen > 16 * 1024 * 1024) {
             return null;
         }
-        byte[] payload = new byte[rawLen];
-        System.arraycopy(blob, TTFC_HEADER_LEN, payload, 0, rawLen);
+        int bodyLen = blob.length - TTFC_HEADER_LEN;
+        byte[] payload;
+        if ((flags & TTFC_FLAG_COMPRESSED) != 0) {
+            payload = lzDecompressJava(blob, TTFC_HEADER_LEN, bodyLen, rawLen);
+            if (payload == null) {
+                return null;
+            }
+        } else {
+            if (bodyLen != rawLen) {
+                return null;
+            }
+            payload = new byte[rawLen];
+            System.arraycopy(blob, TTFC_HEADER_LEN, payload, 0, rawLen);
+        }
         CRC32 crc = new CRC32();
         crc.update(payload);
         if ((int) crc.getValue() != expectedCrc) {
@@ -484,9 +563,52 @@ public final class TubeTubeRustBridge {
         return payload;
     }
 
+    /** Wire-compatible pure-Java decoder for Rust TTFC LZ blocks (supports both overlap & copy). */
+    static byte[] lzDecompressJava(byte[] input, int offset, int compLen, int expectedLen) {
+        if (expectedLen < 0 || (long) expectedLen > (long) compLen * 44L) {
+            return null;
+        }
+        byte[] out = new byte[expectedLen];
+        int i = offset;
+        int end = offset + compLen;
+        int outPos = 0;
+        while (i < end) {
+            int token = input[i++] & 0xFF;
+            if ((token & 0x80) == 0) {
+                int litLen = token;
+                if (litLen == 0 || litLen > end - i || litLen > expectedLen - outPos) {
+                    return null;
+                }
+                System.arraycopy(input, i, out, outPos, litLen);
+                i += litLen;
+                outPos += litLen;
+            } else {
+                int mlen = (token & 0x7F) + 4;
+                if (2 > end - i) {
+                    return null;
+                }
+                int dist = (input[i] & 0xFF) | ((input[i + 1] & 0xFF) << 8);
+                i += 2;
+                if (dist == 0 || dist > outPos || mlen > expectedLen - outPos) {
+                    return null;
+                }
+                int start = outPos - dist;
+                if (dist >= mlen) {
+                    System.arraycopy(out, start, out, outPos, mlen);
+                    outPos += mlen;
+                } else {
+                    for (int k = 0; k < mlen; k++) {
+                        out[outPos++] = out[start + k];
+                    }
+                }
+            }
+        }
+        return outPos == expectedLen ? out : null;
+    }
+
     private static String encodeCreateCommentParamsJava(String videoId) {
         ByteArrayOutputStream inner = new ByteArrayOutputStream();
-        writeProtoBytes(inner, 2, videoId.getBytes(StandardCharsets.UTF_8));
+        writeProtoBytes(inner, 2, videoId.getBytes(UTF_8));
         ByteArrayOutputStream flags = new ByteArrayOutputStream();
         writeProtoVarint(flags, 7, 0);
         writeProtoBytes(inner, 5, flags.toByteArray());
@@ -496,8 +618,8 @@ public final class TubeTubeRustBridge {
 
     private static String encodeCreateReplyParamsJava(String videoId, String parentCommentId) {
         ByteArrayOutputStream inner = new ByteArrayOutputStream();
-        writeProtoBytes(inner, 2, videoId.getBytes(StandardCharsets.UTF_8));
-        writeProtoBytes(inner, 4, parentCommentId.getBytes(StandardCharsets.UTF_8));
+        writeProtoBytes(inner, 2, videoId.getBytes(UTF_8));
+        writeProtoBytes(inner, 4, parentCommentId.getBytes(UTF_8));
         ByteArrayOutputStream flags = new ByteArrayOutputStream();
         writeProtoVarint(flags, 7, 0);
         writeProtoBytes(inner, 6, flags.toByteArray());
@@ -769,8 +891,12 @@ public final class TubeTubeRustBridge {
             };
             for (String f : fields) {
                 String val = f == null ? "" : (preFold ? foldVietnameseAsciiJava(f) : f);
-                byte[] b = val.getBytes(StandardCharsets.UTF_8);
+                byte[] b = val.getBytes(UTF_8);
                 int len = Math.min(b.length, 65535);
+                // Avoid slicing in the middle of a multi-byte UTF-8 sequence.
+                while (len > 0 && len < b.length && (b[len] & 0xC0) == 0x80) {
+                    len--;
+                }
                 writeShortLE(bos, len);
                 bos.write(b, 0, len);
             }
@@ -801,7 +927,7 @@ public final class TubeTubeRustBridge {
                 int flen = (foldedPacked[pos] & 0xFF) | ((foldedPacked[pos + 1] & 0xFF) << 8);
                 pos += 2;
                 if (flen < 0 || flen > foldedPacked.length - pos) return new int[0];
-                f[k] = new String(foldedPacked, pos, flen, StandardCharsets.UTF_8);
+                f[k] = new String(foldedPacked, pos, flen, UTF_8);
                 pos += flen;
             }
             int worst = 0;
@@ -824,10 +950,38 @@ public final class TubeTubeRustBridge {
     }
 
     static long fnv1a64Java(byte[] data, int start, int end) {
-        long hash = 0xcbf29ce484222325L;
+        long hash = FNV1A_OFFSET;
         for (int i = start; i < end; i++) {
             hash ^= (data[i] & 0xFFL);
-            hash *= 0x100000001b3L;
+            hash *= FNV1A_PRIME;
+        }
+        return hash;
+    }
+
+    private static long fnv1aUpdateUtf8(long hash, CharSequence s) {
+        if (s == null) {
+            return hash;
+        }
+        int len = s.length();
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                hash = (hash ^ c) * FNV1A_PRIME;
+            } else if (c < 0x800) {
+                hash = (hash ^ (0xC0 | (c >>> 6))) * FNV1A_PRIME;
+                hash = (hash ^ (0x80 | (c & 0x3F))) * FNV1A_PRIME;
+            } else if (Character.isHighSurrogate(c) && i + 1 < len && Character.isLowSurrogate(s.charAt(i + 1))) {
+                int cp = Character.toCodePoint(c, s.charAt(++i));
+                hash = (hash ^ (0xF0 | (cp >>> 18))) * FNV1A_PRIME;
+                hash = (hash ^ (0x80 | ((cp >>> 12) & 0x3F))) * FNV1A_PRIME;
+                hash = (hash ^ (0x80 | ((cp >>> 6) & 0x3F))) * FNV1A_PRIME;
+                hash = (hash ^ (0x80 | (cp & 0x3F))) * FNV1A_PRIME;
+            } else {
+                int ch = Character.isSurrogate(c) ? 0xFFFD : c;
+                hash = (hash ^ (0xE0 | (ch >>> 12))) * FNV1A_PRIME;
+                hash = (hash ^ (0x80 | ((ch >>> 6) & 0x3F))) * FNV1A_PRIME;
+                hash = (hash ^ (0x80 | (ch & 0x3F))) * FNV1A_PRIME;
+            }
         }
         return hash;
     }
@@ -868,11 +1022,11 @@ public final class TubeTubeRustBridge {
         List<Integer> list = new ArrayList<>(Math.min(count, 1024) * 8);
         int pos = 4;
         for (int i = 0; i < count; i++) {
-            if (pos > packed.length - 4) break;
+            if (pos > packed.length - 4) return new int[0];
             int blen = getIntLE(packed, pos);
             pos += 4;
-            if (blen < 0 || blen > packed.length - pos) break;
-            String s = new String(packed, pos, blen, StandardCharsets.UTF_8);
+            if (blen < 0 || blen > packed.length - pos) return new int[0];
+            String s = new String(packed, pos, blen, UTF_8);
             pos += blen;
             int[] quads = scanRichLinksJava(s, includeTimestamps);
             for (int q = 0; q + 3 < quads.length; q += 4) {

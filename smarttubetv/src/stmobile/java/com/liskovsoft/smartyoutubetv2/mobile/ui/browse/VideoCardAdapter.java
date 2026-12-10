@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.os.Build;
-import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -14,6 +13,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.bumptech.glide.Glide;
@@ -27,8 +27,10 @@ import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileCardAvatarPrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -56,6 +58,10 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
     private final Set<ChannelAvatarLoader.Callback> mActiveCallbacks = new HashSet<>();
     private boolean mAdaptiveStyles;
     private boolean mVerticalShorts;
+    private RequestOptions mThumbOptsVideo;
+    private RequestOptions mThumbOptsShort;
+    private RequestOptions mThumbOptsPlaylist;
+    private RequestOptions mAvatarOpts;
 
     private static boolean isContextAlive(Context context) {
         if (context == null) {
@@ -90,8 +96,41 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
     public void setCardWidth(int cardWidth) {
         if (mCardWidth != cardWidth) {
             mCardWidth = cardWidth;
+            mThumbOptsVideo = null;
+            mThumbOptsShort = null;
+            mThumbOptsPlaylist = null;
             notifyDataSetChanged();
         }
+    }
+
+    private RequestOptions thumbOptionsFor(int style) {
+        RequestOptions opts = style == STYLE_SHORT ? mThumbOptsShort
+                : style == STYLE_PLAYLIST ? mThumbOptsPlaylist : mThumbOptsVideo;
+        if (opts == null) {
+            int thumbH = thumbHeight(style, mCardWidth);
+            opts = new RequestOptions()
+                    .format(DecodeFormat.PREFER_RGB_565)
+                    .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                    .override(Math.max(1, mCardWidth), Math.max(1, thumbH))
+                    .dontAnimate();
+            if (style == STYLE_SHORT) mThumbOptsShort = opts;
+            else if (style == STYLE_PLAYLIST) mThumbOptsPlaylist = opts;
+            else mThumbOptsVideo = opts;
+        }
+        return opts;
+    }
+
+    private RequestOptions avatarOptions(Context context) {
+        if (mAvatarOpts == null) {
+            int px = Math.max(36, Math.round(40 * context.getResources().getDisplayMetrics().density));
+            mAvatarOpts = new RequestOptions()
+                    .circleCrop()
+                    .placeholder(R.drawable.mobile_avatar_placeholder)
+                    .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                    .override(px, px)
+                    .dontAnimate();
+        }
+        return mAvatarOpts;
     }
 
     /**
@@ -178,16 +217,33 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
      * every position is checked since a list (History) can hold the same video more than once.
      */
     public void sync(List<Video> changed) {
-        if (changed == null) {
+        if (changed == null || changed.isEmpty() || mVideos.isEmpty()) {
             return;
         }
-        for (Video video : changed) {
+        if (changed.size() == 1) {
+            Video target = changed.get(0);
+            if (target == null) return;
             for (int i = 0; i < mVideos.size(); i++) {
                 Video origin = mVideos.get(i);
-                if (origin.equals(video)) {
-                    origin.sync(video);
+                if (origin.equals(target)) {
+                    origin.sync(target);
                     notifyItemChanged(i);
                 }
+            }
+            return;
+        }
+        Map<Video, Video> lookup = new HashMap<>(changed.size() * 2);
+        for (Video v : changed) {
+            if (v != null) {
+                lookup.put(v, v);
+            }
+        }
+        for (int i = 0; i < mVideos.size(); i++) {
+            Video origin = mVideos.get(i);
+            Video updated = lookup.get(origin);
+            if (updated != null) {
+                origin.sync(updated);
+                notifyItemChanged(i);
             }
         }
     }
@@ -222,21 +278,59 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         ViewHolder holder = new ViewHolder(view, viewType);
         holder.thumbFrame.getLayoutParams().height = thumbHeight(viewType, mCardWidth);
         KakashiMotion.clipRounded(holder.thumbFrame, viewType == STYLE_SHORT ? 16f : 14f);
+        holder.itemView.setOnClickListener(v -> {
+            if (mClick != null && holder.boundVideo != null) {
+                mClick.onVideo(holder.boundVideo);
+            }
+        });
+        holder.itemView.setOnLongClickListener(v -> {
+            if (mLongClick != null && holder.boundVideo != null) {
+                mLongClick.onVideo(holder.boundVideo);
+            }
+            return true;
+        });
+        if (holder.more != null) {
+            holder.more.setOnClickListener(v -> {
+                KakashiMotion.hapticTick(v);
+                if (mLongClick != null && holder.boundVideo != null) {
+                    mLongClick.onVideo(holder.boundVideo);
+                }
+            });
+        }
+        if (holder.avatar != null) {
+            holder.avatar.setOnClickListener(v -> {
+                String key = holder.avatarChannelId;
+                if (key == null) return;
+                Context ctx = v.getContext();
+                String id = ChannelAvatarLoader.instance().channelIdFor(ctx, key);
+                if (id != null) {
+                    ChannelPresenter.instance(ctx).openChannel(id);
+                }
+            });
+        }
         return holder;
     }
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
-        // Re-apply width on every bind so setCardWidth() (orientation change) resizes
-        // recycled cards, keeping each card the width of its grid column.
-        if (holder.itemView.getLayoutParams() != null) {
-            holder.itemView.getLayoutParams().width = mCardWidth;
+        // Re-apply width only when changed (e.g. rotation) to avoid redundant requestLayout() on scroll.
+        ViewGroup.LayoutParams itemLp = holder.itemView.getLayoutParams();
+        if (itemLp != null && itemLp.width != mCardWidth) {
+            itemLp.width = mCardWidth;
+            holder.itemView.setLayoutParams(itemLp);
         }
-        holder.thumbFrame.getLayoutParams().height = thumbHeight(holder.style, mCardWidth);
+        int thumbH = thumbHeight(holder.style, mCardWidth);
+        ViewGroup.LayoutParams thumbLp = holder.thumbFrame.getLayoutParams();
+        if (thumbLp != null && thumbLp.height != thumbH) {
+            thumbLp.height = thumbH;
+            holder.thumbFrame.setLayoutParams(thumbLp);
+        }
 
         Video video = mVideos.get(position);
+        holder.boundVideo = video;
         holder.title.setText(video.getTitle());
-        String author = video.getAuthor();
+        String rawAuthor = video.getAuthor();
+        String author = rawAuthor;
         if (holder.style != STYLE_VIDEO && (author == null || author.isEmpty())) {
             // Shorts/playlist tiles often carry no author; show their secondary line
             // (view count / "View full playlist") instead.
@@ -266,40 +360,18 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
 
         bindWatchedBar(holder.progress, holder.duration, video);
 
-        int thumbH = thumbHeight(holder.style, mCardWidth);
         Context thumbCtx = holder.itemView.getContext();
         if (isContextAlive(thumbCtx)) {
             Glide.with(thumbCtx)
                     .load(video.getCardImageUrl())
-                    .apply(new RequestOptions()
-                            .format(DecodeFormat.PREFER_RGB_565)
-                            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-                            .override(Math.max(1, mCardWidth), Math.max(1, thumbH))
-                            .dontAnimate())
+                    .apply(thumbOptionsFor(holder.style))
                     .into(holder.thumb);
         }
 
-        bindAvatar(holder, video);
+        bindAvatar(holder, video, rawAuthor);
 
-        holder.itemView.setOnClickListener(v -> {
-            if (mClick != null) {
-                mClick.onVideo(video);
-            }
-        });
-        holder.itemView.setOnLongClickListener(v -> {
-            if (mLongClick != null) {
-                mLongClick.onVideo(video);
-            }
-            return true;
-        });
         if (holder.more != null) {
             holder.more.setVisibility(mLongClick != null ? View.VISIBLE : View.GONE);
-            holder.more.setOnClickListener(v -> {
-                KakashiMotion.hapticTick(v);
-                if (mLongClick != null) {
-                    mLongClick.onVideo(video);
-                }
-            });
         }
     }
 
@@ -308,20 +380,19 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
      * {@link ChannelAvatarLoader} resolves it per channel; until then (or on failure / when the
      * setting is off) the slot stays GONE and the card looks as before. Tapping it opens the channel.
      */
-    private void bindAvatar(ViewHolder holder, Video video) {
+    private void bindAvatar(ViewHolder holder, Video video, @Nullable String precomputedAuthor) {
         if (holder.avatar == null) {
             return;
         }
         ChannelAvatarLoader loader = ChannelAvatarLoader.instance();
         if (holder.avatarCallback != null) {
             mActiveCallbacks.remove(holder.avatarCallback);
-            loader.cancel(holder.avatarCallback);
+            loader.cancel(holder.avatarChannelId, holder.avatarCallback);
             holder.avatarCallback = null;
         }
-        holder.avatar.setOnClickListener(null);
         holder.avatar.setClickable(false);
         Context context = holder.itemView.getContext();
-        String channelId = ChannelAvatarLoader.keyOf(video);
+        String channelId = ChannelAvatarLoader.keyOf(video, precomputedAuthor);
         holder.avatarChannelId = channelId;
         if (holder.style != STYLE_VIDEO || channelId == null || video.videoId == null
                 || !MobileCardAvatarPrefs.isEnabled(context)) {
@@ -332,10 +403,8 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
             return;
         }
         String cached = loader.peek(context, channelId);
-        Log.d("CardAvatar", "bind key=" + channelId + " video.channelId=" + video.channelId
-                + " author=" + video.getAuthor() + " cached=" + (cached != null));
         if (cached != null) {
-            showAvatar(holder, channelId, cached);
+            showAvatar(holder, cached);
             return;
         }
         // Placeholder circle keeps the text from reflowing when the avatar arrives.
@@ -347,37 +416,39 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         holder.avatarCallback = (id, url) -> {
             mActiveCallbacks.remove(holder.avatarCallback);
             if (id.equals(holder.avatarChannelId) && isContextAlive(holder.itemView.getContext())) {
-                showAvatar(holder, id, url);
+                showAvatar(holder, url);
             }
         };
         mActiveCallbacks.add(holder.avatarCallback);
         loader.request(context, video, holder.avatarCallback);
     }
 
-    private void showAvatar(ViewHolder holder, String channelId, String url) {
+    private void showAvatar(ViewHolder holder, String url) {
         Context context = holder.itemView.getContext();
         if (!isContextAlive(context)) {
             return;
         }
         holder.avatar.setVisibility(View.VISIBLE);
-        Glide.with(context).load(url).circleCrop()
-                .placeholder(R.drawable.mobile_avatar_placeholder).into(holder.avatar);
-        holder.avatar.setOnClickListener(v -> {
-            String id = ChannelAvatarLoader.instance().channelIdFor(context, channelId);
-            if (id != null) {
-                ChannelPresenter.instance(context).openChannel(id);
-            }
-        });
+        holder.avatar.setClickable(true);
+        Glide.with(context).load(url).apply(avatarOptions(context)).into(holder.avatar);
     }
 
     @Override
     public void onViewRecycled(@NonNull ViewHolder holder) {
         if (holder.avatarCallback != null) {
             mActiveCallbacks.remove(holder.avatarCallback);
-            ChannelAvatarLoader.instance().cancel(holder.avatarCallback);
+            ChannelAvatarLoader.instance().cancel(holder.avatarChannelId, holder.avatarCallback);
             holder.avatarCallback = null;
         }
+        Context ctx = holder.itemView.getContext();
+        if (isContextAlive(ctx)) {
+            Glide.with(ctx).clear(holder.thumb);
+            if (holder.avatar != null) {
+                Glide.with(ctx).clear(holder.avatar);
+            }
+        }
         holder.avatarChannelId = null;
+        holder.boundVideo = null;
     }
 
     @Override
@@ -431,6 +502,7 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         final TextView author;
         final ImageView avatar; // null on Shorts/playlist cards
         final ImageView more;   // 3-dot overflow button on standard cards
+        Video boundVideo;
         String avatarChannelId;
         ChannelAvatarLoader.Callback avatarCallback;
 

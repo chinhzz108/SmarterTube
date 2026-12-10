@@ -49,55 +49,66 @@ public final class UploadNotifier {
         ensureChannel(context);
         NotificationManagerCompat manager = NotificationManagerCompat.from(context);
 
+        List<MediaItem> valid = new ArrayList<>();
         List<CharSequence> lines = new ArrayList<>();
-        int posted = 0;
-
         for (MediaItem item : newItems) {
-            String videoId = item.getVideoId();
-            if (TextUtils.isEmpty(videoId)) {
+            if (item == null || TextUtils.isEmpty(item.getVideoId())) {
                 continue;
             }
-
+            valid.add(item);
             String title = !TextUtils.isEmpty(item.getTitle())
                     ? item.getTitle() : context.getString(R.string.mobile_uploads_new_video);
             CharSequence channel = item.getSecondTitle() != null ? item.getSecondTitle() : item.getAuthor();
-
-            int id = notificationId(videoId);
-            Notification child = new NotificationCompat.Builder(context, CHANNEL_ID)
-                    .setSmallIcon(R.drawable.ic_notification_small)
-                    .setContentTitle(title)
-                    .setContentText(channel)
-                    .setAutoCancel(true)
-                    .setGroup(GROUP_KEY)
-                    .setContentIntent(videoIntent(context, videoId, id))
-                    .build();
-
-            safeNotify(manager, id, child);
             lines.add(TextUtils.isEmpty(channel) ? title : title + " — " + channel);
-            posted++;
         }
 
+        int posted = valid.size();
         if (posted == 0) {
             return;
         }
 
-        NotificationCompat.InboxStyle style = new NotificationCompat.InboxStyle();
-        for (CharSequence line : lines) {
-            style.addLine(line);
+        // Handheld bundled notification groups require API 24+: on API 17-23 post a single child
+        // when posted==1, or ONLY the InboxStyle summary when posted>1 (avoids duplicate alerts).
+        boolean postChildren = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N || posted == 1;
+        if (postChildren) {
+            for (MediaItem item : valid) {
+                String videoId = item.getVideoId();
+                String title = !TextUtils.isEmpty(item.getTitle())
+                        ? item.getTitle() : context.getString(R.string.mobile_uploads_new_video);
+                CharSequence channel = item.getSecondTitle() != null ? item.getSecondTitle() : item.getAuthor();
+
+                int id = notificationId(videoId);
+                NotificationCompat.Builder b = new NotificationCompat.Builder(context, CHANNEL_ID)
+                        .setSmallIcon(R.drawable.ic_notification_small)
+                        .setContentTitle(title)
+                        .setContentText(channel)
+                        .setAutoCancel(true)
+                        .setContentIntent(videoIntent(context, videoId, id));
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && posted > 1) {
+                    b.setGroup(GROUP_KEY);
+                }
+                safeNotify(manager, id, b.build());
+            }
         }
 
-        Notification summary = new NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_notification_small)
-                .setContentTitle(context.getString(R.string.mobile_uploads_summary_title))
-                .setContentText(context.getResources().getQuantityString(R.plurals.mobile_uploads_summary_text, posted, posted))
-                .setStyle(style)
-                .setGroup(GROUP_KEY)
-                .setGroupSummary(true)
-                .setAutoCancel(true)
-                .setContentIntent(appIntent(context))
-                .build();
+        if (posted > 1) {
+            NotificationCompat.InboxStyle style = new NotificationCompat.InboxStyle();
+            for (CharSequence line : lines) {
+                style.addLine(line);
+            }
 
-        safeNotify(manager, SUMMARY_ID, summary);
+            NotificationCompat.Builder summary = new NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_notification_small)
+                    .setContentTitle(context.getString(R.string.mobile_uploads_summary_title))
+                    .setContentText(context.getResources().getQuantityString(R.plurals.mobile_uploads_summary_text, posted, posted))
+                    .setStyle(style)
+                    .setAutoCancel(true)
+                    .setContentIntent(appIntent(context));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                summary.setGroup(GROUP_KEY).setGroupSummary(true);
+            }
+            safeNotify(manager, SUMMARY_ID, summary.build());
+        }
     }
 
     private static void ensureChannel(Context context) {

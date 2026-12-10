@@ -61,23 +61,35 @@ public class NotificationPollWorker extends Worker {
 
     /** Enqueue the periodic poll if the feature is enabled; cancel it otherwise. Idempotent. */
     public static void schedule(Context context) {
-        WorkManager workManager = WorkManager.getInstance(context);
-
-        if (!MobileNotificationPrefs.isEnabled(context)) {
-            workManager.cancelUniqueWork(WORK_NAME);
+        if (context == null) {
             return;
         }
-
-        workManager.enqueueUniquePeriodicWork(
-                WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP, // don't reset the timer on every app start
-                new PeriodicWorkRequest.Builder(NotificationPollWorker.class, REPEAT_MINUTES, TimeUnit.MINUTES)
-                        .addTag(WORK_NAME)
-                        .build());
+        try {
+            if (!MobileNotificationPrefs.isEnabled(context)) {
+                WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME);
+                return;
+            }
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                    WORK_NAME,
+                    ExistingPeriodicWorkPolicy.KEEP, // don't reset the timer on every app start
+                    new PeriodicWorkRequest.Builder(NotificationPollWorker.class, REPEAT_MINUTES, TimeUnit.MINUTES)
+                            .addTag(WORK_NAME)
+                            .build());
+        } catch (IllegalStateException e) {
+            // Direct-boot / uninitialized WorkManager on affected Android 9 ROMs (matches SafeWorkManager).
+            Log.e(TAG, "Unable to schedule upload poll: %s", e.getMessage());
+        }
     }
 
     public static void cancel(Context context) {
-        WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME);
+        if (context == null) {
+            return;
+        }
+        try {
+            WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME);
+        } catch (IllegalStateException e) {
+            Log.e(TAG, "Unable to cancel upload poll: %s", e.getMessage());
+        }
     }
 
     @NonNull
@@ -116,11 +128,19 @@ public class NotificationPollWorker extends Worker {
 
             LinkedHashSet<String> seen = MobileNotificationPrefs.getSeenIds(context);
 
-            if (seen.isEmpty() || !MobileNotificationPrefs.hasHistory(context)) {
-                // Fill the Notifications tab from the current feed (also covers installs that
-                // seeded before the tab was backed by this history).
-                MobileNotificationPrefs.addToHistory(context,
-                        toVideos(items.subList(0, Math.min(items.size(), SEED_HISTORY_COUNT))));
+            if (!MobileNotificationPrefs.hasHistory(context)) {
+                // Fill the Notifications tab from the current feed without Shorts/Upcoming items
+                // and without flipping the unread dot during initial silent seeding.
+                List<MediaItem> seedItems = new ArrayList<>();
+                for (MediaItem item : items) {
+                    if (item != null && item.getVideoId() != null && !item.isShorts() && !item.isUpcoming()) {
+                        seedItems.add(item);
+                        if (seedItems.size() >= SEED_HISTORY_COUNT) {
+                            break;
+                        }
+                    }
+                }
+                MobileNotificationPrefs.addToHistory(context, toVideos(seedItems), false);
             }
 
             if (seen.isEmpty()) {
@@ -167,6 +187,10 @@ public class NotificationPollWorker extends Worker {
             // Persist: newest current ids first, then previously-seen, capped.
             MobileNotificationPrefs.saveSeenIds(context, currentIds, seen);
 
+            return Result.success();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Log.d(TAG, "Upload poll interrupted");
             return Result.success();
         } catch (Exception e) {
             Log.e(TAG, "Upload poll failed: %s", e.getMessage());
@@ -245,9 +269,15 @@ public class NotificationPollWorker extends Worker {
                 error -> latch.countDown(),
                 latch::countDown);
 
-        boolean completed = latch.await(FETCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        if (!completed && action != null && !action.isDisposed()) {
-            action.dispose();
+        try {
+            boolean completed = latch.await(FETCH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (!completed && action != null && !action.isDisposed()) {
+                action.dispose();
+            }
+        } finally {
+            if (action != null && !action.isDisposed()) {
+                action.dispose();
+            }
         }
 
         return result.get();

@@ -33,10 +33,13 @@ public class ScrollSafeSeekBar extends AppCompatSeekBar {
     public boolean onTouchEvent(MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                if (isOnThumb(event.getX())) {
-                    mDragging = true;
-                    setParentInterceptDisabled(true);
-                    return super.onTouchEvent(event);
+                if (isEnabled() && isOnThumb(event.getX())) {
+                    boolean handled = super.onTouchEvent(event);
+                    if (handled) {
+                        mDragging = true;
+                        setParentInterceptDisabled(true);
+                    }
+                    return handled;
                 }
                 return false; // not on the thumb — let the list scroll
             case MotionEvent.ACTION_MOVE:
@@ -57,7 +60,10 @@ public class ScrollSafeSeekBar extends AppCompatSeekBar {
     private boolean isOnThumb(float x) {
         int available = getWidth() - getPaddingLeft() - getPaddingRight();
         float fraction = getMax() > 0 ? (float) getProgress() / getMax() : 0f;
-        float thumbX = getPaddingLeft() + fraction * available;
+        boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+        float thumbX = rtl
+                ? (getWidth() - getPaddingRight() - fraction * available)
+                : (getPaddingLeft() + fraction * available);
         float thumbHalf = getThumb() != null ? getThumb().getIntrinsicWidth() / 2f : 0f;
         // At least a 24dp touch radius so the thumb is comfortably grabbable.
         float minRadius = 24f * getResources().getDisplayMetrics().density;

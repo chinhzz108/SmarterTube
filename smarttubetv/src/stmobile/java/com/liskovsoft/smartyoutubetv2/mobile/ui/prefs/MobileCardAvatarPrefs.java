@@ -12,14 +12,23 @@ public final class MobileCardAvatarPrefs {
     private static final String URL_PREFIX = "u_";
     private static final int MAX_CACHED_ENTRIES = 600;
     private static final int PRUNE_TARGET_REMOVALS = 150;
+    private static volatile Boolean sEnabled;
+    private static int sApproximateCount = -1;
 
     private MobileCardAvatarPrefs() {}
 
     public static boolean isEnabled(Context context) {
-        return prefs(context).getBoolean(KEY_ENABLED, true);
+        Boolean cached = sEnabled;
+        if (cached != null) {
+            return cached;
+        }
+        boolean val = prefs(context).getBoolean(KEY_ENABLED, true);
+        sEnabled = val;
+        return val;
     }
 
     public static void setEnabled(Context context, boolean enabled) {
+        sEnabled = enabled;
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply();
     }
 
@@ -30,18 +39,24 @@ public final class MobileCardAvatarPrefs {
     public static void putUrl(Context context, String channelId, String url) {
         SharedPreferences p = prefs(context);
         SharedPreferences.Editor editor = p.edit();
-        Map<String, ?> all = p.getAll();
-        if (all != null && all.size() >= MAX_CACHED_ENTRIES) {
-            int removed = 0;
-            for (String key : all.keySet()) {
-                if (key != null && key.startsWith(URL_PREFIX)) {
-                    editor.remove(key);
-                    if (++removed >= PRUNE_TARGET_REMOVALS) {
-                        break;
+        if (sApproximateCount < 0 || sApproximateCount >= MAX_CACHED_ENTRIES) {
+            Map<String, ?> all = p.getAll();
+            int size = all != null ? all.size() : 0;
+            if (size >= MAX_CACHED_ENTRIES) {
+                int removed = 0;
+                for (String key : all.keySet()) {
+                    if (key != null && key.startsWith(URL_PREFIX)) {
+                        editor.remove(key);
+                        if (++removed >= PRUNE_TARGET_REMOVALS) {
+                            break;
+                        }
                     }
                 }
+                size = Math.max(0, size - removed);
             }
+            sApproximateCount = size;
         }
+        sApproximateCount++;
         editor.putString(URL_PREFIX + channelId, url).apply();
     }
 

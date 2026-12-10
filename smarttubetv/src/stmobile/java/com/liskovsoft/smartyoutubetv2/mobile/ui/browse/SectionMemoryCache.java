@@ -77,7 +77,8 @@ final class SectionMemoryCache {
             return false;
         }
         long ttl = ttlForSection(sectionId);
-        return ttl > 0L && (nowMs - snap.savedAtMs) <= ttl;
+        long age = nowMs - snap.savedAtMs;
+        return ttl > 0L && age >= 0L && age <= ttl;
     }
 
     synchronized void putRows(String accountTag, int sectionId, List<VideoGroup> shelves,

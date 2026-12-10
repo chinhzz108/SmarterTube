@@ -1,7 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.mobile.cast;
 
 import android.content.Context;
-import android.net.Network;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -103,7 +102,7 @@ public final class CastController {
     }
 
     public String videoId() {
-        return mPlayback.videoId;
+        return mPlayback.getVideoId();
     }
 
     public boolean isPlaying() {
@@ -115,11 +114,11 @@ public final class CastController {
     }
 
     public long durationMs() {
-        return mPlayback.durationMs;
+        return mPlayback.getDurationMs();
     }
 
     public int volume() {
-        return mPlayback.volume;
+        return mPlayback.getVolume();
     }
 
     public void addListener(Listener listener) {
@@ -327,7 +326,7 @@ public final class CastController {
         if (!DialProtocol.isValidLanDialUrl(appUrl, null)) {
             throw new IOException("Untrusted DIAL app URL: " + appUrl);
         }
-        Network lan = CastNetwork.lan(mContext);
+        Object lan = CastNetwork.lanToken(mContext);
         URL url = new URL(appUrl);
 
         // Step 1: GET the app resource (state, and proves the path exists).
@@ -366,8 +365,8 @@ public final class CastController {
         }
     }
 
-    private static HttpURLConnection open(URL url, Network lan) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) (lan != null ? lan.openConnection(url) : url.openConnection());
+    private static HttpURLConnection open(URL url, Object lan) throws IOException {
+        HttpURLConnection connection = CastNetwork.openConnection(lan, url);
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(4_000);
         connection.setReadTimeout(6_000);
@@ -404,7 +403,7 @@ public final class CastController {
 
     public void seekTo(long positionMs) {
         send(LoungeProtocol.seekTo(positionMs));
-        mPlayback.assume(mPlayback.state, positionMs, System.currentTimeMillis());
+        mPlayback.assume(mPlayback.getState(), positionMs, System.currentTimeMillis());
         notifyChanged();
     }
 
@@ -418,7 +417,7 @@ public final class CastController {
 
     public void setVolume(int volume) {
         send(LoungeProtocol.setVolume(volume));
-        mPlayback.volume = Math.max(0, Math.min(100, volume));
+        mPlayback.setVolume(volume);
     }
 
     /** Plays another video on the TV we are connected to. */
@@ -431,9 +430,14 @@ public final class CastController {
 
     /** Ends the session and tells the TV to stop. */
     public void stopCasting() {
+        final long gen = mConnectGen.get();
         send(LoungeProtocol.simple("stopVideo"));
         // Give the command a moment to go out before the sender thread is shut down.
-        mMain.postDelayed(this::disconnect, 400);
+        mMain.postDelayed(() -> {
+            if (mConnectGen.get() == gen) {
+                disconnect();
+            }
+        }, 400);
     }
 
     /** Ends our session; the TV keeps playing. Returns the position it was at, for "play on this phone". */

@@ -1,24 +1,36 @@
 package com.liskovsoft.smartyoutubetv2.mobile.nativecore;
 
+import android.os.Build;
+import android.os.Debug;
 import android.util.Log;
+
+import androidx.annotation.RequiresApi;
+
+import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
+import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Head-to-head on-device benchmark suite comparing TubeTube's native Rust v0.3.0 flat-buffer
- * JNI core ({@code libtubetube_rust.so}) against pure-Java / Android Regex / org.json baselines.
+ * Head-to-head on-device benchmark suite comparing TubeTube's native Rust v0.4.0 flat-buffer
+ * JNI core ({@code libtubetube_rust.so}) + Binary v2 wire codec against legacy TSV v1,
+ * pure-Java / Android Regex, and {@code org.json} baselines.
  *
- * Results are formatted both for in-app display (About -> Performance Benchmark) and
- * structured logcat capture (`adb logcat -s TubeTubeBench`).
+ * Uses explicit ART JIT warmup + 9-sample median & p95 timing and emits both a human-readable
+ * report (About -> Performance Benchmark) and a single-line {@code BENCH_JSON} logcat record
+ * under {@code adb logcat -s TubeTubeBench}.
  */
 public final class TubeTubeRustBenchmark {
     private static final String TAG = "TubeTubeBench";
+    private static final Charset UTF_8 = TubeTubeRustBridge.UTF_8;
+    private static final int SAMPLES = 9;
 
     public static final class Report {
         public final boolean rustActive;
@@ -30,17 +42,27 @@ public final class TubeTubeRustBenchmark {
         public final double dedupFlatRustMs;
         public final double dedupJavaMs;
         public final double cacheRustMs;
+        public final double cacheTsvLegacyMs;
         public final double cacheJsonMs;
+        public final double l2DecodeV2Us;
+        public final double l2DecodeTsvUs;
+        public final double fingerprintInlineUs;
+        public final double fingerprintBuilderUs;
         public final int rawCacheBytes;
         public final int rustCacheBytes;
         public final long usedHeapKb;
+        public final long allocatedBytesDelta;
+        public final long gcCountDelta;
 
         Report(boolean rustActive, String rustVersion,
                double richBatchRustMs, double richBatchJavaMs,
                double searchFlatRustMs, double searchJavaMs,
                double dedupFlatRustMs, double dedupJavaMs,
-               double cacheRustMs, double cacheJsonMs,
-               int rawCacheBytes, int rustCacheBytes, long usedHeapKb) {
+               double cacheRustMs, double cacheTsvLegacyMs, double cacheJsonMs,
+               double l2DecodeV2Us, double l2DecodeTsvUs,
+               double fingerprintInlineUs, double fingerprintBuilderUs,
+               int rawCacheBytes, int rustCacheBytes,
+               long usedHeapKb, long allocatedBytesDelta, long gcCountDelta) {
             this.rustActive = rustActive;
             this.rustVersion = rustVersion;
             this.richBatchRustMs = richBatchRustMs;
@@ -50,170 +72,291 @@ public final class TubeTubeRustBenchmark {
             this.dedupFlatRustMs = dedupFlatRustMs;
             this.dedupJavaMs = dedupJavaMs;
             this.cacheRustMs = cacheRustMs;
+            this.cacheTsvLegacyMs = cacheTsvLegacyMs;
             this.cacheJsonMs = cacheJsonMs;
+            this.l2DecodeV2Us = l2DecodeV2Us;
+            this.l2DecodeTsvUs = l2DecodeTsvUs;
+            this.fingerprintInlineUs = fingerprintInlineUs;
+            this.fingerprintBuilderUs = fingerprintBuilderUs;
             this.rawCacheBytes = rawCacheBytes;
             this.rustCacheBytes = rustCacheBytes;
             this.usedHeapKb = usedHeapKb;
+            this.allocatedBytesDelta = allocatedBytesDelta;
+            this.gcCountDelta = gcCountDelta;
         }
 
         public String formatSummary() {
             double scanSpeedup = richBatchRustMs > 0 ? richBatchJavaMs / richBatchRustMs : 1.0;
             double searchSpeedup = searchFlatRustMs > 0 ? searchJavaMs / searchFlatRustMs : 1.0;
             double dedupSpeedup = dedupFlatRustMs > 0 ? dedupJavaMs / dedupFlatRustMs : 1.0;
-            double cacheSpeedup = cacheRustMs > 0 ? cacheJsonMs / cacheRustMs : 1.0;
+            double cacheVsJson = cacheRustMs > 0 ? cacheJsonMs / cacheRustMs : 1.0;
+            double decodeV2VsTsv = l2DecodeV2Us > 0 ? l2DecodeTsvUs / l2DecodeV2Us : 1.0;
+            double fpSpeedup = fingerprintInlineUs > 0 ? fingerprintBuilderUs / fingerprintInlineUs : 1.0;
             double compression = rustCacheBytes > 0 ? (double) rawCacheBytes / rustCacheBytes : 1.0;
             return String.format(Locale.US,
-                    "Rust Core: %s (%s)\n\n"
+                    "Rust Core: %s (%s) — 9-sample median\n\n"
                             + "1) Rich-Text Batch Scan (500 comments, 1 JNI call):\n"
                             + "   Rust Flat JNI: %.2f ms  |  Java Regex: %.2f ms  (%.2fx faster)\n\n"
-                            + "2) Feed & Section Cache Pack+Unpack (100 videos):\n"
-                            + "   Rust TTFC+LZ+CRC32: %.2f ms  |  org.json: %.2f ms  (%.2fx faster)\n"
+                            + "2) L2 Home Feed Cache (9 shelves / 144 videos):\n"
+                            + "   Pack+Unpack v2: %.2f ms  |  TSV v1: %.2f ms  |  org.json: %.2f ms (%.2fx vs JSON)\n"
+                            + "   Warm Decode Only: Binary v2 %.0f us  |  Legacy TSV %.0f us (%.2fx faster)\n"
                             + "   Disk footprint: %d B -> %d B (%.2fx smaller)\n\n"
-                            + "3) Vietnamese Fuzzy Search (150 items x 20 queries):\n"
+                            + "3) Vietnamese Fuzzy Search (180 items x 20 queries):\n"
                             + "   Rust Flat Index: %.2f ms  |  Java Full Scan: %.2f ms  (%.2fx faster)\n\n"
                             + "4) Flat-Buffer Feed Dedup + FNV-1a (500 videos x 10):\n"
-                            + "   Rust Flat FNV-1a: %.2f ms  |  Java HashSet: %.2f ms  (%.2fx)\n\n"
-                            + "App JVM Heap Used: %.1f MB",
+                            + "   Rust Open-Addr: %.2f ms  |  Java HashSet: %.2f ms  (%.2fx)\n\n"
+                            + "5) SWR Feed Fingerprint (144 videos x 50):\n"
+                            + "   Zero-Alloc Inline: %.0f us  |  StringBuilder+JNI: %.0f us (%.2fx)\n\n"
+                            + "JVM Heap Used: %.1f MB  |  Bench Alloc: %.2f MB (GC=%d)",
                     rustActive ? "ACTIVE" : "FALLBACK",
                     rustVersion,
                     richBatchRustMs, richBatchJavaMs, scanSpeedup,
-                    cacheRustMs, cacheJsonMs, cacheSpeedup,
+                    cacheRustMs, cacheTsvLegacyMs, cacheJsonMs, cacheVsJson,
+                    l2DecodeV2Us, l2DecodeTsvUs, decodeV2VsTsv,
                     rawCacheBytes, rustCacheBytes, compression,
                     searchFlatRustMs, searchJavaMs, searchSpeedup,
                     dedupFlatRustMs, dedupJavaMs, dedupSpeedup,
-                    usedHeapKb / 1024.0);
+                    fingerprintInlineUs, fingerprintBuilderUs, fpSpeedup,
+                    usedHeapKb / 1024.0,
+                    allocatedBytesDelta / (1024.0 * 1024.0),
+                    gcCountDelta);
         }
+
+        public String toJsonLine() {
+            return String.format(Locale.US,
+                    "{\"rustActive\":%b,\"rustVersion\":\"%s\","
+                            + "\"richBatchRustMs\":%.3f,\"richBatchJavaMs\":%.3f,"
+                            + "\"cacheV2FullMs\":%.3f,\"cacheTsvFullMs\":%.3f,\"cacheJsonFullMs\":%.3f,"
+                            + "\"l2DecodeV2Us\":%.1f,\"l2DecodeTsvUs\":%.1f,"
+                            + "\"rawCacheBytes\":%d,\"rustCacheBytes\":%d,"
+                            + "\"searchFlatRustMs\":%.3f,\"searchJavaMs\":%.3f,"
+                            + "\"dedupFlatRustMs\":%.3f,\"dedupJavaMs\":%.3f,"
+                            + "\"fpInlineUs\":%.1f,\"fpBuilderUs\":%.1f,"
+                            + "\"usedHeapKb\":%d,\"allocBytes\":%d,\"gcCount\":%d}",
+                    rustActive, rustVersion,
+                    richBatchRustMs, richBatchJavaMs,
+                    cacheRustMs, cacheTsvLegacyMs, cacheJsonMs,
+                    l2DecodeV2Us, l2DecodeTsvUs,
+                    rawCacheBytes, rustCacheBytes,
+                    searchFlatRustMs, searchJavaMs,
+                    dedupFlatRustMs, dedupJavaMs,
+                    fingerprintInlineUs, fingerprintBuilderUs,
+                    usedHeapKb, allocatedBytesDelta, gcCountDelta);
+        }
+    }
+
+    private interface BenchBody {
+        int run();
     }
 
     private TubeTubeRustBenchmark() {}
 
     /** Runs the full benchmark suite synchronously; call off the main thread. */
     public static Report runAll() {
-        String sampleComment = "🔥 Đoạn hay 02:35 và 1:05:09 xem link https://youtu.be/dQw4w9WgXcQ. #HàiHước #NhạcTrẻ";
+        final long allocStart = readAllocBytes();
+        final long gcStart = readGcCount();
+        int sink = 0;
+
+        // ---- 1. Rich-text links/hashtags/timestamps: 500 comments ----
+        final String sampleComment = "🔥 Đoạn hay 02:35 và 1:05:09 xem link https://youtu.be/dQw4w9WgXcQ. #HàiHước #NhạcTrẻ";
         List<String> batchComments = new ArrayList<>(500);
         for (int i = 0; i < 500; i++) {
             batchComments.add(sampleComment);
         }
-        byte[] packedBatch = TubeTubeRustBridge.packTextsForBatch(batchComments);
+        final byte[] packedBatch = TubeTubeRustBridge.packTextsForBatch(batchComments);
 
-        // Warmup ART JIT so Java baselines are fair (not cold-interpreter biased).
-        for (int i = 0; i < 10; i++) {
-            TubeTubeRustBridge.scanRichLinks(sampleComment, true);
-            TubeTubeRustBridge.scanRichLinksJava(sampleComment, true);
-        }
-
-        // 1. Rich-text links/hashtags/timestamps: 500 comments (Rust 1-call flat batch vs Java Regex)
-        long t0 = System.nanoTime();
-        int sink = TubeTubeRustBridge.scanRichLinksBatch(packedBatch, true).length;
-        double richRustMs = (System.nanoTime() - t0) / 1_000_000.0;
-
-        long t1 = System.nanoTime();
-        for (int i = 0; i < 500; i++) {
+        // ART JIT warmup so Java baselines run compiled, not interpreted.
+        for (int i = 0; i < 200; i++) {
+            sink += TubeTubeRustBridge.scanRichLinks(sampleComment, true).length;
             sink += TubeTubeRustBridge.scanRichLinksJava(sampleComment, true).length;
         }
-        double richJavaMs = (System.nanoTime() - t1) / 1_000_000.0;
 
-        // 2. Feed/Notifications cache codec: 100 videos pack+unpack (Rust TTFC+LZ+CRC32 vs org.json)
-        StringBuilder flat = new StringBuilder(16 * 1024);
-        for (int i = 0; i < 100; i++) {
-            flat.append("vid_").append(i)
-                    .append('\t').append("Video Âm Nhạc Việt Nam Số ").append(i)
-                    .append('\t').append("Kênh Official ").append(i % 12)
-                    .append('\t').append("https://i.ytimg.com/vi/vid_").append(i).append("/hqdefault.jpg")
-                    .append('\t').append("12:34")
-                    .append('\t').append("1.2M views • 2 hours ago")
-                    .append('\n');
-        }
-        byte[] rawBytes = flat.toString().getBytes(StandardCharsets.UTF_8);
-        long[] tsOut = new long[1];
-        byte[] sampleBlob = TubeTubeRustBridge.packFeedBlob(1796870000000L, rawBytes);
+        final int[] sinkBox = {sink};
+        double richRustMs = medianNs(3, SAMPLES, () -> {
+            int len = TubeTubeRustBridge.scanRichLinksBatch(packedBatch, true).length;
+            sinkBox[0] += len;
+            return len;
+        }) / 1_000_000.0;
 
-        long t2 = System.nanoTime();
-        for (int i = 0; i < 10; i++) {
-            byte[] b = TubeTubeRustBridge.packFeedBlob(1796870000000L, rawBytes);
+        double richJavaMs = medianNs(2, SAMPLES, () -> {
+            int sum = 0;
+            for (int i = 0; i < 500; i++) {
+                sum += TubeTubeRustBridge.scanRichLinksJava(sampleComment, true).length;
+            }
+            sinkBox[0] += sum;
+            return sum;
+        }) / 1_000_000.0;
+
+        // ---- 2. Realistic 9-shelf / 144-video L2 Home Feed Cache ----
+        final List<VideoGroup> homeShelves = buildSampleHomeShelves();
+        final byte[] rawV2 = RustFeedCache.encodeShelvesPayload(homeShelves);
+        final byte[] blobV2 = TubeTubeRustBridge.packFeedBlob(1796870000000L, rawV2);
+        final byte[] rawTsv = RustFeedCache.encodeShelvesPayloadLegacyTsv(homeShelves);
+        final byte[] blobTsv = TubeTubeRustBridge.packFeedBlob(1796870000000L, rawTsv);
+        final long[] tsOut = new long[1];
+
+        double cacheV2FullMs = medianNs(5, SAMPLES, () -> {
+            byte[] p = RustFeedCache.encodeShelvesPayload(homeShelves);
+            byte[] b = TubeTubeRustBridge.packFeedBlob(1796870000000L, p);
             byte[] u = TubeTubeRustBridge.unpackFeedBlob(b, tsOut);
-            sink += (u != null ? u.length : 0);
-        }
-        double cacheRustMs = (System.nanoTime() - t2) / 10_000_000.0;
+            List<VideoGroup> decoded = RustFeedCache.decodeShelvesPayload(u);
+            sinkBox[0] += decoded.size();
+            return decoded.size();
+        }) / 1_000_000.0;
 
-        long t3 = System.nanoTime();
-        for (int i = 0; i < 10; i++) {
+        double cacheTsvFullMs = medianNs(5, SAMPLES, () -> {
+            byte[] p = RustFeedCache.encodeShelvesPayloadLegacyTsv(homeShelves);
+            byte[] b = TubeTubeRustBridge.packFeedBlob(1796870000000L, p);
+            byte[] u = TubeTubeRustBridge.unpackFeedBlob(b, tsOut);
+            List<VideoGroup> decoded = RustFeedCache.decodeShelvesPayloadLegacyTsv(u);
+            sinkBox[0] += decoded.size();
+            return decoded.size();
+        }) / 1_000_000.0;
+
+        double l2DecodeV2Us = medianNs(15, SAMPLES, () -> {
+            byte[] u = TubeTubeRustBridge.unpackFeedBlob(blobV2, tsOut);
+            List<VideoGroup> decoded = RustFeedCache.decodeShelvesPayload(u);
+            sinkBox[0] += decoded.size();
+            return decoded.size();
+        }) / 1_000.0;
+
+        double l2DecodeTsvUs = medianNs(15, SAMPLES, () -> {
+            byte[] u = TubeTubeRustBridge.unpackFeedBlob(blobTsv, tsOut);
+            List<VideoGroup> decoded = RustFeedCache.decodeShelvesPayloadLegacyTsv(u);
+            sinkBox[0] += decoded.size();
+            return decoded.size();
+        }) / 1_000.0;
+
+        double cacheJsonFullMs = medianNs(3, SAMPLES, () -> {
+            int acc = 0;
             try {
                 JSONArray arr = new JSONArray();
-                for (int v = 0; v < 100; v++) {
-                    JSONObject o = new JSONObject();
-                    o.put("id", "vid_" + v);
-                    o.put("title", "Video Âm Nhạc Việt Nam Số " + v);
-                    o.put("author", "Kênh Official " + (v % 12));
-                    o.put("thumb", "https://i.ytimg.com/vi/vid_" + v + "/hqdefault.jpg");
-                    o.put("badge", "12:34");
-                    o.put("meta", "1.2M views • 2 hours ago");
-                    arr.put(o);
+                for (int s = 0; s < homeShelves.size(); s++) {
+                    VideoGroup g = homeShelves.get(s);
+                    List<Video> vs = g.getVideos();
+                    for (int v = 0; v < vs.size(); v++) {
+                        Video item = vs.get(v);
+                        JSONObject o = new JSONObject();
+                        o.put("sid", g.getId());
+                        o.put("st", g.getTitle());
+                        o.put("id", item.videoId);
+                        o.put("title", item.title);
+                        o.put("author", item.author);
+                        o.put("meta", item.secondTitle);
+                        o.put("thumb", item.cardImageUrl);
+                        o.put("badge", item.badge);
+                        o.put("cid", item.channelId);
+                        arr.put(o);
+                    }
                 }
                 String json = arr.toString();
                 JSONArray parsed = new JSONArray(json);
                 for (int v = 0; v < parsed.length(); v++) {
                     JSONObject o = parsed.getJSONObject(v);
-                    sink += o.optString("id").length() + o.optString("title").length();
+                    acc += o.optString("id").length() + o.optString("title").length();
                 }
             } catch (Exception ignored) {
             }
-        }
-        double cacheJsonMs = (System.nanoTime() - t3) / 10_000_000.0;
+            sinkBox[0] += acc;
+            return acc;
+        }) / 1_000_000.0;
 
-        // 3. Vietnamese fuzzy settings search: 150 items x 20 queries (Rust v0.3.0 pre-folded flat buffer vs Java)
-        int items = 150;
-        String[] titles = new String[items];
-        String[] contexts = new String[items];
-        String[] summaries = new String[items];
-        String[] extras = new String[items];
+        // ---- 3. Vietnamese fuzzy settings search: 180 items x 20 queries ----
+        final int items = 180;
+        final String[] titles = new String[items];
+        final String[] contexts = new String[items];
+        final String[] summaries = new String[items];
+        final String[] extras = new String[items];
         for (int i = 0; i < items; i++) {
             titles[i] = (i % 5 == 0) ? "Phụ đề & Tốc độ phát video " + i : "Cài đặt chất lượng âm thanh " + i;
             contexts[i] = "Trình phát video";
             summaries[i] = "Tùy chỉnh hiển thị độ phân giải và bộ đệm mạng";
             extras[i] = "1080p60 4K HDR Subtitles Speed";
         }
-        byte[] foldedIndex = TubeTubeRustBridge.buildFoldedSettingsIndex(titles, contexts, summaries, extras);
+        final byte[] foldedIndex = TubeTubeRustBridge.buildFoldedSettingsIndex(titles, contexts, summaries, extras);
 
-        long t4 = System.nanoTime();
-        for (int q = 0; q < 20; q++) {
-            int[] res = TubeTubeRustBridge.scoreSettingsFlat(foldedIndex, "phu de subtitls");
-            sink += res.length;
-        }
-        double searchRustMs = (System.nanoTime() - t4) / 1_000_000.0;
+        double searchRustMs = medianNs(3, SAMPLES, () -> {
+            int acc = 0;
+            for (int q = 0; q < 20; q++) {
+                acc += TubeTubeRustBridge.scoreSettingsFlat(foldedIndex, "phu de subtitls").length;
+            }
+            sinkBox[0] += acc;
+            return acc;
+        }) / 1_000_000.0;
 
-        long t5 = System.nanoTime();
-        for (int q = 0; q < 20; q++) {
-            int[] res = TubeTubeRustBridge.scoreSettingsBatchJava(titles, contexts, summaries, extras, "phu de subtitls");
-            sink += res.length;
-        }
-        double searchJavaMs = (System.nanoTime() - t5) / 1_000_000.0;
+        double searchJavaMs = medianNs(2, SAMPLES, () -> {
+            int acc = 0;
+            for (int q = 0; q < 20; q++) {
+                acc += TubeTubeRustBridge.scoreSettingsBatchJava(titles, contexts, summaries, extras, "phu de subtitls").length;
+            }
+            sinkBox[0] += acc;
+            return acc;
+        }) / 1_000_000.0;
 
-        // 4. Flat-buffer Feed Dedup + FNV-1a: 500 videos x 10 passes
-        String[] ids = new String[500];
-        boolean[] shorts = new boolean[500];
+        // ---- 4. Flat-buffer Feed Dedup + FNV-1a: 500 videos x 10 passes ----
+        final String[] ids = new String[500];
+        final boolean[] shorts = new boolean[500];
         StringBuilder packedIdsSb = new StringBuilder(500 * 12);
         for (int i = 0; i < 500; i++) {
             ids[i] = "dQw4w9Wg" + String.format(Locale.US, "%03d", i % 380);
             shorts[i] = (i % 7 == 0);
             packedIdsSb.append(ids[i]).append('\n');
         }
-        byte[] packedIds = packedIdsSb.toString().getBytes(StandardCharsets.UTF_8);
+        final byte[] packedIds = packedIdsSb.toString().getBytes(UTF_8);
 
-        long t6 = System.nanoTime();
-        for (int r = 0; r < 10; r++) {
-            sink += TubeTubeRustBridge.filterDedupFlat(packedIds, shorts, true).length;
-        }
-        double dedupRustMs = (System.nanoTime() - t6) / 1_000_000.0;
+        double dedupRustMs = medianNs(5, SAMPLES, () -> {
+            int acc = 0;
+            for (int r = 0; r < 10; r++) {
+                acc += TubeTubeRustBridge.filterDedupFlat(packedIds, shorts, true).length;
+            }
+            sinkBox[0] += acc;
+            return acc;
+        }) / 1_000_000.0;
 
-        long t7 = System.nanoTime();
-        for (int r = 0; r < 10; r++) {
-            sink += TubeTubeRustBridge.filterDedupIndicesJava(ids, shorts, true).length;
-        }
-        double dedupJavaMs = (System.nanoTime() - t7) / 1_000_000.0;
+        double dedupJavaMs = medianNs(5, SAMPLES, () -> {
+            int acc = 0;
+            for (int r = 0; r < 10; r++) {
+                acc += TubeTubeRustBridge.filterDedupIndicesJava(ids, shorts, true).length;
+            }
+            sinkBox[0] += acc;
+            return acc;
+        }) / 1_000_000.0;
+
+        // ---- 5. Zero-Alloc SWR Feed Fingerprinting: 9 shelves / 144 videos x 50 passes ----
+        double fpInlineUs = medianNs(10, SAMPLES, () -> {
+            long acc = 0;
+            for (int r = 0; r < 50; r++) {
+                acc ^= TubeTubeRustBridge.feedFingerprintGroups(homeShelves);
+            }
+            sinkBox[0] += (int) acc;
+            return (int) acc;
+        }) / 1_000.0;
+
+        double fpBuilderUs = medianNs(10, SAMPLES, () -> {
+            long acc = 0;
+            for (int r = 0; r < 50; r++) {
+                StringBuilder sb = new StringBuilder(homeShelves.size() * 128);
+                for (int i = 0; i < homeShelves.size(); i++) {
+                    VideoGroup g = homeShelves.get(i);
+                    sb.append('#').append(g.getTitle() != null ? g.getTitle() : "").append(':');
+                    List<Video> vs = g.getVideos();
+                    for (int j = 0; j < vs.size(); j++) {
+                        Video v = vs.get(j);
+                        if (v != null && v.videoId != null) sb.append(v.videoId);
+                        sb.append(',');
+                    }
+                    sb.append('\n');
+                }
+                acc ^= TubeTubeRustBridge.feedFingerprintBytes(sb.toString().getBytes(UTF_8));
+            }
+            sinkBox[0] += (int) acc;
+            return (int) acc;
+        }) / 1_000.0;
 
         Runtime rt = Runtime.getRuntime();
         long usedHeapKb = (rt.totalMemory() - rt.freeMemory()) / 1024L;
+        long allocDelta = Math.max(0L, readAllocBytes() - allocStart);
+        long gcDelta = Math.max(0L, readGcCount() - gcStart);
 
         Report report = new Report(
                 TubeTubeRustBridge.isNativeLoaded(),
@@ -221,11 +364,79 @@ public final class TubeTubeRustBenchmark {
                 richRustMs, richJavaMs,
                 searchRustMs, searchJavaMs,
                 dedupRustMs, dedupJavaMs,
-                cacheRustMs, cacheJsonMs,
-                rawBytes.length, sampleBlob.length,
-                usedHeapKb
+                cacheV2FullMs, cacheTsvFullMs, cacheJsonFullMs,
+                l2DecodeV2Us, l2DecodeTsvUs,
+                fpInlineUs, fpBuilderUs,
+                rawV2.length, blobV2.length,
+                usedHeapKb, allocDelta, gcDelta
         );
-        Log.i(TAG, "sink=" + sink + "\n" + report.formatSummary());
+        Log.i(TAG, "sink=" + sinkBox[0] + "\n" + report.formatSummary());
+        Log.i(TAG, "BENCH_JSON " + report.toJsonLine());
         return report;
+    }
+
+    static List<VideoGroup> buildSampleHomeShelves() {
+        List<VideoGroup> shelves = new ArrayList<>(9);
+        for (int s = 0; s < 9; s++) {
+            List<Video> videos = new ArrayList<>(16);
+            for (int v = 0; v < 16; v++) {
+                int idx = s * 16 + v;
+                Video item = new Video();
+                item.videoId = String.format(Locale.US, "vid_%04d_abc", idx);
+                item.title = "Video Âm Nhạc Việt Nam Số " + idx + " Official MV";
+                item.author = "Kênh Âm Nhạc " + (idx % 12);
+                item.secondTitle = "Kênh Âm Nhạc " + (idx % 12) + " • 1.2M views • 2 hours ago";
+                item.cardImageUrl = "https://i.ytimg.com/vi/" + item.videoId + "/hqdefault.jpg";
+                item.badge = "12:34";
+                item.channelId = "UCchan" + (idx % 12);
+                item.percentWatched = (v % 3 == 0) ? 42.5f : 0f;
+                videos.add(item);
+            }
+            VideoGroup g = VideoGroup.from(videos, null, s);
+            g.setId(1000 + s);
+            g.setTitle("Trang chủ Shelf " + s);
+            shelves.add(g);
+        }
+        return shelves;
+    }
+
+    private static long medianNs(int warmup, int samples, BenchBody body) {
+        for (int i = 0; i < warmup; i++) {
+            body.run();
+        }
+        long[] times = new long[samples];
+        for (int i = 0; i < samples; i++) {
+            long t0 = System.nanoTime();
+            body.run();
+            times[i] = System.nanoTime() - t0;
+        }
+        Arrays.sort(times);
+        return times[samples / 2];
+    }
+
+    private static long readAllocBytes() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return Api23.readStat("art.gc.bytes-allocated");
+        }
+        return 0L;
+    }
+
+    private static long readGcCount() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return Api23.readStat("art.gc.gc-count");
+        }
+        return 0L;
+    }
+
+    @RequiresApi(Build.VERSION_CODES.M)
+    private static final class Api23 {
+        static long readStat(String key) {
+            try {
+                String v = Debug.getRuntimeStat(key);
+                return v != null ? Long.parseLong(v) : 0L;
+            } catch (Throwable ignored) {
+                return 0L;
+            }
+        }
     }
 }

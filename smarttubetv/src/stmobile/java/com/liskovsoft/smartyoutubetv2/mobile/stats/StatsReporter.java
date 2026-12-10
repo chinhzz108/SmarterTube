@@ -19,6 +19,7 @@ import java.nio.charset.Charset;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -48,6 +49,7 @@ public final class StatsReporter {
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
     private static final ExecutorService sExecutor = Executors.newSingleThreadExecutor();
+    private static final AtomicBoolean sCrashInFlight = new AtomicBoolean(false);
     private static OkHttpClient sClient;
     private static boolean sHeartbeatInFlight;
 
@@ -96,22 +98,31 @@ public final class StatsReporter {
         return pendingFile(context).exists();
     }
 
-    /** Sends the saved crash report (if any) and deletes it on success. */
+    /** Sends the saved crash report (if any) and deletes it on success or permanent 4xx/corrupt file. */
     public static void sendPendingCrash(Context context) {
         final Context app = context.getApplicationContext();
         final String url = endpoint(app);
-        if (TextUtils.isEmpty(url)) {
+        if (TextUtils.isEmpty(url) || !sCrashInFlight.compareAndSet(false, true)) {
             return;
         }
         sExecutor.execute(() -> {
-            File file = pendingFile(app);
-            String body = readFile(file);
-            if (body == null) {
-                return;
-            }
-            if (post(url + "/crash", body)) {
-                //noinspection ResultOfMethodCallIgnored
-                file.delete();
+            try {
+                File file = pendingFile(app);
+                String body = readFile(file);
+                if (body == null || body.trim().isEmpty()) {
+                    if (file.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        file.delete();
+                    }
+                    return;
+                }
+                int code = postCode(url + "/crash", body);
+                if ((code >= 200 && code < 300) || (code >= 400 && code < 500)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                }
+            } finally {
+                sCrashInFlight.set(false);
             }
         });
     }
@@ -167,16 +178,23 @@ public final class StatsReporter {
     }
 
     private static boolean post(String url, String json) {
-        Request request = new Request.Builder()
-                .url(url)
-                .header("User-Agent", "SmarterTube")
-                .post(RequestBody.create(JSON, json))
-                .build();
-        try (Response response = client().newCall(request).execute()) {
-            return response.isSuccessful();
+        int code = postCode(url, json);
+        return code >= 200 && code < 300;
+    }
+
+    private static int postCode(String url, String json) {
+        try {
+            Request request = new Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "SmarterTube")
+                    .post(RequestBody.create(JSON, json))
+                    .build();
+            try (Response response = client().newCall(request).execute()) {
+                return response.code();
+            }
         } catch (Exception e) {
             Log.d(TAG, "Stats send failed: %s", e.getClass().getSimpleName());
-            return false;
+            return -1;
         }
     }
 
@@ -204,8 +222,20 @@ public final class StatsReporter {
     }
 
     private static void writePending(Context context, String json) throws IOException {
-        try (OutputStream out = new FileOutputStream(pendingFile(context))) {
+        File target = pendingFile(context);
+        File tmp = new File(target.getParentFile(), PENDING_CRASH_FILE + ".tmp");
+        try (OutputStream out = new FileOutputStream(tmp)) {
             out.write(json.getBytes(UTF8));
+            out.flush();
+        }
+        if (!tmp.renameTo(target)) {
+            //noinspection ResultOfMethodCallIgnored
+            target.delete();
+            if (!tmp.renameTo(target)) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+                throw new IOException("rename pending crash");
+            }
         }
     }
 

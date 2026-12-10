@@ -49,6 +49,8 @@ public class CastRemoteActivity extends AppCompatActivity implements CastControl
     private SeekBar mVolume;
     private String mPosterId;
     private boolean mUserSeeking;
+    private boolean mUserAdjustingVolume;
+    private long mLastVolumeSendMs;
     private boolean mWasConnected;
 
     public static void start(Context context) {
@@ -82,6 +84,8 @@ public class CastRemoteActivity extends AppCompatActivity implements CastControl
         findViewById(R.id.cast_previous).setOnClickListener(v -> mCast.previous());
         findViewById(R.id.cast_next).setOnClickListener(v -> mCast.next());
         findViewById(R.id.cast_stop).setOnClickListener(v -> {
+            mWasConnected = false;
+            mCast.removeListener(this);
             mCast.stopCasting();
             finish();
         });
@@ -113,16 +117,24 @@ public class CastRemoteActivity extends AppCompatActivity implements CastControl
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (fromUser) {
-                    mCast.setVolume(progress);
+                    long now = System.currentTimeMillis();
+                    if (now - mLastVolumeSendMs >= 180L) {
+                        mLastVolumeSendMs = now;
+                        mCast.setVolume(progress);
+                    }
                 }
             }
 
             @Override
             public void onStartTrackingTouch(SeekBar seekBar) {
+                mUserAdjustingVolume = true;
             }
 
             @Override
             public void onStopTrackingTouch(SeekBar seekBar) {
+                mUserAdjustingVolume = false;
+                mLastVolumeSendMs = System.currentTimeMillis();
+                mCast.setVolume(seekBar.getProgress());
             }
         });
     }
@@ -159,6 +171,8 @@ public class CastRemoteActivity extends AppCompatActivity implements CastControl
     }
 
     private void playHere() {
+        mWasConnected = false;
+        mCast.removeListener(this);
         String videoId = mCast.videoId();
         long position = mCast.disconnect();
         if (videoId != null) {
@@ -185,7 +199,7 @@ public class CastRemoteActivity extends AppCompatActivity implements CastControl
         mTitle.setText(mCast.title() != null ? mCast.title() : "");
         mStatus.setText(hasVideo ? "" : getString(R.string.mobile_cast_nothing_playing));
         mPlayPause.setImageResource(mCast.isPlaying() ? R.drawable.ic_mini_pause : R.drawable.ic_mini_play);
-        if (mCast.volume() >= 0) {
+        if (!mUserAdjustingVolume && mCast.volume() >= 0) {
             mVolume.setProgress(mCast.volume());
         }
         if (videoId != null && !videoId.equals(mPosterId)) {

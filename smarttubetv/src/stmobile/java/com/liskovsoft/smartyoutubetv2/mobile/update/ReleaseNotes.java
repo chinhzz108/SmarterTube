@@ -24,8 +24,8 @@ public final class ReleaseNotes {
     private static final Pattern BOLD = Pattern.compile("\\*\\*(.+?)\\*\\*");
     private static final Pattern CODE = Pattern.compile("`([^`]*)`");
     private static final Pattern LINK = Pattern.compile("\\[([^\\]]*)\\]\\([^)]*\\)");
-    private static final Pattern ISSUE_PAREN = Pattern.compile("\\s*\\(#\\d+\\)");
-    private static final Pattern ISSUE_IN_PAREN = Pattern.compile(",\\s*#\\d+\\)");
+    private static final Pattern ISSUE_PAREN = Pattern.compile("\\s*\\(#\\d+(?:,\\s*#\\d+)*\\)");
+    private static final Pattern ISSUE_IN_PAREN = Pattern.compile("(?:,\\s*#\\d+)+\\)");
 
     private ReleaseNotes() {
     }

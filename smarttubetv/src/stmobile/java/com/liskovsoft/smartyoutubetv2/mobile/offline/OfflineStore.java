@@ -88,6 +88,23 @@ public final class OfflineStore {
         }
     }
 
+    /**
+     * Atomically updates only state & reason while preserving any resolved stream metadata
+     * written concurrently by {@link OfflineDownloadWorker}, and never overwriting {@code DONE}.
+     */
+    public boolean updateStateIfNotDone(String videoId, String newState, String reason) throws IOException {
+        synchronized (IO_LOCK) {
+            SavedVideo current = get(videoId);
+            if (current == null || current.isDone()) {
+                return false;
+            }
+            current.state = newState;
+            current.reason = reason;
+            writeMetaLocked(current);
+            return true;
+        }
+    }
+
     private void writeMetaLocked(SavedVideo v) throws IOException {
         File dir = dir(v.videoId);
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("mkdirs " + dir);

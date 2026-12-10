@@ -153,6 +153,7 @@ public class SmarterTubeVersionTest {
         assertNull(SmarterTubeVersion.parse("v0.4-beta.1+st31.93")); // missing patch
         assertNull(SmarterTubeVersion.parse("v0.4.0-beta.1"));       // missing +st upstream
         assertNull(SmarterTubeVersion.parse("0.4.0-beta.1+st31.93")); // missing leading v
+        assertNull(SmarterTubeVersion.parse("v999999999999999.0.0+st32.93")); // int overflow
     }
 
     // ---- Channel visibility ----

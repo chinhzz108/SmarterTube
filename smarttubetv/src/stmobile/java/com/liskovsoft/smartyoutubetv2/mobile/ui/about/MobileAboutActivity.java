@@ -75,18 +75,31 @@ public class MobileAboutActivity extends AppCompatActivity {
             benchBtn.setText(R.string.mobile_about_benchmark_running);
         }
         new Thread(() -> {
-            TubeTubeRustBenchmark.Report report = TubeTubeRustBenchmark.runAll();
+            TubeTubeRustBenchmark.Report report = null;
+            Throwable error = null;
+            try {
+                report = TubeTubeRustBenchmark.runAll();
+            } catch (Throwable t) {
+                error = t;
+            }
+            final TubeTubeRustBenchmark.Report finalReport = report;
+            final Throwable finalError = error;
             runOnUiThread(() -> {
                 mBenchmarking = false;
-                if (isFinishing()) {
+                if (isFinishing() || isDestroyed()) {
                     return;
                 }
                 if (benchBtn != null) {
                     benchBtn.setText(R.string.mobile_about_benchmark);
                 }
+                if (finalReport == null) {
+                    Toast.makeText(this, "Benchmark failed: " + (finalError != null ? finalError.getMessage() : "unknown"),
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
                 new AlertDialog.Builder(this)
                         .setTitle(R.string.mobile_about_benchmark_title)
-                        .setMessage(report.formatSummary())
+                        .setMessage(finalReport.formatSummary())
                         .setPositiveButton(android.R.string.ok, null)
                         .show();
             });
@@ -109,7 +122,7 @@ public class MobileAboutActivity extends AppCompatActivity {
                 BuildConfig.VERSION_NAME,
                 result -> {
                     mChecking = false;
-                    if (isFinishing()) {
+                    if (isFinishing() || isDestroyed()) {
                         return;
                     }
                     ((TextView) findViewById(R.id.btn_check_updates))

@@ -25,6 +25,17 @@ public class MobileCommentComposerTest {
     }
 
     @Test
+    public void extractJsonStringField_decodesUnicodeEscapesAndSkipsNonStringValues() {
+        // First "message" is an object (must be skipped), second is a string with \u003d and \n.
+        String sample = "{\"message\":{\"runs\":[{\"text\":\"ignored\"}]},"
+                + "\"createCommentParams\":\"abc\\u003ddef\",\"message\":\"Line1\\nLine2\"}";
+        assertEquals("abc=def",
+                MobileCommentComposer.extractJsonStringField(sample, "createCommentParams"));
+        assertEquals("Line1\nLine2",
+                MobileCommentComposer.extractJsonStringField(sample, "message"));
+    }
+
+    @Test
     public void friendlyError_mapsAuthAndChannelErrorsCleanly() {
         assertTrue(MobileCommentComposer.friendlyError(401, null).toLowerCase().contains("sign in"));
         assertTrue(MobileCommentComposer.friendlyError(403, "User has no channel").toLowerCase().contains("channel"));

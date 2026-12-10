@@ -62,6 +62,13 @@ public class ModernSeekBar extends SeekBar {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (!isEnabled()) {
+            if (mScrubbing) {
+                mScrubbing = false;
+                invalidate();
+            }
+            return false;
+        }
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 mScrubbing = true;
@@ -83,7 +90,8 @@ public class ModernSeekBar extends SeekBar {
             mMarks.clear();
         } else {
             for (SeekBarSegment segment : segments) {
-                if (segment == null || segment.startProgress < 0 || segment.endProgress < 0 || segment.startProgress >= 1) {
+                if (segment == null
+                        || !(segment.startProgress >= 0f && segment.startProgress < 1f && segment.endProgress >= 0f)) {
                     continue;
                 }
                 mMarks.add(new Mark(segment.startProgress, Math.min(segment.endProgress, 1f), segment.color));
@@ -98,11 +106,13 @@ public class ModernSeekBar extends SeekBar {
 
     @Override
     protected synchronized void onDraw(Canvas canvas) {
-        super.onDraw(canvas);
-
+        float trackWidth = getWidth() - getPaddingLeft() - getPaddingRight();
+        if (trackWidth <= 0f) {
+            return;
+        }
         float trackHeight = mScrubbing ? mActiveTrackPx : mNormalTrackPx;
         float left = getPaddingLeft();
-        float trackWidth = getWidth() - getPaddingLeft() - getPaddingRight();
+        float right = left + trackWidth;
         float top = getPaddingTop() + (getHeight() - getPaddingTop() - getPaddingBottom() - trackHeight) / 2f;
         float bottom = top + trackHeight;
         int max = Math.max(getMax(), 1);
@@ -110,20 +120,19 @@ public class ModernSeekBar extends SeekBar {
         float radius = trackHeight / 2f;
 
         mPaint.setColor(TRACK_COLOR);
-        mRect.set(left, top, left + trackWidth, bottom);
+        mRect.set(left, top, right, bottom);
         canvas.drawRoundRect(mRect, radius, radius, mPaint);
 
         mPaint.setColor(mProgressColor);
         mRect.set(left, top, progressX, bottom);
         canvas.drawRoundRect(mRect, radius, radius, mPaint);
 
-        if (!mMarks.isEmpty()) {
-            for (Mark mark : mMarks) {
-                float startX = left + mark.start * trackWidth;
-                float endX = Math.max(left + mark.end * trackWidth, startX + mMinMarkPx);
-                mPaint.setColor(mark.color);
-                canvas.drawRect(startX, top, endX, bottom, mPaint);
-            }
+        for (int i = 0, n = mMarks.size(); i < n; i++) {
+            Mark mark = mMarks.get(i);
+            float startX = Math.min(left + mark.start * trackWidth, Math.max(left, right - mMinMarkPx));
+            float endX = Math.min(right, Math.max(left + mark.end * trackWidth, startX + mMinMarkPx));
+            mPaint.setColor(mark.color);
+            canvas.drawRect(startX, top, endX, bottom, mPaint);
         }
 
         drawThumb(canvas);

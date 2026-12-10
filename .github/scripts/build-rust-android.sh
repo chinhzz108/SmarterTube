@@ -30,9 +30,9 @@ fi
 
 echo "Using Android NDK: $NDK_DIR"
 
-# Run host Rust unit tests first to catch logic regressions before cross-compiling
-echo "=== Running Rust unit tests ==="
-cargo test --manifest-path "$CRATE_DIR/Cargo.toml"
+# Run host Rust unit tests & release benchmarks before cross-compiling
+echo "=== Running Rust unit tests + release benchmarks ==="
+cargo test --manifest-path "$CRATE_DIR/Cargo.toml" --release -- --nocapture
 
 # Ensure Android compilation targets are installed
 rustup target add \

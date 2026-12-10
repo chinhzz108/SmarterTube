@@ -90,10 +90,11 @@ public final class KakashiMotion {
         if (view == null) {
             return;
         }
+        // Always cancel any in-flight fadeOut FIRST so its withEndAction cannot hide the view later.
+        view.animate().cancel();
         if (view.getVisibility() == View.VISIBLE && view.getAlpha() >= 0.99f) {
             return;
         }
-        view.animate().cancel();
         if (view.getVisibility() != View.VISIBLE) {
             view.setAlpha(0f);
             view.setVisibility(View.VISIBLE);
@@ -203,7 +204,9 @@ public final class KakashiMotion {
             if (tabW <= 0 || pillW <= 0) {
                 return;
             }
-            float targetX = targetTab.getLeft() + (tabW - pillW) * 0.5f;
+            int parentLeft = targetTab.getParent() instanceof View
+                    ? ((View) targetTab.getParent()).getLeft() : 0;
+            float targetX = parentLeft + targetTab.getLeft() + (tabW - pillW) * 0.5f - pill.getLeft();
             pill.setVisibility(View.VISIBLE);
             pill.animate().cancel();
             if (!animate) {

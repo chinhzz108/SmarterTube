@@ -7,7 +7,6 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
-import android.content.pm.SigningInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -21,6 +20,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.appcompat.app.AlertDialog;
 import androidx.core.content.FileProvider;
 
@@ -213,15 +213,19 @@ public final class ApkDownloader {
                     if (!UpdateInstallPolicy.isValidApkMagic(header, headerRead)) {
                         throw new IOException("Downloaded file is not a valid APK");
                     }
-                    if (!verifyDownloadedApkMatchesApp(appCtx, partFile)) {
-                        throw new IOException("Downloaded APK package or signing certificate mismatch");
-                    }
                     if (targetFile.exists()) {
                         //noinspection ResultOfMethodCallIgnored
                         targetFile.delete();
                     }
+                    // Rename to the .apk extension BEFORE PackageManager.getPackageArchiveInfo():
+                    // several OEMs reject archive paths that don't end with ".apk".
                     if (!partFile.renameTo(targetFile)) {
                         throw new IOException("Failed to finalize downloaded APK");
+                    }
+                    if (!verifyDownloadedApkMatchesApp(appCtx, targetFile)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        targetFile.delete();
+                        throw new IOException("Downloaded APK package or signing certificate mismatch");
                     }
                 }
             } catch (Exception e) {
@@ -229,6 +233,10 @@ public final class ApkDownloader {
                 if (partFile != null && partFile.exists()) {
                     //noinspection ResultOfMethodCallIgnored
                     partFile.delete();
+                }
+                if (targetFile != null && targetFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    targetFile.delete();
                 }
             } finally {
                 sDownloading.set(false);
@@ -389,9 +397,8 @@ public final class ApkDownloader {
             return digests;
         }
         Signature[] sigs = null;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
-            SigningInfo si = info.signingInfo;
-            sigs = si.hasMultipleSigners() ? si.getApkContentsSigners() : si.getSigningCertificateHistory();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            sigs = Api28.getSignatures(info);
         }
         if ((sigs == null || sigs.length == 0) && info.signatures != null) {
             sigs = info.signatures;
@@ -414,6 +421,19 @@ public final class ApkDownloader {
         } catch (Exception ignored) {
         }
         return digests;
+    }
+
+    /** Isolated API 28 helper so Dalvik (API 17-19) never verifies SigningInfo at class-load time. */
+    @RequiresApi(Build.VERSION_CODES.P)
+    private static final class Api28 {
+        @Nullable
+        static Signature[] getSignatures(PackageInfo info) {
+            android.content.pm.SigningInfo si = info.signingInfo;
+            if (si == null) {
+                return null;
+            }
+            return si.hasMultipleSigners() ? si.getApkContentsSigners() : si.getSigningCertificateHistory();
+        }
     }
 
     /** Fallback to Android DownloadManager / browser if direct in-app stream fails or has no Activity. */

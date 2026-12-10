@@ -95,14 +95,18 @@ public final class SmarterTubeVersion implements Comparable<SmarterTubeVersion> 
 
         Matcher m = NEW_SCHEME.matcher(t);
         if (m.matches()) {
-            int major = Integer.parseInt(m.group(1));
-            int minor = Integer.parseInt(m.group(2));
-            int patch = Integer.parseInt(m.group(3));
-            String channelId = m.group(4); // null => stable
-            Channel channel = channelId == null ? Channel.STABLE : Channel.fromId(channelId);
-            int channelNumber = channelId == null ? 0 : Integer.parseInt(m.group(5));
-            String upstream = m.group(6);
-            return new SmarterTubeVersion(major, minor, patch, channel, channelNumber, upstream, false, t);
+            try {
+                int major = Integer.parseInt(m.group(1));
+                int minor = Integer.parseInt(m.group(2));
+                int patch = Integer.parseInt(m.group(3));
+                String channelId = m.group(4); // null => stable
+                Channel channel = channelId == null ? Channel.STABLE : Channel.fromId(channelId);
+                int channelNumber = channelId == null ? 0 : Integer.parseInt(m.group(5));
+                String upstream = m.group(6);
+                return new SmarterTubeVersion(major, minor, patch, channel, channelNumber, upstream, false, t);
+            } catch (NumberFormatException e) {
+                return null;
+            }
         }
 
         Matcher lm = LEGACY_SCHEME.matcher(t);

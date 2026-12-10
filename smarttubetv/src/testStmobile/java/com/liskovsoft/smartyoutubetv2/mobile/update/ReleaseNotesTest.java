@@ -58,4 +58,11 @@ public class ReleaseNotesTest {
         assertEquals("v0.7.0-beta.1", ReleaseNotes.displayTag("v0.7.0-beta.1+st32.59"));
         assertEquals("v1.0.0", ReleaseNotes.displayTag("v1.0.0"));
     }
+
+    @Test
+    public void stripsMultiIssueReferencesCleanly() {
+        String md = "## What's new\n- **Fixed crash** (#33, #24) and (Settings, #10, #11).\n";
+        String html = ReleaseNotes.whatsNewHtml(md);
+        assertEquals("\u2022&nbsp;<b>Fixed crash</b> and (Settings).", html);
+    }
 }

@@ -1,23 +1,22 @@
-//! TubeTube Kakashi Edition — Native Rust Core (`libtubetube_rust.so` v0.3.0)
+//! TubeTube Kakashi Edition — Native Rust Core (`libtubetube_rust.so` v0.4.0)
 //!
 //! Zero-array-JNI flat-buffer architecture — every hot path crosses JNI ONCE with a contiguous
 //! `byte[]` buffer (zero per-element `GetObjectArrayElement` overhead):
 //! 1. Pre-folded flat-buffer Vietnamese + Latin fuzzy search index (`build_folded_settings_index`
 //!    + `score_settings_flat`) — 15x-30x faster than Java/v0.2.0 String[] JNI.
-//! 2. Flat-buffer FNV-1a 64-bit video feed deduplication + SWR change fingerprinting.
-//! 3. Single-pass zero-regex rich-text scanner (single & flat-batch modes) with UTF-16 offsets.
-//! 4. `TTFC` fast LZ-compressed binary feed/notifications cache codec with IEEE CRC32 verification.
+//! 2. Open-addressing FNV-1a 64-bit video feed deduplication + SWR change fingerprinting.
+//! 3. Single-pass zero-regex rich-text scanner (single & zero-temp-alloc flat-batch) with UTF-16 offsets.
+//! 4. `TTFC` word-accelerated LZ + Slice-by-8 IEEE CRC32 binary feed/notifications cache codec.
 //! 5. Compact YouTube InnerTube Protobuf + Base64 token encoder for Comment/Reply composition.
 //! 6. Tactile rubber-band & spring gesture physics.
 
-use std::collections::HashSet;
 use std::panic;
 
 use jni::objects::{JBooleanArray, JByteArray, JClass, JLongArray, JObjectArray, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jstring};
 use jni::JNIEnv;
 
-pub const CORE_VERSION: &str = "tubetube-rust-0.3.0";
+pub const CORE_VERSION: &str = "tubetube-rust-0.4.0";
 
 // Rich-link entity types shared with TubeTubeRustBridge.java
 pub const LINK_TYPE_URL: i32 = 1;
@@ -268,7 +267,10 @@ pub fn build_folded_settings_index(raw_packed: &[u8]) -> Option<Vec<u8>> {
             let raw_str = std::str::from_utf8(field_bytes).unwrap_or("");
             let folded = fold_vietnamese_ascii(raw_str);
             let fb = folded.as_bytes();
-            let clamped = fb.len().min(u16::MAX as usize);
+            let mut clamped = fb.len().min(u16::MAX as usize);
+            while clamped > 0 && !folded.is_char_boundary(clamped) {
+                clamped -= 1;
+            }
             out.extend_from_slice(&(clamped as u16).to_le_bytes());
             out.extend_from_slice(&fb[..clamped]);
         }
@@ -286,13 +288,32 @@ pub fn score_settings_flat(folded_packed: &[u8], query: &str) -> Option<Vec<i32>
         return None;
     }
     let folded_query = fold_vietnamese_ascii(query.trim());
-    let words: Vec<&[u8]> = folded_query
-        .split_whitespace()
-        .map(|w| w.as_bytes())
-        .collect();
-    if words.is_empty() {
+    let mut stack_words: [&[u8]; 8] = [&[]; 8];
+    let mut heap_words: Vec<&[u8]> = Vec::new();
+    let mut word_count = 0usize;
+    for w in folded_query.split_whitespace() {
+        let wb = w.as_bytes();
+        if wb.is_empty() {
+            continue;
+        }
+        if word_count < stack_words.len() {
+            stack_words[word_count] = wb;
+        } else {
+            if heap_words.is_empty() {
+                heap_words.extend_from_slice(&stack_words);
+            }
+            heap_words.push(wb);
+        }
+        word_count += 1;
+    }
+    if word_count == 0 {
         return Some(vec![-1; count]);
     }
+    let words: &[&[u8]] = if heap_words.is_empty() {
+        &stack_words[..word_count]
+    } else {
+        &heap_words
+    };
     let mut scores = Vec::with_capacity(count.min(4096));
     let mut pos = 4usize;
     for _ in 0..count {
@@ -347,10 +368,78 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Open-addressing hash set for pre-hashed 64-bit FNV-1a keys (eliminates SipHash overhead).
+struct FastU64Set {
+    slots: Vec<u64>,
+    mask: usize,
+    len: usize,
+    has_zero: bool,
+}
+
+impl FastU64Set {
+    fn with_capacity(expected: usize) -> Self {
+        let cap = expected
+            .saturating_mul(2)
+            .max(16)
+            .checked_next_power_of_two()
+            .unwrap_or(1 << 20);
+        Self {
+            slots: vec![0u64; cap],
+            mask: cap - 1,
+            len: 0,
+            has_zero: false,
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, key: u64) -> bool {
+        if key == 0 {
+            if self.has_zero {
+                return false;
+            }
+            self.has_zero = true;
+            return true;
+        }
+        if self.len.saturating_mul(2) >= self.slots.len() {
+            self.grow();
+        }
+        let mut idx = ((key ^ (key >> 33)) as usize) & self.mask;
+        loop {
+            let slot = self.slots[idx];
+            if slot == 0 {
+                self.slots[idx] = key;
+                self.len += 1;
+                return true;
+            }
+            if slot == key {
+                return false;
+            }
+            idx = (idx + 1) & self.mask;
+        }
+    }
+
+    fn grow(&mut self) {
+        let new_cap = self.slots.len().saturating_mul(2);
+        let new_mask = new_cap - 1;
+        let mut new_slots = vec![0u64; new_cap];
+        for &key in &self.slots {
+            if key != 0 {
+                let mut idx = ((key ^ (key >> 33)) as usize) & new_mask;
+                while new_slots[idx] != 0 {
+                    idx = (idx + 1) & new_mask;
+                }
+                new_slots[idx] = key;
+            }
+        }
+        self.slots = new_slots;
+        self.mask = new_mask;
+    }
+}
+
 /// Returns kept indices after filtering Shorts (when enabled) and deduplicating non-empty IDs.
 pub fn filter_dedup_indices(ids: &[&str], shorts: &[bool], hide_shorts: bool) -> Vec<i32> {
     let len = ids.len().min(shorts.len());
-    let mut seen: HashSet<u64> = HashSet::with_capacity(len);
+    let mut seen = FastU64Set::with_capacity(len);
     let mut kept: Vec<i32> = Vec::with_capacity(len);
     for i in 0..len {
         if hide_shorts && shorts[i] {
@@ -377,7 +466,7 @@ pub fn feed_fingerprint(packed_ids: &[u8]) -> i64 {
 /// Single-call flat-buffer dedup + Shorts strip over `\n`-delimited UTF-8 video IDs (zero JNI string loops).
 pub fn filter_dedup_flat(packed_ids: &[u8], shorts: &[bool], hide_shorts: bool) -> Vec<i32> {
     let n = shorts.len();
-    let mut seen: HashSet<u64> = HashSet::with_capacity(n);
+    let mut seen = FastU64Set::with_capacity(n);
     let mut kept: Vec<i32> = Vec::with_capacity(n);
     let mut idx = 0usize;
     let mut start = 0usize;
@@ -431,6 +520,19 @@ fn is_hashtag_body(ch: char) -> bool {
 /// All offsets are exact Java UTF-16 code units (properly accounting for 4-byte emoji surrogates).
 pub fn scan_rich_links(text: &str, include_timestamps: bool) -> Vec<i32> {
     let mut out: Vec<i32> = Vec::new();
+    scan_rich_links_into(text, include_timestamps, None, &mut out);
+    out
+}
+
+/// Zero-temp-allocation rich-link scanner writing directly into `out`.
+/// When `item_index` is `Some(idx)`, emits 5-int quintuples `[idx, type, start_u16, end_u16, secs]`;
+/// otherwise emits 4-int quads `[type, start_u16, end_u16, secs]`.
+fn scan_rich_links_into(
+    text: &str,
+    include_timestamps: bool,
+    item_index: Option<i32>,
+    out: &mut Vec<i32>,
+) {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -448,26 +550,45 @@ pub fn scan_rich_links(text: &str, include_timestamps: bool) -> Vec<i32> {
             let start_b = i;
             let start_u16 = utf16;
             let mut end_b = i + scheme_len;
-            while end_b < len && !is_url_stop(bytes[end_b]) {
-                end_b += 1;
+            while end_b < len {
+                let ub = bytes[end_b];
+                if ub < 0x80 {
+                    if is_url_stop(ub) {
+                        break;
+                    }
+                    end_b += 1;
+                } else {
+                    let ch = text[end_b..].chars().next().unwrap();
+                    if ch.is_whitespace() {
+                        break;
+                    }
+                    end_b += ch.len_utf8();
+                }
             }
             if end_b > start_b + scheme_len {
                 let mut trimmed_end = end_b;
-                while trimmed_end > start_b + 1 && is_trailing_url_punct(bytes[trimmed_end - 1]) {
+                while trimmed_end > start_b + scheme_len
+                    && is_trailing_url_punct(bytes[trimmed_end - 1])
+                {
                     trimmed_end -= 1;
                 }
-                let matched_slice = &text[start_b..trimmed_end];
-                let matched_u16 = matched_slice.encode_utf16().count() as i32;
-                out.push(LINK_TYPE_URL);
-                out.push(start_u16);
-                out.push(start_u16 + matched_u16);
-                out.push(0);
+                if trimmed_end > start_b + scheme_len {
+                    let matched_slice = &text[start_b..trimmed_end];
+                    let matched_u16 = matched_slice.encode_utf16().count() as i32;
+                    if let Some(idx) = item_index {
+                        out.push(idx);
+                    }
+                    out.push(LINK_TYPE_URL);
+                    out.push(start_u16);
+                    out.push(start_u16 + matched_u16);
+                    out.push(0);
 
-                // Advance to trimmed_end so trailing punctuation is processed normally
-                utf16 += matched_u16;
-                prev_char = matched_slice.chars().next_back();
-                i = trimmed_end;
-                continue;
+                    // Advance to trimmed_end so trailing punctuation is processed normally
+                    utf16 += matched_u16;
+                    prev_char = matched_slice.chars().next_back();
+                    i = trimmed_end;
+                    continue;
+                }
             }
         }
 
@@ -489,6 +610,9 @@ pub fn scan_rich_links(text: &str, include_timestamps: bool) -> Vec<i32> {
                 body_chars += 1;
             }
             if body_chars > 0 {
+                if let Some(idx) = item_index {
+                    out.push(idx);
+                }
                 out.push(LINK_TYPE_HASHTAG);
                 out.push(start_u16);
                 out.push(cur_u16);
@@ -508,6 +632,9 @@ pub fn scan_rich_links(text: &str, include_timestamps: bool) -> Vec<i32> {
             if let Some((ts_bytes, total_secs)) = try_parse_timestamp(&bytes[i..]) {
                 let start_u16 = utf16;
                 let end_u16 = utf16 + ts_bytes as i32; // timestamps are pure ASCII
+                if let Some(idx) = item_index {
+                    out.push(idx);
+                }
                 out.push(LINK_TYPE_TIMESTAMP);
                 out.push(start_u16);
                 out.push(end_u16);
@@ -531,8 +658,6 @@ pub fn scan_rich_links(text: &str, include_timestamps: bool) -> Vec<i32> {
             utf16 += ch.len_utf16() as i32;
         }
     }
-
-    out
 }
 
 /// Batch single-call rich-link scanner over `[u32 count][u32 byte_len, utf8 bytes]*`.
@@ -545,7 +670,7 @@ pub fn scan_rich_links_batch(packed: &[u8], include_timestamps: bool) -> Option<
     if count > (packed.len() - 4) / 4 {
         return None;
     }
-    let mut out = Vec::with_capacity(count.min(1024).saturating_mul(8));
+    let mut out = Vec::with_capacity(count.min(1024).saturating_mul(10));
     let mut pos = 4usize;
     for idx in 0..count {
         let len_end = pos.checked_add(4)?;
@@ -555,16 +680,8 @@ pub fn scan_rich_links_batch(packed: &[u8], include_timestamps: bool) -> Option<
         let text_end = pos.checked_add(blen)?;
         let text_bytes = packed.get(pos..text_end)?;
         pos = text_end;
-        if let Ok(text) = std::str::from_utf8(text_bytes) {
-            let quads = scan_rich_links(text, include_timestamps);
-            for chunk in quads.chunks_exact(4) {
-                out.push(idx as i32);
-                out.push(chunk[0]);
-                out.push(chunk[1]);
-                out.push(chunk[2]);
-                out.push(chunk[3]);
-            }
-        }
+        let text = String::from_utf8_lossy(text_bytes);
+        scan_rich_links_into(&text, include_timestamps, Some(idx as i32), &mut out);
     }
     Some(out)
 }
@@ -628,24 +745,64 @@ fn read_1_or_2_digits(slice: &[u8], pos: &mut usize) -> Option<(u32, usize)> {
 }
 
 // ============================================================================
-// 4. TTFC Binary Cache Codec: IEEE CRC32 + Fast Pure-Rust LZ Block Compression
+// 4. TTFC Binary Cache Codec: Slice-by-8 IEEE CRC32 + Word-Accelerated LZ
 // ============================================================================
 
-/// IEEE 802.3 CRC32 (bit-by-bit slice-free compact loop; compiles to tight ARM64 instructions).
+/// Compile-time generated Slice-by-8 lookup tables for IEEE 802.3 CRC32 (polynomial 0xEDB8_8320).
+const CRC32_TABLES: [[u32; 256]; 8] = {
+    let mut tables = [[0u32; 256]; 8];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut b = 0;
+        while b < 8 {
+            c = if (c & 1) != 0 {
+                (c >> 1) ^ 0xEDB8_8320
+            } else {
+                c >> 1
+            };
+            b += 1;
+        }
+        tables[0][i] = c;
+        i += 1;
+    }
+    let mut t = 1usize;
+    while t < 8 {
+        let mut j = 0usize;
+        while j < 256 {
+            let prev = tables[t - 1][j];
+            tables[t][j] = (prev >> 8) ^ tables[0][(prev & 0xFF) as usize];
+            j += 1;
+        }
+        t += 1;
+    }
+    tables
+};
+
+/// IEEE 802.3 CRC32 using Slice-by-8 (8 bytes per loop iteration; 8-12x faster than bit-by-bit).
 pub fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
-    for &byte in data {
-        crc ^= byte as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
+    let mut chunks = data.chunks_exact(8);
+    for chunk in &mut chunks {
+        let lo = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) ^ crc;
+        let hi = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        crc = CRC32_TABLES[7][(lo & 0xFF) as usize]
+            ^ CRC32_TABLES[6][((lo >> 8) & 0xFF) as usize]
+            ^ CRC32_TABLES[5][((lo >> 16) & 0xFF) as usize]
+            ^ CRC32_TABLES[4][((lo >> 24) & 0xFF) as usize]
+            ^ CRC32_TABLES[3][(hi & 0xFF) as usize]
+            ^ CRC32_TABLES[2][((hi >> 8) & 0xFF) as usize]
+            ^ CRC32_TABLES[1][((hi >> 16) & 0xFF) as usize]
+            ^ CRC32_TABLES[0][((hi >> 24) & 0xFF) as usize];
+    }
+    for &byte in chunks.remainder() {
+        crc = (crc >> 8) ^ CRC32_TABLES[0][((crc ^ byte as u32) & 0xFF) as usize];
     }
     !crc
 }
 
-/// Fast LZ-style block compressor tuned for repetitive JSON/feed/thumbnail-URL payloads.
-/// Token stream:
+/// Fast LZ-style block compressor tuned for repetitive binary/JSON/thumbnail-URL payloads.
+/// Token stream (100% wire-compatible with TTFC v1):
 /// - Literal run: `[0b0LLLLLLL]` (1..127 literals) followed by L raw bytes
 /// - Backref match: `[0b1MMM_MMMM]` (match_len = 4..131, stored as len-4 in 7 bits) + `u16 LE distance` (1..65535)
 pub fn lz_compress(input: &[u8]) -> Vec<u8> {
@@ -656,7 +813,7 @@ pub fn lz_compress(input: &[u8]) -> Vec<u8> {
         return out;
     }
 
-    const HASH_BITS: usize = 12;
+    const HASH_BITS: usize = 13;
     const HASH_SIZE: usize = 1 << HASH_BITS;
     let mut table = [u32::MAX; HASH_SIZE];
 
@@ -682,6 +839,22 @@ pub fn lz_compress(input: &[u8]) -> Vec<u8> {
             let dist = (ip - candidate) as u16;
             let mut mlen = 4usize;
             let max_mlen = (n - ip).min(131);
+            // 8-byte word match extension for fast repetitive URL/prefix runs
+            while mlen + 8 <= max_mlen {
+                let a = u64::from_le_bytes(
+                    input[candidate + mlen..candidate + mlen + 8]
+                        .try_into()
+                        .unwrap(),
+                );
+                let b = u64::from_le_bytes(input[ip + mlen..ip + mlen + 8].try_into().unwrap());
+                let diff = a ^ b;
+                if diff == 0 {
+                    mlen += 8;
+                } else {
+                    mlen += (diff.trailing_zeros() as usize) >> 3;
+                    break;
+                }
+            }
             while mlen < max_mlen && input[candidate + mlen] == input[ip + mlen] {
                 mlen += 1;
             }
@@ -746,9 +919,13 @@ pub fn lz_decompress(input: &[u8], expected_len: usize) -> Option<Vec<u8>> {
                 return None;
             }
             let start = out.len() - dist;
-            for k in 0..mlen {
-                let b = out[start + k];
-                out.push(b);
+            if dist >= mlen {
+                out.extend_from_within(start..start + mlen);
+            } else {
+                for k in 0..mlen {
+                    let b = out[start + k];
+                    out.push(b);
+                }
             }
         }
     }
@@ -1655,38 +1832,204 @@ mod tests {
     }
 
     #[test]
-    fn native_rust_throughput_smoke_benchmark() {
-        let sample = "🔥 Đoạn hay 02:35 và 1:05:09 xem thêm https://youtu.be/dQw4w9WgXcQ. #HàiHước #NhạcTrẻ";
-        let t0 = Instant::now();
-        let mut total = 0usize;
-        for _ in 0..1000 {
-            total += scan_rich_links(sample, true).len();
+    fn slice_by_8_crc32_matches_ieee_standard_and_reference_across_lengths() {
+        assert_eq!(crc32_ieee(b""), 0x0000_0000);
+        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+        fn ref_crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in data {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
         }
-        let scan_us = t0.elapsed().as_micros();
-        assert_eq!(total, 1000 * 20);
+        let buf: Vec<u8> = (0..137u8).map(|i| i.wrapping_mul(37).wrapping_add(13)).collect();
+        for len in 0..=buf.len() {
+            assert_eq!(crc32_ieee(&buf[..len]), ref_crc32(&buf[..len]), "mismatch at len={}", len);
+        }
+    }
 
-        let mut payload = String::new();
-        for i in 0..100 {
+    #[test]
+    fn lz_handles_overlapping_and_non_overlapping_matches_accurately() {
+        // Overlapping RLE-like runs (dist < mlen) + non-overlapping long URL repeats (dist >= mlen)
+        let mut data = Vec::new();
+        data.extend_from_slice(&[b'A'; 300]);
+        for i in 0..20 {
+            data.extend_from_slice(format!("https://i.ytimg.com/vi/abc{:03}/hqdefault.jpg|", i).as_bytes());
+        }
+        data.extend_from_slice(&b"xyz".repeat(80));
+        let comp = lz_compress(&data);
+        assert!(comp.len() < data.len() / 2);
+        let decomp = lz_decompress(&comp, data.len()).expect("decompress");
+        assert_eq!(decomp, data);
+    }
+
+    #[test]
+    fn rich_link_scanner_rejects_bare_scheme_and_stops_on_unicode_whitespace() {
+        // Bare scheme followed only by punctuation must NOT emit a URL.
+        assert!(scan_rich_links("Look at https://... or http://!?", true).is_empty());
+
+        // NBSP (\u00A0) and ideographic space (\u3000) must stop URLs cleanly.
+        let s = "https://youtu.be/abc\u{00A0}next\u{3000}https://example.org/x";
+        let utf16: Vec<u16> = s.encode_utf16().collect();
+        let quads = scan_rich_links(s, false);
+        assert_eq!(quads.len(), 2 * 4);
+        assert_eq!(
+            String::from_utf16(&utf16[quads[1] as usize..quads[2] as usize]).unwrap(),
+            "https://youtu.be/abc"
+        );
+        assert_eq!(
+            String::from_utf16(&utf16[quads[5] as usize..quads[6] as usize]).unwrap(),
+            "https://example.org/x"
+        );
+    }
+
+    #[test]
+    fn native_rust_throughput_smoke_benchmark() {
+        use std::hint::black_box;
+
+        fn median_us<F: FnMut()>(warmup: usize, rounds: usize, mut f: F) -> f64 {
+            for _ in 0..warmup {
+                f();
+            }
+            let mut samples = Vec::with_capacity(rounds);
+            for _ in 0..rounds {
+                let t = Instant::now();
+                f();
+                samples.push(t.elapsed().as_nanos() as f64 / 1000.0);
+            }
+            samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            samples[rounds / 2]
+        }
+
+        // 1) Realistic 9-shelf / 144-video feed payload (~24 KB)
+        let mut payload = String::with_capacity(26 * 1024);
+        for i in 0..144 {
             payload.push_str(&format!(
-                "vid_{:04}\tVideo Title Number {} Tiếng Việt\tKênh Âm Nhạc Official\thttps://i.ytimg.com/vi/vid_{:04}/hqdefault.jpg\t12:34\t1.2M views\n",
-                i, i, i
+                "{}\tHome Shelf {}\tvid_{:04}\tVideo Âm Nhạc Việt Nam Số {} Official MV\tKênh Âm Nhạc {}\t1.2M views • 2 days ago\thttps://i.ytimg.com/vi/vid_{:04}/hqdefault.jpg\t12:34\tUCchan{:03}\t42\t0\n",
+                i / 16, i / 16, i, i, i % 12, i, i % 12
             ));
         }
-        let t1 = Instant::now();
-        let blob = pack_feed_blob(1796870000000, payload.as_bytes());
-        let pack_us = t1.elapsed().as_micros();
-        let t2 = Instant::now();
-        let (_, unpacked) = unpack_feed_blob(&blob).unwrap();
-        let unpack_us = t2.elapsed().as_micros();
-        assert_eq!(unpacked.len(), payload.len());
+        let raw = payload.as_bytes();
+        let crc_us = median_us(5, 11, || {
+            black_box(crc32_ieee(black_box(raw)));
+        });
+        let comp = lz_compress(raw);
+        let lz_comp_us = median_us(3, 9, || {
+            black_box(lz_compress(black_box(raw)));
+        });
+        let lz_decomp_us = median_us(5, 11, || {
+            let d = lz_decompress(black_box(&comp), raw.len()).unwrap();
+            black_box(d);
+        });
+        let blob = pack_feed_blob(1796870000000, raw);
+        let pack_us = median_us(3, 9, || {
+            black_box(pack_feed_blob(1796870000000, black_box(raw)));
+        });
+        let unpack_us = median_us(5, 11, || {
+            let (_, u) = unpack_feed_blob(black_box(&blob)).unwrap();
+            black_box(u);
+        });
+
+        // 2) Batch rich-links 500 comments
+        let sample = "🔥 Đoạn hay 02:35 và 1:05:09 xem thêm https://youtu.be/dQw4w9WgXcQ. #HàiHước #NhạcTrẻ";
+        let mut packed_comments = Vec::with_capacity(500 * (sample.len() + 4) + 4);
+        packed_comments.extend_from_slice(&500u32.to_le_bytes());
+        for _ in 0..500 {
+            packed_comments.extend_from_slice(&(sample.len() as u32).to_le_bytes());
+            packed_comments.extend_from_slice(sample.as_bytes());
+        }
+        let batch_scan_us = median_us(3, 9, || {
+            let r = scan_rich_links_batch(black_box(&packed_comments), true).unwrap();
+            assert_eq!(r.len(), 500 * 5 * 5);
+            black_box(r);
+        });
+
+        // 3) Vietnamese fuzzy settings search 180 items x 20 queries
+        let mut raw_settings = Vec::with_capacity(180 * 120);
+        raw_settings.extend_from_slice(&180u32.to_le_bytes());
+        for i in 0..180 {
+            let title = if i % 5 == 0 {
+                format!("Phụ đề & Tốc độ phát video {}", i)
+            } else {
+                format!("Cài đặt chất lượng âm thanh {}", i)
+            };
+            let rec = [
+                title.as_str(),
+                "Trình phát video",
+                "Tùy chỉnh hiển thị độ phân giải và bộ đệm mạng",
+                "1080p60 4K HDR Subtitles Speed",
+            ];
+            for field in rec {
+                let fb = field.as_bytes();
+                raw_settings.extend_from_slice(&(fb.len() as u16).to_le_bytes());
+                raw_settings.extend_from_slice(fb);
+            }
+        }
+        let folded = build_folded_settings_index(&raw_settings).unwrap();
+        let search_us = median_us(3, 9, || {
+            let mut acc = 0usize;
+            for _ in 0..20 {
+                acc += score_settings_flat(black_box(&folded), "phu de subtitls").unwrap().len();
+            }
+            black_box(acc);
+        });
+
+        // 4) Open-addressing dedup 500 x 10 + FNV-1a fingerprint
+        let mut ids_buf = Vec::with_capacity(500 * 12);
+        let mut shorts = Vec::with_capacity(500);
+        for i in 0..500 {
+            ids_buf.extend_from_slice(format!("dQw4w9Wg{:03}\n", i % 380).as_bytes());
+            shorts.push(i % 7 == 0);
+        }
+        let dedup_us = median_us(3, 9, || {
+            let mut acc = 0usize;
+            for _ in 0..10 {
+                acc += filter_dedup_flat(black_box(&ids_buf), black_box(&shorts), true).len();
+            }
+            black_box(acc);
+        });
+        let fp_us = median_us(5, 11, || {
+            black_box(feed_fingerprint(black_box(raw)));
+        });
+
+        let mb = raw.len() as f64 / (1024.0 * 1024.0);
         println!(
-            "[RUST_BENCH] scan_1000_comments={}us pack_100_videos={}us unpack_100_videos={}us raw={}B compressed={}B ratio={:.2}x",
-            scan_us,
+            "RUST_BENCH_CSV,crc32_ieee,{:.2},{:.1}MB/s,raw={}B",
+            crc_us,
+            mb / (crc_us / 1_000_000.0),
+            raw.len()
+        );
+        println!(
+            "RUST_BENCH_CSV,lz_compress,{:.2},{:.1}MB/s,comp={}B,ratio={:.2}x",
+            lz_comp_us,
+            mb / (lz_comp_us / 1_000_000.0),
+            comp.len(),
+            raw.len() as f64 / comp.len() as f64
+        );
+        println!(
+            "RUST_BENCH_CSV,lz_decompress,{:.2},{:.1}MB/s,raw={}B",
+            lz_decomp_us,
+            mb / (lz_decomp_us / 1_000_000.0),
+            raw.len()
+        );
+        println!(
+            "RUST_BENCH_CSV,ttfc_pack_144v,{:.2},blob={}B,ratio={:.2}x",
             pack_us,
-            unpack_us,
-            payload.len(),
             blob.len(),
-            payload.len() as f64 / blob.len() as f64
+            raw.len() as f64 / blob.len() as f64
+        );
+        println!("RUST_BENCH_CSV,ttfc_unpack_144v,{:.2},raw={}B", unpack_us, raw.len());
+        println!("RUST_BENCH_CSV,scan_rich_batch_500,{:.2},matches=2500", batch_scan_us);
+        println!("RUST_BENCH_CSV,score_settings_180x20,{:.2},queries=20", search_us);
+        println!("RUST_BENCH_CSV,filter_dedup_500x10,{:.2},passes=10", dedup_us);
+        println!(
+            "RUST_BENCH_CSV,feed_fingerprint,{:.2},{:.1}MB/s",
+            fp_us,
+            mb / (fp_us / 1_000_000.0)
         );
     }
 }

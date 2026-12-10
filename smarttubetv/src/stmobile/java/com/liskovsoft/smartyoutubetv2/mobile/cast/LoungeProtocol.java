@@ -67,7 +67,7 @@ public final class LoungeProtocol {
         }
 
         public String stringArg(int i) {
-            return args != null && i < args.length() ? args.optString(i, null) : null;
+            return args != null && i < args.length() && !args.isNull(i) ? args.optString(i, null) : null;
         }
 
         /** Seconds -> milliseconds for fields like {@code currentTime}; -1 when absent. */
@@ -188,12 +188,13 @@ public final class LoungeProtocol {
         if (screen == null) {
             return null;
         }
-        String id = screen.optString("screenId", "");
-        String token = screen.optString("loungeToken", "");
+        String id = screen.isNull("screenId") ? "" : screen.optString("screenId", "");
+        String token = screen.isNull("loungeToken") ? "" : screen.optString("loungeToken", "");
         if (id.isEmpty() || token.isEmpty()) {
             return null;
         }
-        return new Screen(id, token, screen.optString("name", ""));
+        String name = screen.isNull("name") ? "" : screen.optString("name", "");
+        return new Screen(id, token, name);
     }
 
     /** {@code get_lounge_token_batch} reply: {@code {"screens":[{"screenId":..,"loungeToken":..}]}}. Null if empty. */
@@ -203,7 +204,8 @@ public final class LoungeProtocol {
         if (screens == null || screens.length() == 0) {
             return null;
         }
-        String token = screens.optJSONObject(0) != null ? screens.optJSONObject(0).optString("loungeToken", "") : "";
+        JSONObject first = screens.optJSONObject(0);
+        String token = first != null && !first.isNull("loungeToken") ? first.optString("loungeToken", "") : "";
         return token.isEmpty() ? null : token;
     }
 

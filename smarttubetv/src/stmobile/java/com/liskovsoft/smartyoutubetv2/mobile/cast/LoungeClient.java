@@ -5,7 +5,7 @@ import com.liskovsoft.sharedutils.mylogger.Log;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -31,6 +31,7 @@ import okhttp3.Response;
  */
 final class LoungeClient {
     private static final String TAG = "CastLounge";
+    private static final Charset UTF_8 = Charset.forName("UTF-8");
     private static final int MAX_STREAM_FAILURES = 4;
 
     interface Listener {
@@ -207,7 +208,7 @@ final class LoungeClient {
                     throw new IOException("HTTP " + response.code());
                 }
                 InputStream in = response.body().byteStream();
-                InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8);
+                InputStreamReader reader = new InputStreamReader(in, UTF_8);
                 LoungeProtocol.EventStreamParser parser = new LoungeProtocol.EventStreamParser();
                 char[] chunk = new char[4096];
                 int read;

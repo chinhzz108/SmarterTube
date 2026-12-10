@@ -6,9 +6,14 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.AppDialogPresenter;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.CutoutGuard;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.MobileActivity;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
@@ -81,20 +86,20 @@ public class MobileAppDialogActivity extends MobileActivity {
         }
 
         if (mSheetMode) {
-            // The player runs fullscreen with a translucent nav bar (App.Theme.Leanback.Player:
-            // windowFullscreen + windowTranslucentNavigation). Match those flags here so dropping a
-            // translucent dialog over it does not make the system bars reappear over the player.
-            // (The video shrinking into the corner under a dialog, #29, was NOT the bars: it was
-            // upstream's "resize video to fit dialog" zoom, turned off in MobileApplication.)
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
-                    | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+            // Only force FLAG_FULLSCREEN when launched in landscape (over fullscreen player); in
+            // portrait keep the visible bars intact and apply nav-bar bottom padding below.
+            if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
+                        | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+            }
         }
 
         // Consume a pending one-shot suppression: if armed and still fresh, this dialog is
-        // the redundant post-sign-in account picker — finish before showing anything.
+        // the redundant post-sign-in account picker — notify presenter cleanup before finishing.
         long deadline = sSuppressDialogUntil;
         sSuppressDialogUntil = 0;
         if (deadline != 0 && System.currentTimeMillis() < deadline) {
+            AppDialogPresenter.instance(this).onFinish();
             finish();
             return;
         }
@@ -105,11 +110,21 @@ public class MobileAppDialogActivity extends MobileActivity {
             applyPanelInsets();
         } else if (mSheetMode) {
             // Drop the activity root's opaque fill so the translucent window shows the content
-            // behind it; the fragment paints its own dim scrim + bottom card over the top. No strip
-            // inset here — the sheet is anchored to the bottom, not below a 16:9 player strip.
+            // behind it; the fragment paints its own dim scrim + bottom card over the top.
+            // Still apply bottom navigation-bar & side cutout insets so bottom sheets never hide
+            // behind a 3-button nav bar or corner cutout.
             View root = findViewById(R.id.mobile_app_dialog_root);
             if (root != null) {
                 root.setBackground(null);
+                ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+                    Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+                    Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+                    Insets cutout = CutoutGuard.bands(this, insets);
+                    Insets pad = Insets.max(Insets.max(bars, cutout), ime);
+                    v.setPadding(pad.left, 0, pad.right, pad.bottom);
+                    return WindowInsetsCompat.CONSUMED;
+                });
+                ViewCompat.requestApplyInsets(root);
             }
         }
 
@@ -142,22 +157,26 @@ public class MobileAppDialogActivity extends MobileActivity {
             return;
         }
 
-        // The container is already inset below the status bar (fitsSystemWindows pushes the
-        // activity content down by the status-bar height), so its top already sits at the bar's
-        // bottom. The portrait player draws the video as a 16:9 strip starting just below the
-        // status bar, so the panel only needs to drop by the strip's HEIGHT — adding the status
-        // bar again would double-count it and leave the player header peeking through the gap.
-        // width * 9 / 16 = strip height.
-        int stripHeight = getResources().getDisplayMetrics().widthPixels * 9 / 16;
+        boolean portrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+        int stripHeight = portrait ? getResources().getDisplayMetrics().widthPixels * 9 / 16 : 0;
 
         ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) container.getLayoutParams();
         lp.topMargin = stripHeight;
         container.setLayoutParams(lp);
 
-        // Tap on the visible video above the panel = close the comments.
+        // Tap on the visible video above the panel = close the comments (portrait only).
         View content = findViewById(android.R.id.content);
         if (content != null) {
-            content.setOnClickListener(v -> finish());
+            content.setOnClickListener(portrait ? v -> finish() : null);
+            content.setClickable(portrait);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(@NonNull Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (mPanelMode) {
+            applyPanelInsets();
         }
     }
 

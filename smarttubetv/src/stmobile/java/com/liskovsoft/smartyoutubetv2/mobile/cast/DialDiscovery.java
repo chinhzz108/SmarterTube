@@ -1,7 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.mobile.cast;
 
 import android.content.Context;
-import android.net.Network;
 import android.net.wifi.WifiManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -90,12 +89,10 @@ final class DialDiscovery {
     }
 
     private void search(Listener listener) throws IOException {
-        Network lan = CastNetwork.lan(mContext);
+        Object lan = CastNetwork.lanToken(mContext);
         MulticastSocket socket = new MulticastSocket();
         mSocket = socket;
-        if (lan != null) {
-            lan.bindSocket(socket);
-        }
+        CastNetwork.bindDatagramSocket(lan, socket);
         socket.setSoTimeout(500);
         socket.setTimeToLive(2);
 
@@ -131,7 +128,7 @@ final class DialDiscovery {
     }
 
     /** Fetches {@code dd.xml}; the {@code Application-URL} header tells where the YouTube app lives. */
-    private static CastDevice describe(String location, InetAddress sourceAddress, Network lan) {
+    private static CastDevice describe(String location, InetAddress sourceAddress, Object lan) {
         if (!DialProtocol.isValidLanDialUrl(location, sourceAddress)) {
             Log.d(TAG, "Ignoring untrusted DIAL location %s from %s", location, sourceAddress);
             return null;
@@ -139,7 +136,7 @@ final class DialDiscovery {
         HttpURLConnection connection = null;
         try {
             URL url = new URL(location);
-            connection = (HttpURLConnection) (lan != null ? lan.openConnection(url) : url.openConnection());
+            connection = CastNetwork.openConnection(lan, url);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(HTTP_TIMEOUT_MS);
             connection.setReadTimeout(HTTP_TIMEOUT_MS);

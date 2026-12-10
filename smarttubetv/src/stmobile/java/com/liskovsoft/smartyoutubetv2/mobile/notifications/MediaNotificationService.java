@@ -106,6 +106,11 @@ public class MediaNotificationService extends Service {
 
     /** The MediaSession is gone: remove the notification and stop the service. */
     public static void stop(Context context) {
+        MediaNotificationService active = sActiveInstance;
+        if (active != null) {
+            active.mInForeground = false;
+        }
+        sActiveInstance = null;
         if (context != null) {
             context.stopService(new Intent(context, MediaNotificationService.class));
         }

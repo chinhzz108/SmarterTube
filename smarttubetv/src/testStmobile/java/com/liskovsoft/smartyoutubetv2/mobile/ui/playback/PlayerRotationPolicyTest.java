@@ -21,6 +21,10 @@ public class PlayerRotationPolicyTest {
 
         int[] rotatedNeg = PlayerRotationPolicy.resolveSurfaceLayout(1920, 1080, -90f);
         assertArrayEquals(new int[]{1080, 608}, rotatedNeg);
+
+        // Portrait container rotated 90 degrees must stay inside containerWidth without overflowing
+        int[] rotatedPortrait = PlayerRotationPolicy.resolveSurfaceLayout(1080, 1920, 90f);
+        assertArrayEquals(new int[]{608, 1080}, rotatedPortrait);
     }
 
     @Test

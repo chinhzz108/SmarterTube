@@ -101,7 +101,9 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     private final SectionMemoryCache mMemoryCache = new SectionMemoryCache();
     private final SectionPrefetcher mPrefetcher = new SectionPrefetcher(mMemoryCache);
     private final RecyclerView.RecycledViewPool mShelfCardPool = new RecyclerView.RecycledViewPool();
+    private final RecyclerView.RecycledViewPool mShelfOuterPool = new RecyclerView.RecycledViewPool();
     private final RecyclerView.RecycledViewPool mGridCardPool = new RecyclerView.RecycledViewPool();
+    private final RecyclerView.RecycledViewPool mSettingsPool = new RecyclerView.RecycledViewPool();
     private static final Charset UTF_8 = Charset.forName("UTF-8");
     private final List<VideoGroup> mLiveShelvesForCache = new ArrayList<>();
     private List<Video> mLiveGridForCache;
@@ -113,6 +115,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     private final Handler mCacheHandler = new Handler(Looper.getMainLooper());
     private boolean mShowingCachedSnapshot;
     private boolean mAwaitingLiveSwrSwap;
+    private int mSwrRowReplaceIndex;
     private int mCachedSnapshotSectionId = -1;
     private long mCachedSnapshotFingerprint;
     private int mPresenterSyncedSectionId = -1;
@@ -214,8 +217,10 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
         mShelfCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_VIDEO, 24);
         mShelfCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_SHORT, 12);
+        mShelfOuterPool.setMaxRecycledViews(0, 10);
         mGridCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_VIDEO, 24);
         mGridCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_SHORT, 12);
+        mGridCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_PLAYLIST, 8);
         mContentList.setItemViewCacheSize(10);
 
         setupKakashiBottomNav(view);
@@ -283,6 +288,8 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 && (Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1 || !act.isDestroyed())) {
             Glide.with(this).clear(mAccountView);
         }
+        mPillViews.clear();
+        mPillSectionIds.clear();
         mContentList = null;
         mSwipeRefresh = null;
         mProgressBar = null;
@@ -338,6 +345,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         mPendingGridCacheAccountTag = null;
         mShowingCachedSnapshot = false;
         mAwaitingLiveSwrSwap = false;
+        mSwrRowReplaceIndex = 0;
         mCachedSnapshotSectionId = -1;
         mCachedSnapshotFingerprint = 0L;
         mMemoryCache.clearAll();
@@ -405,7 +413,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     }
 
     private void autoSelectDefaultSection() {
-        if (mSectionSelected || mSections.isEmpty()) {
+        if (!isAdded() || mContentList == null || mSectionSelected || mSections.isEmpty()) {
             return;
         }
         if (mPendingPlayerSectionId != -1) {
@@ -464,7 +472,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     @Override
     public void selectSection(int index, boolean focusOnContent) {
-        if (index < 0 || index >= mSections.size()) {
+        if (!isAdded() || mContentList == null || index < 0 || index >= mSections.size()) {
             return;
         }
         handleAccountTagChangeIfNeeded();
@@ -491,6 +499,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         mSectionSelected = true;
         mShowingCachedSnapshot = false;
         mAwaitingLiveSwrSwap = false;
+        mSwrRowReplaceIndex = 0;
         mCachedSnapshotSectionId = -1;
         mCachedSnapshotFingerprint = 0L;
         mLiveShelvesForCache.clear();
@@ -735,6 +744,9 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (selectedPill != null) {
             final View target = selectedPill;
             mSectionStrip.post(() -> {
+                if (mSectionStrip == null) {
+                    return;
+                }
                 int scrollX = target.getLeft() - (mSectionStrip.getWidth() - target.getWidth()) / 2;
                 mSectionStrip.smoothScrollTo(Math.max(0, scrollX), 0);
             });
@@ -949,33 +961,39 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 }
                 hideEmptyMessage();
                 if (mShelfAdapter != null) {
-                    Parcelable prevState = null;
                     if (mShowingCachedSnapshot) {
-                        if (mContentList.getLayoutManager() != null) {
-                            prevState = mContentList.getLayoutManager().onSaveInstanceState();
+                        if (mAwaitingLiveSwrSwap) {
+                            mSwrRowReplaceIndex = 0;
+                            mAwaitingLiveSwrSwap = false;
+                            mLiveShelvesForCache.clear();
                         }
-                        mShelfAdapter.clear();
-                        mShowingCachedSnapshot = false;
-                        mAwaitingLiveSwrSwap = false;
-                        mCachedSnapshotSectionId = -1;
-                        mLiveShelvesForCache.clear();
-                    }
-                    mShelfAdapter.appendGroup(group);
-                    if (prevState != null && mContentList.getLayoutManager() != null) {
-                        mContentList.getLayoutManager().onRestoreInstanceState(prevState);
+                        // Replace cached shelves in-place as live shelves stream in so shelves below
+                        // never collapse or jump scroll position mid-refresh.
+                        mSwrRowReplaceIndex = mShelfAdapter.replaceOrAppendSwrGroup(mSwrRowReplaceIndex, group);
+                    } else {
+                        mShelfAdapter.appendGroup(group);
                     }
                     recordLiveShelfForCache(group);
                 } else if (mGridAdapter != null) {
+                    long liveFp = TubeTubeRustBridge.feedFingerprintVideos(clean);
+                    boolean unchangedCached = mShowingCachedSnapshot
+                            && mCachedSnapshotSectionId == mCurrentSectionId
+                            && mCachedSnapshotFingerprint != 0L
+                            && liveFp == mCachedSnapshotFingerprint
+                            && mGridAdapter.getItemCount() == clean.size();
                     Parcelable prevState = null;
-                    if (mShowingCachedSnapshot && mContentList.getLayoutManager() != null) {
+                    if (!unchangedCached && mShowingCachedSnapshot && mContentList.getLayoutManager() != null) {
                         prevState = mContentList.getLayoutManager().onSaveInstanceState();
                     }
                     mShowingCachedSnapshot = false;
                     mAwaitingLiveSwrSwap = false;
                     mCachedSnapshotSectionId = -1;
-                    mGridAdapter.setVideos(clean);
-                    if (prevState != null && mContentList.getLayoutManager() != null) {
-                        mContentList.getLayoutManager().onRestoreInstanceState(prevState);
+                    mCachedSnapshotFingerprint = 0L;
+                    if (!unchangedCached) {
+                        mGridAdapter.setVideos(clean);
+                        if (prevState != null && mContentList.getLayoutManager() != null) {
+                            mContentList.getLayoutManager().onRestoreInstanceState(prevState);
+                        }
                     }
                     recordLiveGridForCache(clean);
                 }
@@ -994,7 +1012,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         mGridAdapter = null;
         mSettingsAdapter = new SettingsItemAdapter(MobileSettingsRows.build(getActivity(), group.getItems()));
         mContentList.setAdapter(null);
-        mContentList.setRecycledViewPool(new RecyclerView.RecycledViewPool());
+        mContentList.setRecycledViewPool(mSettingsPool);
         mContentList.setLayoutManager(new LinearLayoutManager(getContext()));
         mContentList.setAdapter(mSettingsAdapter);
     }
@@ -1062,6 +1080,14 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             mProgressBar.setVisibility(show && !hideCenterSpinner ? View.VISIBLE : View.GONE);
         }
         if (!show) {
+            if (mShowingCachedSnapshot && !mAwaitingLiveSwrSwap && mShelfAdapter != null) {
+                if (mSwrRowReplaceIndex > 0) {
+                    mShelfAdapter.trimToCount(mSwrRowReplaceIndex);
+                }
+                mShowingCachedSnapshot = false;
+                mCachedSnapshotSectionId = -1;
+                mCachedSnapshotFingerprint = 0L;
+            }
             stopSwipeRefresh();
             showFriendlyEmptyStateIfNeeded();
         }
@@ -1344,14 +1370,17 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     }
 
     private void setupContentForType(int type) {
+        if (mContentList == null) {
+            return;
+        }
         hideEmptyMessage();
         mContentList.clearOnScrollListeners();
-        // Detach the previous adapter & reset the outer RecycledViewPool BEFORE swapping the
-        // LayoutManager/Adapter so ViewHolders from VideoCardAdapter (viewType 0) and ShelfAdapter
-        // (viewType 0) can NEVER collide across ROW <-> GRID transitions (prevents ClassCastException).
+        // Detach the previous adapter & swap to a type-dedicated RecycledViewPool BEFORE swapping
+        // LayoutManager/Adapter so ViewHolders from VideoCardAdapter, ShelfAdapter, and
+        // SettingsItemAdapter reuse cleanly across tab switches without ever colliding.
         mContentList.setAdapter(null);
-        mContentList.setRecycledViewPool(new RecyclerView.RecycledViewPool());
         if (type == BrowseSection.TYPE_ROW) {
+            mContentList.setRecycledViewPool(mShelfOuterPool);
             mShelfAdapter = new ShelfAdapter(mShelfCardWidth, mVideoClick, mVideoLongClick,
                     mShelfScrollEnd, isHideShorts(), mShelfCardPool);
             mGridAdapter = null;
@@ -1359,9 +1388,11 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             mContentList.setLayoutManager(new LinearLayoutManager(getContext()));
             mContentList.setAdapter(mShelfAdapter);
         } else if (type == BrowseSection.TYPE_SETTINGS_GRID) {
+            mContentList.setRecycledViewPool(mSettingsPool);
             mShelfAdapter = null;
             mGridAdapter = null;
         } else {
+            mContentList.setRecycledViewPool(mGridCardPool);
             mGridAdapter = new VideoCardAdapter(mGridCardWidth, mVideoClick, mVideoLongClick);
             mShelfAdapter = null;
             mSettingsAdapter = null;
@@ -1423,6 +1454,8 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     private final ShelfAdapter.OnShelfScrollEnd mShelfScrollEnd = last -> {
         if (mPresenter != null && last != null) {
+            // Sync presenter section ID before pagination so showProgressBar() isn't dropped after L1 restore.
+            mPresenterSyncedSectionId = mCurrentSectionId;
             mPresenter.onScrollEnd(last);
         }
     };
@@ -1433,6 +1466,9 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             if (dy <= 0 || mProgressShowing || mGridAdapter == null) {
                 return;
             }
+            if (mPresenter == null || mPresenter.hasPendingActions()) {
+                return;
+            }
             RecyclerView.LayoutManager lm = recyclerView.getLayoutManager();
             if (!(lm instanceof GridLayoutManager)) {
                 return;
@@ -1440,7 +1476,8 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             int lastVisible = ((GridLayoutManager) lm).findLastVisibleItemPosition();
             if (lastVisible >= mGridAdapter.getItemCount() - 4) {
                 Video last = mGridAdapter.getLast();
-                if (last != null && mPresenter != null) {
+                if (last != null) {
+                    mPresenterSyncedSectionId = mCurrentSectionId;
                     mPresenter.onScrollEnd(last);
                 }
             }

@@ -46,6 +46,8 @@ public class MobileBrowseActivity extends MobileActivity {
     /** Next launch dialog, held while the system notification-permission dialog is up. */
     @Nullable
     private Runnable mAfterPermission;
+    @Nullable
+    private AlertDialog mUploadNotifDialog;
     private OnBackPressedCallback mMinimisedBackCallback;
     private long mLastHomeBackMs;
     private static final long DOUBLE_BACK_EXIT_MS = 2_000L;
@@ -130,6 +132,16 @@ public class MobileBrowseActivity extends MobileActivity {
 
     @Override
     protected void onDestroy() {
+        if (mUploadNotifDialog != null) {
+            try {
+                mUploadNotifDialog.setOnDismissListener(null);
+                if (mUploadNotifDialog.isShowing()) {
+                    mUploadNotifDialog.dismiss();
+                }
+            } catch (Exception ignored) {
+            }
+            mUploadNotifDialog = null;
+        }
         if (sCurrentInstance != null && sCurrentInstance.get() == this) {
             sCurrentInstance = null;
         }
@@ -175,16 +187,22 @@ public class MobileBrowseActivity extends MobileActivity {
             return;
         }
 
-        MobileNotificationPrefs.setPrompted(this);
-        new AlertDialog.Builder(this)
+        mUploadNotifDialog = new AlertDialog.Builder(this)
                 .setTitle(R.string.mobile_notifications_prompt_title)
                 .setMessage(R.string.mobile_notifications_prompt_message)
                 .setPositiveButton(R.string.mobile_notifications_prompt_yes, (dialog, which) -> {
+                    MobileNotificationPrefs.setPrompted(this);
                     MobileNotificationPrefs.setEnabled(this, true);
                     NotificationPollWorker.schedule(this);
                 })
-                .setNegativeButton(R.string.mobile_notifications_prompt_no, null)
+                .setNegativeButton(R.string.mobile_notifications_prompt_no, (dialog, which) ->
+                        MobileNotificationPrefs.setPrompted(this))
+                .setOnCancelListener(d -> MobileNotificationPrefs.setPrompted(this))
                 .setOnDismissListener(d -> {
+                    mUploadNotifDialog = null;
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
                     if (MobileNotificationPrefs.isEnabled(this)) {
                         requestPostNotificationsPermission(done);
                     } else {

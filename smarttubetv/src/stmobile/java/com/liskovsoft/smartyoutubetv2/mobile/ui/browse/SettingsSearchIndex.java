@@ -5,11 +5,11 @@ import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionItem;
 import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
 
 /**
  * Pure (Android-free) searchable index of the settings screens: build entries from the option
@@ -122,12 +122,15 @@ final class SettingsSearchIndex {
 
     /**
      * Pre-compiled flat-buffer Rust search index. Built ONCE per Settings open so every keystroke
-     * queries the pre-folded ASCII buffer in a single JNI call with zero Unicode folding overhead.
+     * queries the pre-folded ASCII buffer in a single JNI call with zero Unicode folding overhead,
+     * zero per-keystroke String dedup keys, and primitive {@code long[]} sorting.
      */
     static final class CompiledIndex {
         final List<Entry> entries;
         final byte[] foldedFlatIndex;
         final String[] foldedTitles;
+        final int[] dedupKeyId;
+        final int uniqueKeyCount;
 
         CompiledIndex(List<Entry> entries) {
             this.entries = entries != null ? entries : Collections.emptyList();
@@ -136,16 +139,27 @@ final class SettingsSearchIndex {
             String[] contexts = new String[n];
             String[] summaries = new String[n];
             String[] extras = new String[n];
-            this.foldedTitles = new String[n];
+            this.dedupKeyId = new int[n];
+            Map<String, Integer> keyToId = new HashMap<>(n * 2);
+            int nextId = 0;
             for (int i = 0; i < n; i++) {
                 Entry e = this.entries.get(i);
                 titles[i] = e.title;
                 contexts[i] = e.category + " " + e.section;
                 summaries[i] = e.summary;
                 extras[i] = e.extra;
-                this.foldedTitles[i] = TubeTubeRustBridge.foldText(e.title);
+                String dedupKey = e.section + "\u0001" + e.category + "\u0001" + e.title;
+                Integer existing = keyToId.get(dedupKey);
+                if (existing == null) {
+                    existing = nextId++;
+                    keyToId.put(dedupKey, existing);
+                }
+                this.dedupKeyId[i] = existing;
             }
+            this.uniqueKeyCount = nextId;
             this.foldedFlatIndex = TubeTubeRustBridge.buildFoldedSettingsIndex(titles, contexts, summaries, extras);
+            // Reuse pre-folded titles directly from the packed buffer (eliminates N JNI foldText calls).
+            this.foldedTitles = TubeTubeRustBridge.extractFoldedTitles(this.foldedFlatIndex, n);
         }
 
         List<Entry> filter(String query) {
@@ -181,39 +195,43 @@ final class SettingsSearchIndex {
         if (foldedQuery.isEmpty()) {
             return out;
         }
-        String[] foldedWords = foldedQuery.split("\\s+");
-        if (foldedWords.length == 0 || foldedWords[0].isEmpty()) {
+        int firstSpace = 0;
+        while (firstSpace < foldedQuery.length() && !Character.isWhitespace(foldedQuery.charAt(firstSpace))) {
+            firstSpace++;
+        }
+        String foldedFirstWord = foldedQuery.substring(0, firstSpace);
+        if (foldedFirstWord.isEmpty()) {
             return out;
         }
-        String foldedFirstWord = foldedWords[0];
         int[] rawScores = TubeTubeRustBridge.scoreSettingsFlat(compiled.foldedFlatIndex, trimmed);
         if (rawScores == null || rawScores.length < n) {
             return out;
         }
 
-        List<int[]> scored = new ArrayList<>(); // {score, index}
-        Set<String> seen = new HashSet<>();
+        long[] packed = new long[n];
+        int matchCount = 0;
+        boolean[] seen = new boolean[compiled.uniqueKeyCount];
         for (int i = 0; i < n; i++) {
             int raw = rawScores[i];
             if (raw < 0) {
                 continue;
             }
-            Entry e = compiled.entries.get(i);
-            if (!seen.add(e.section + "\u0001" + e.category + "\u0001" + e.title)) {
+            int keyId = compiled.dedupKeyId[i];
+            if (seen[keyId]) {
                 continue;
             }
+            seen[keyId] = true;
             int rank = raw * 2;
-            if (raw == 0 && !compiled.foldedTitles[i].startsWith(foldedFirstWord)) {
+            String ft = compiled.foldedTitles[i];
+            if (raw == 0 && (ft == null || !ft.startsWith(foldedFirstWord))) {
                 rank = 1; // exact title starting with first word beats substring title match
             }
-            scored.add(new int[]{rank, i});
+            packed[matchCount++] = (((long) rank) << 32) | (i & 0xFFFFFFFFL);
         }
-        Collections.sort(scored, (a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(a[1], b[1])); // List.sort is API 24 (#116)
-        for (int[] s : scored) {
-            out.add(compiled.entries.get(s[1]));
-            if (out.size() >= MAX_RESULTS) {
-                break;
-            }
+        Arrays.sort(packed, 0, matchCount);
+        int limit = Math.min(matchCount, MAX_RESULTS);
+        for (int i = 0; i < limit; i++) {
+            out.add(compiled.entries.get((int) packed[i]));
         }
         return out;
     }

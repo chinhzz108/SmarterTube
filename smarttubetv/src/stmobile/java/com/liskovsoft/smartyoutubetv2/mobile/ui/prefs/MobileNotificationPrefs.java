@@ -115,19 +115,24 @@ public final class MobileNotificationPrefs {
 
     /**
      * Prepend newly picked-up uploads (newest first) into the Rust binary cache, de-duplicating
-     * by videoId and capping at {@link #MAX_HISTORY}.
+     * by videoId and capping at {@link #MAX_HISTORY}. Preserves original pickup timestamps for
+     * already-recorded videos so refreshing never resets old notifications to "0 minutes ago".
      */
-    public static void addToHistory(Context context, List<Video> videos) {
+    public static boolean addToHistory(Context context, List<Video> videos) {
+        return addToHistory(context, videos, true);
+    }
+
+    public static boolean addToHistory(Context context, List<Video> videos, boolean markUnread) {
         if (videos == null || videos.isEmpty()) {
-            return;
+            return false;
         }
         synchronized (HISTORY_LOCK) {
             long now = System.currentTimeMillis();
             List<RustFeedCache.TimestampedVideo> existing = loadRawHistoryWithMigration(context);
-            LinkedHashSet<String> existingIds = new LinkedHashSet<>();
+            java.util.HashMap<String, Long> existingTimestamps = new java.util.HashMap<>(existing.size() * 2 + 1);
             for (RustFeedCache.TimestampedVideo tv : existing) {
                 if (tv.video != null && tv.video.videoId != null) {
-                    existingIds.add(tv.video.videoId);
+                    existingTimestamps.put(tv.video.videoId, tv.pickedUpAtMs);
                 }
             }
 
@@ -138,11 +143,14 @@ public final class MobileNotificationPrefs {
 
             for (Video video : videos) {
                 if (video != null && video.videoId != null && ids.add(video.videoId)) {
-                    if (!existingIds.contains(video.videoId)) {
+                    Long prevTs = existingTimestamps.get(video.videoId);
+                    if (prevTs == null) {
                         addedBrandNew = true;
+                        mergedTimes.add(now);
+                    } else {
+                        mergedTimes.add(prevTs > 0 ? prevTs : now);
                     }
                     mergedVideos.add(video);
-                    mergedTimes.add(now);
                     if (mergedVideos.size() >= MAX_HISTORY) {
                         break;
                     }
@@ -159,14 +167,19 @@ public final class MobileNotificationPrefs {
                 }
             }
 
+            if (!addedBrandNew && !existing.isEmpty()) {
+                return false;
+            }
+
             long[] tsArr = new long[mergedTimes.size()];
             for (int i = 0; i < mergedTimes.size(); i++) {
                 tsArr[i] = mergedTimes.get(i);
             }
             RustFeedCache.saveFlatVideos(context, CACHE_KEY_HISTORY, mergedVideos, tsArr);
-            if (addedBrandNew && !existing.isEmpty()) {
+            if (markUnread && addedBrandNew && !existing.isEmpty()) {
                 prefs(context).edit().putBoolean(KEY_UNREAD, true).apply();
             }
+            return addedBrandNew || existing.isEmpty();
         }
     }
 

@@ -123,6 +123,10 @@ public final class MobileCommentComposer {
                     }
                 }
                 if (!outcome.ok && (outcome.httpCode == 400 || outcome.httpCode == 403)) {
+                    if (!isReply && outcome.httpCode == 400) {
+                        // Cached dynamic createCommentParams may have expired; evict before retry.
+                        sCreateParamsCache.remove(videoId);
+                    }
                     // Retry with TV client context (matches SmartTube TV OAuth token client)
                     PostOutcome tvOutcome = submitCommentRequest(isReply, params, text, authHeader, pageId, true);
                     if (tvOutcome.ok) {
@@ -169,8 +173,25 @@ public final class MobileCommentComposer {
                 && (now - sCachedAuthAtMs) < TOKEN_TTL_MS) {
             return sCachedAuthHeader;
         }
-        AccessToken token = AuthService.instance().updateAccessToken(refresh);
+        AccessToken token;
+        try {
+            token = AuthService.instance().updateAccessToken(refresh);
+        } catch (IllegalStateException e) {
+            // RetrofitHelper throws IllegalStateException on HTTP 400/401/403 (e.g. revoked/expired
+            // refresh token -> invalid_grant). Treat non-IO failures as expired auth so the UI
+            // prompts the user to sign in again instead of showing a misleading network error.
+            if (e.getCause() instanceof IOException) {
+                throw e;
+            }
+            sCachedAuthHeader = null;
+            sCachedRefreshToken = null;
+            sCachedAuthAtMs = 0L;
+            return null;
+        }
         if (token == null || TextUtils.isEmpty(token.getAccessToken())) {
+            sCachedAuthHeader = null;
+            sCachedRefreshToken = null;
+            sCachedAuthAtMs = 0L;
             return null;
         }
         String type = !TextUtils.isEmpty(token.getTokenType()) ? token.getTokenType() : "Bearer";
@@ -202,6 +223,9 @@ public final class MobileCommentComposer {
                     String raw = body.string();
                     String extracted = extractJsonStringField(raw, "createCommentParams");
                     if (!TextUtils.isEmpty(extracted)) {
+                        if (sCreateParamsCache.size() >= 128) {
+                            sCreateParamsCache.clear();
+                        }
                         sCreateParamsCache.put(videoId, extracted);
                         return extracted;
                     }
@@ -250,34 +274,86 @@ public final class MobileCommentComposer {
         }
     }
 
-    /** Fast zero-regex JSON string-field extractor (tested in unit tests). */
+    /** Fast zero-regex JSON string-field extractor (handles \uXXXX & skips non-string values). */
     static String extractJsonStringField(@Nullable String json, @NonNull String key) {
         if (json == null || json.isEmpty()) {
             return null;
         }
         String needle = "\"" + key + "\"";
-        int idx = json.indexOf(needle);
-        if (idx < 0) {
-            return null;
-        }
-        int colon = json.indexOf(':', idx + needle.length());
-        if (colon < 0) {
-            return null;
-        }
-        int quoteStart = json.indexOf('"', colon + 1);
-        if (quoteStart < 0) {
-            return null;
-        }
-        StringBuilder sb = new StringBuilder();
-        for (int i = quoteStart + 1; i < json.length(); i++) {
-            char c = json.charAt(i);
-            if (c == '\\' && i + 1 < json.length()) {
-                sb.append(json.charAt(++i));
-            } else if (c == '"') {
-                return sb.toString();
-            } else {
-                sb.append(c);
+        int searchFrom = 0;
+        int len = json.length();
+        while (searchFrom < len) {
+            int idx = json.indexOf(needle, searchFrom);
+            if (idx < 0) {
+                return null;
             }
+            int pos = idx + needle.length();
+            while (pos < len && Character.isWhitespace(json.charAt(pos))) {
+                pos++;
+            }
+            if (pos >= len || json.charAt(pos) != ':') {
+                searchFrom = idx + needle.length();
+                continue;
+            }
+            pos++;
+            while (pos < len && Character.isWhitespace(json.charAt(pos))) {
+                pos++;
+            }
+            // Value must start with '"' (skip null / objects like {"runs":[...]} / numbers / arrays).
+            if (pos >= len || json.charAt(pos) != '"') {
+                searchFrom = pos;
+                continue;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = pos + 1; i < len; i++) {
+                char c = json.charAt(i);
+                if (c == '\\' && i + 1 < len) {
+                    char esc = json.charAt(++i);
+                    switch (esc) {
+                        case '"':
+                        case '\\':
+                        case '/':
+                            sb.append(esc);
+                            break;
+                        case 'n':
+                            sb.append('\n');
+                            break;
+                        case 'r':
+                            sb.append('\r');
+                            break;
+                        case 't':
+                            sb.append('\t');
+                            break;
+                        case 'b':
+                            sb.append('\b');
+                            break;
+                        case 'f':
+                            sb.append('\f');
+                            break;
+                        case 'u':
+                            if (i + 4 < len) {
+                                try {
+                                    int code = Integer.parseInt(json.substring(i + 1, i + 5), 16);
+                                    sb.append((char) code);
+                                    i += 4;
+                                } catch (NumberFormatException ignored) {
+                                    sb.append('u');
+                                }
+                            } else {
+                                sb.append('u');
+                            }
+                            break;
+                        default:
+                            sb.append(esc);
+                            break;
+                    }
+                } else if (c == '"') {
+                    return sb.toString();
+                } else {
+                    sb.append(c);
+                }
+            }
+            return null;
         }
         return null;
     }

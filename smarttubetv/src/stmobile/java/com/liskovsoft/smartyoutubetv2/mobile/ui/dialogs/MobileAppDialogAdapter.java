@@ -74,7 +74,21 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
     void setCategories(List<OptionCategory> categories, boolean isExpandable) {
         mCategories = categories;
         mIsExpandable = isExpandable;
-        mSelectedRadio.clear();
+        // Retain radio picks for categories still present by identity (e.g. returning from a nested
+        // sub-dialog) so selections don't snap back to a stale sibling whose isSelected() is still true.
+        if (categories == null || categories.isEmpty()) {
+            mSelectedRadio.clear();
+        } else if (!mSelectedRadio.isEmpty()) {
+            IdentityHashMap<OptionCategory, OptionItem> kept = new IdentityHashMap<>();
+            for (OptionCategory cat : categories) {
+                OptionItem prev = mSelectedRadio.get(cat);
+                if (prev != null) {
+                    kept.put(cat, prev);
+                }
+            }
+            mSelectedRadio.clear();
+            mSelectedRadio.putAll(kept);
+        }
         rebuild();
         applySearchTarget();
     }

@@ -27,6 +27,10 @@ public final class OfflineDownloads {
 
     /** Enqueue (or re-enqueue) the download. The constraint follows the Wi-Fi-only setting. */
     public static void enqueue(Context context, String videoId) {
+        enqueue(context, videoId, ExistingWorkPolicy.KEEP);
+    }
+
+    private static void enqueue(Context context, String videoId, ExistingWorkPolicy policy) {
         Context app = context.getApplicationContext();
         Constraints constraints = new Constraints.Builder()
                 .setRequiredNetworkType(OfflinePrefs.isWifiOnly(app) ? NetworkType.UNMETERED : NetworkType.CONNECTED)
@@ -36,37 +40,41 @@ public final class OfflineDownloads {
                 .setInputData(new Data.Builder().putString(OfflineDownloadWorker.KEY_VIDEO_ID, videoId).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build();
-        WorkManager.getInstance(app).enqueueUniqueWork(workName(videoId), ExistingWorkPolicy.KEEP, request);
+        WorkManager.getInstance(app).enqueueUniqueWork(workName(videoId), policy, request);
+    }
+
+    /** Re-applies the current Wi-Fi-only WorkManager constraint to already-queued/active downloads. */
+    public static void reapplyWifiConstraint(Context context) {
+        OfflineStore store = OfflinePrefs.store(context);
+        for (SavedVideo v : store.list()) {
+            if (SavedVideo.QUEUED.equals(v.state) || SavedVideo.DOWNLOADING.equals(v.state)) {
+                enqueue(context, v.videoId, ExistingWorkPolicy.REPLACE);
+            }
+        }
     }
 
     /** Stop the transfer but keep the partial file; the library shows it as Paused. */
     public static void pause(Context context, String videoId) {
         OfflineStore store = OfflinePrefs.store(context);
-        SavedVideo meta = store.get(videoId);
-        if (meta != null && !meta.isDone()) {
-            meta.state = SavedVideo.PAUSED;
-            try {
-                store.put(meta);
-            } catch (IOException ignored) {
-                // worker will still stop
-            }
+        try {
+            store.updateStateIfNotDone(videoId, SavedVideo.PAUSED, null);
+        } catch (IOException ignored) {
+            // worker will still stop
         }
         WorkManager.getInstance(context.getApplicationContext()).cancelUniqueWork(workName(videoId));
     }
 
     public static void resume(Context context, String videoId) {
         OfflineStore store = OfflinePrefs.store(context);
-        SavedVideo meta = store.get(videoId);
-        if (meta == null || meta.isDone()) return;
-        meta.state = SavedVideo.QUEUED;
-        meta.reason = null;
         try {
-            store.put(meta);
+            if (!store.updateStateIfNotDone(videoId, SavedVideo.QUEUED, null)) {
+                return;
+            }
         } catch (IOException ignored) {
             return;
         }
         WorkManager.getInstance(context.getApplicationContext()).cancelUniqueWork(workName(videoId));
-        enqueue(context, videoId);
+        enqueue(context, videoId, ExistingWorkPolicy.REPLACE);
     }
 
     /** Cancel any running transfer and delete everything saved for the video. */

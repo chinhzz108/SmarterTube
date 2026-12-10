@@ -2,9 +2,10 @@ package com.liskovsoft.smartyoutubetv2.mobile.ui.browse;
 
 import android.content.Context;
 import android.os.Handler;
-import android.util.Log;
 import android.os.Looper;
 import android.util.LruCache;
+
+import androidx.annotation.Nullable;
 
 import com.liskovsoft.mediaserviceinterfaces.MediaItemService;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaItemMetadata;
@@ -46,11 +47,14 @@ final class ChannelAvatarLoader {
      * fall back to the author; the metadata call then supplies the real channel id for taps.
      */
     static String keyOf(Video video) {
+        return keyOf(video, video.getAuthor());
+    }
+
+    static String keyOf(Video video, @Nullable String precomputedAuthor) {
         if (video.channelId != null && !video.channelId.isEmpty()) {
             return video.channelId;
         }
-        String author = video.getAuthor();
-        return author != null && !author.isEmpty() ? "a:" + author : null;
+        return precomputedAuthor != null && !precomputedAuthor.isEmpty() ? "a:" + precomputedAuthor : null;
     }
 
     /** Real channel id resolved for a key, or null. */
@@ -117,7 +121,22 @@ final class ChannelAvatarLoader {
         mHandler.postDelayed(() -> pump(context.getApplicationContext()), START_DELAY_MS);
     }
 
-    /** Card recycled: stop waiting. Queued channels nobody waits on any more are skipped. */
+    /** Card recycled: stop waiting (O(1) when key is supplied). */
+    void cancel(@Nullable String key, Callback cb) {
+        if (key != null) {
+            List<Callback> list = mWaiting.get(key);
+            if (list != null) {
+                list.remove(cb);
+                if (list.isEmpty() && !mRunning.contains(key)) {
+                    mWaiting.remove(key);
+                }
+            }
+            return;
+        }
+        cancel(cb);
+    }
+
+    /** Fallback cancel when caller does not hold the channel key. */
     void cancel(Callback cb) {
         for (List<Callback> list : mWaiting.values()) {
             list.remove(cb);
@@ -138,7 +157,6 @@ final class ChannelAvatarLoader {
                 finish(context, channelId, null);
                 continue;
             }
-            Log.d("CardAvatar", "fetch key=" + channelId + " videoId=" + video.videoId);
             mRunning.add(channelId);
             Disposable[] holder = new Disposable[1];
             holder[0] = RxHelper.execute(
@@ -163,7 +181,6 @@ final class ChannelAvatarLoader {
     }
 
     private void finish(Context context, String channelId, String url) {
-        Log.d("CardAvatar", "result key=" + channelId + " url=" + url);
         mRunning.remove(channelId);
         List<Callback> list = mWaiting.remove(channelId);
         if (url == null || url.isEmpty()) {

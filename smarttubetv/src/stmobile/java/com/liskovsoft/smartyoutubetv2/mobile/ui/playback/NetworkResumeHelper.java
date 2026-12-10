@@ -5,13 +5,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
-import android.net.NetworkRequest;
 import android.os.Build.VERSION;
 import android.os.Handler;
 import android.os.Looper;
+
+import androidx.annotation.RequiresApi;
 
 import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.tv.R;
@@ -52,7 +51,7 @@ final class NetworkResumeHelper {
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private Context mAppContext;
     private ConnectivityManager mManager;
-    private ConnectivityManager.NetworkCallback mCallback;
+    private Object mCallback; // ConnectivityManager.NetworkCallback on API 21+ (Object avoids Dalvik VerifyError on API 17-19)
     private BroadcastReceiver mReceiver; // API < 21
     private boolean mNetworkUp = true;
     private boolean mStarted;
@@ -81,13 +80,8 @@ final class NetworkResumeHelper {
                 return;
             }
             mNetworkUp = isOnline();
-            if (VERSION.SDK_INT >= 24) {
-                mCallback = new Callback();
-                mManager.registerDefaultNetworkCallback(mCallback);
-            } else if (VERSION.SDK_INT >= 21) {
-                mCallback = new Callback();
-                mManager.registerNetworkCallback(new NetworkRequest.Builder()
-                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), mCallback);
+            if (VERSION.SDK_INT >= 21) {
+                mCallback = Api21.register(mManager, this);
             } else {
                 mReceiver = new BroadcastReceiver() {
                     @Override
@@ -114,8 +108,8 @@ final class NetworkResumeHelper {
         }
         mStarted = false;
         try {
-            if (mCallback != null && mManager != null) {
-                mManager.unregisterNetworkCallback(mCallback);
+            if (mCallback != null && mManager != null && VERSION.SDK_INT >= 21) {
+                Api21.unregister(mManager, mCallback);
             }
             if (mReceiver != null && mAppContext != null) {
                 mAppContext.unregisterReceiver(mReceiver);
@@ -205,6 +199,8 @@ final class NetworkResumeHelper {
 
     /** The user pressed play. Shows the waiting hint offline, or recovers a dead player at once. */
     void onPlayRequested() {
+        mHandler.removeCallbacks(mRepauseRunnable);
+        mPolicy.clearPauseAfterRestart();
         if (!mStarted) {
             return;
         }
@@ -227,18 +223,35 @@ final class NetworkResumeHelper {
         mHandler.postDelayed(mCheckRunnable, delayMs);
     }
 
-    private final class Callback extends ConnectivityManager.NetworkCallback {
-        @Override
-        public void onAvailable(Network network) {
-            onConnectivityChanged(true);
+    /** Isolated API 21+ helper so Dalvik (API 17-19) never verifies NetworkCallback at class-load time. */
+    @RequiresApi(21)
+    private static final class Api21 {
+        static Object register(ConnectivityManager manager, NetworkResumeHelper helper) {
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(android.net.Network network) {
+                    helper.onConnectivityChanged(true);
+                }
+
+                @Override
+                public void onLost(android.net.Network network) {
+                    // API 24+: default-network callback, so a loss means no connectivity (a handover is
+                    // followed by onAvailable and absorbed by the debounce). API 21-23: any network
+                    // may drop while another stays up, so ask the manager.
+                    helper.onConnectivityChanged(VERSION.SDK_INT >= 24 ? false : helper.isOnline());
+                }
+            };
+            if (VERSION.SDK_INT >= 24) {
+                manager.registerDefaultNetworkCallback(cb);
+            } else {
+                manager.registerNetworkCallback(new android.net.NetworkRequest.Builder()
+                        .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), cb);
+            }
+            return cb;
         }
 
-        @Override
-        public void onLost(Network network) {
-            // API 24+: default-network callback, so a loss means no connectivity (a handover is
-            // followed by onAvailable and absorbed by the debounce). API 21-23: any network
-            // may drop while another stays up, so ask the manager.
-            onConnectivityChanged(VERSION.SDK_INT >= 24 ? false : isOnline());
+        static void unregister(ConnectivityManager manager, Object callback) {
+            manager.unregisterNetworkCallback((ConnectivityManager.NetworkCallback) callback);
         }
     }
 }

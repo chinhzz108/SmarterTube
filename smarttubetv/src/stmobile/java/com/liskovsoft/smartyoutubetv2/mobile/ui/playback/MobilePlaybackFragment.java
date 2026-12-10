@@ -1606,7 +1606,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             return false; // Scrolled into recommendations: dragging down scrolls back up to header
         }
         View scope = mPortraitHeaderBlock != null ? mPortraitHeaderBlock : activity.findViewById(android.R.id.content);
-        if (scope == null || !scope.isAttachedToWindow()) {
+        if (scope == null || !ViewCompat.isAttachedToWindow(scope)) {
             return false;
         }
         int[] headerIds = {
@@ -2778,10 +2778,24 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mRoot.addView(heart);
         heart.animate().scaleX(1.25f).scaleY(1.25f).setDuration(210)
                 .setInterpolator(KakashiMotion.SOFT_SPRING)
-                .withEndAction(() -> heart.animate().alpha(0f).scaleX(1.5f).scaleY(1.5f)
-                        .setStartDelay(120).setDuration(240)
-                        .setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN)
-                        .withEndAction(() -> mRoot.removeView(heart)).start())
+                .withEndAction(() -> {
+                    if (!isAdded() || mRoot == null) {
+                        android.view.ViewParent p = heart.getParent();
+                        if (p instanceof ViewGroup) {
+                            ((ViewGroup) p).removeView(heart);
+                        }
+                        return;
+                    }
+                    heart.animate().alpha(0f).scaleX(1.5f).scaleY(1.5f)
+                            .setStartDelay(120).setDuration(240)
+                            .setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN)
+                            .withEndAction(() -> {
+                                android.view.ViewParent p = heart.getParent();
+                                if (p instanceof ViewGroup) {
+                                    ((ViewGroup) p).removeView(heart);
+                                }
+                            }).start();
+                })
                 .start();
     }
 

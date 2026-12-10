@@ -58,6 +58,10 @@ public final class CutoutGuard {
             return Insets.NONE;
         }
         int left = 0, top = 0, right = 0, bottom = 0;
+        int safeTop = cutout.getSafeInsetTop();
+        int safeBottom = cutout.getSafeInsetBottom();
+        int safeLeft = cutout.getSafeInsetLeft();
+        int safeRight = cutout.getSafeInsetRight();
         for (Rect r : cutout.getBoundingRects()) {
             if (r.isEmpty()) {
                 continue;
@@ -66,14 +70,19 @@ public final class CutoutGuard {
                     || r.right > windowWidth * (1 - OUTER_FRACTION);
             boolean reachesVerticalEnds = r.top < windowHeight * OUTER_FRACTION
                     || r.bottom > windowHeight * (1 - OUTER_FRACTION);
-            if (r.top <= 0 && reachesHorizontalEnds) {
-                top = Math.max(top, Math.max(cutout.getSafeInsetTop(), r.bottom));
-            } else if (r.bottom >= windowHeight && reachesHorizontalEnds) {
-                bottom = Math.max(bottom, Math.max(cutout.getSafeInsetBottom(), windowHeight - r.top));
-            } else if (r.left <= 0 && reachesVerticalEnds) {
-                left = Math.max(left, Math.max(cutout.getSafeInsetLeft(), r.right));
-            } else if (r.right >= windowWidth && reachesVerticalEnds) {
-                right = Math.max(right, Math.max(cutout.getSafeInsetRight(), windowWidth - r.left));
+            // Gate each edge on its own positive safe inset so landscape corner cutouts
+            // (e.g. bottom-left or top-right punch-holes) pad left/right instead of top/bottom.
+            if (safeTop > 0 && r.top <= 0 && reachesHorizontalEnds) {
+                top = Math.max(top, Math.max(safeTop, r.bottom));
+            }
+            if (safeBottom > 0 && r.bottom >= windowHeight && reachesHorizontalEnds) {
+                bottom = Math.max(bottom, Math.max(safeBottom, windowHeight - r.top));
+            }
+            if (safeLeft > 0 && r.left <= 0 && reachesVerticalEnds) {
+                left = Math.max(left, Math.max(safeLeft, r.right));
+            }
+            if (safeRight > 0 && r.right >= windowWidth && reachesVerticalEnds) {
+                right = Math.max(right, Math.max(safeRight, windowWidth - r.left));
             }
         }
         return Insets.of(left, top, right, bottom);

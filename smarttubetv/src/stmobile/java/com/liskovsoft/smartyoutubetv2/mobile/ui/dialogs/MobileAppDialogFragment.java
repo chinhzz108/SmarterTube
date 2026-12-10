@@ -213,6 +213,7 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
         if (mCommentsReceiver != null) {
             mCommentsReceiver.onFinish(new CommentsBackup(
                     mCommentsAdapter != null ? mCommentsAdapter.getComments() : null, mCurrentGroup));
+            mCommentsReceiver.setCallback(null);
             mCommentsReceiver = null;
         }
 

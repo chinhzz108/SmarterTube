@@ -1,8 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.mobile.offline;
 
 import android.content.Intent;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,30 +18,52 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.engine.DiskCacheStrategy;
+import com.bumptech.glide.request.RequestOptions;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SystemBarInsets;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** "Saved videos": the offline library, with live progress for downloads in flight. */
 public class MobileOfflineActivity extends AppCompatActivity {
     private static final long REFRESH_MS = 1000;
 
+    private static final class RowItem {
+        final SavedVideo video;
+        final long bytesOnDisk;
+        final File thumbFile;
+
+        RowItem(SavedVideo video, long bytesOnDisk, File thumbFile) {
+            this.video = video;
+            this.bytesOnDisk = bytesOnDisk;
+            this.thumbFile = thumbFile;
+        }
+    }
+
     private final Handler mHandler = new Handler(Looper.getMainLooper());
-    private final List<SavedVideo> mItems = new ArrayList<>();
+    private final ExecutorService mIo = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "OfflineUiIo");
+        t.setDaemon(true);
+        return t;
+    });
+    private final List<RowItem> mItems = new ArrayList<>();
+    private final RequestOptions mThumbOpts = new RequestOptions()
+            .diskCacheStrategy(DiskCacheStrategy.NONE)
+            .dontAnimate();
     private OfflineStore mStore;
     private RowAdapter mAdapter;
     private TextView mUsage;
     private View mEmpty;
+    private boolean mResumed;
+    private boolean mRefreshQueued;
 
-    private final Runnable mRefresh = new Runnable() {
-        @Override
-        public void run() {
-            refresh();
-            mHandler.postDelayed(this, REFRESH_MS);
-        }
-    };
+    private final Runnable mRefresh = this::refreshAsync;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -59,10 +79,14 @@ public class MobileOfflineActivity extends AppCompatActivity {
 
         CheckBox wifi = findViewById(R.id.offline_wifi_only);
         wifi.setChecked(OfflinePrefs.isWifiOnly(this));
-        wifi.setOnCheckedChangeListener((b, checked) -> OfflinePrefs.setWifiOnly(this, checked));
+        wifi.setOnCheckedChangeListener((b, checked) -> {
+            OfflinePrefs.setWifiOnly(this, checked);
+            mIo.execute(() -> OfflineDownloads.reapplyWifiConstraint(getApplicationContext()));
+        });
 
         RecyclerView list = findViewById(R.id.offline_list);
         list.setLayoutManager(new LinearLayoutManager(this));
+        list.setItemAnimator(null);
         mAdapter = new RowAdapter();
         list.setAdapter(mAdapter);
     }
@@ -70,24 +94,61 @@ public class MobileOfflineActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        mHandler.post(mRefresh);
+        mResumed = true;
+        refreshAsync();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        mResumed = false;
         mHandler.removeCallbacks(mRefresh);
     }
 
-    private void refresh() {
-        List<SavedVideo> fresh = mStore.list();
-        mItems.clear();
-        mItems.addAll(fresh);
-        mAdapter.notifyDataSetChanged();
-        mEmpty.setVisibility(mItems.isEmpty() ? View.VISIBLE : View.GONE);
-        mUsage.setText(getString(R.string.mobile_offline_usage,
-                OfflineFormat.bytes(mStore.totalUsedBytes()),
-                OfflineFormat.bytes(OfflinePrefs.freeBytes(this))));
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        mHandler.removeCallbacksAndMessages(null);
+        mIo.shutdownNow();
+    }
+
+    private void refreshAsync() {
+        if (mRefreshQueued || isFinishing() || isDestroyed()) {
+            return;
+        }
+        mRefreshQueued = true;
+        mIo.execute(() -> {
+            List<SavedVideo> fresh = mStore.list();
+            List<RowItem> rows = new ArrayList<>(fresh.size());
+            boolean hasActive = false;
+            for (SavedVideo v : fresh) {
+                long onDisk = mStore.bytesOnDisk(v.videoId);
+                rows.add(new RowItem(v, onDisk, mStore.thumbFile(v.videoId)));
+                if (SavedVideo.QUEUED.equals(v.state) || SavedVideo.DOWNLOADING.equals(v.state)) {
+                    hasActive = true;
+                }
+            }
+            long used = mStore.totalUsedBytes();
+            long free = OfflinePrefs.freeBytes(getApplicationContext());
+            final boolean keepPolling = hasActive;
+            mHandler.post(() -> {
+                mRefreshQueued = false;
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                mItems.clear();
+                mItems.addAll(rows);
+                mAdapter.notifyDataSetChanged();
+                mEmpty.setVisibility(mItems.isEmpty() ? View.VISIBLE : View.GONE);
+                mUsage.setText(getString(R.string.mobile_offline_usage,
+                        OfflineFormat.bytes(used),
+                        OfflineFormat.bytes(free)));
+                mHandler.removeCallbacks(mRefresh);
+                if (mResumed && keepPolling) {
+                    mHandler.postDelayed(mRefresh, REFRESH_MS);
+                }
+            });
+        });
     }
 
     private void onRowClick(SavedVideo v) {
@@ -95,21 +156,27 @@ public class MobileOfflineActivity extends AppCompatActivity {
             Intent intent = new Intent(this, MobileOfflinePlayerActivity.class);
             intent.putExtra(MobileOfflinePlayerActivity.EXTRA_VIDEO_ID, v.videoId);
             startActivity(intent);
-        } else if (SavedVideo.PAUSED.equals(v.state) || SavedVideo.FAILED.equals(v.state)) {
-            OfflineDownloads.resume(this, v.videoId);
-        } else {
-            OfflineDownloads.pause(this, v.videoId);
+            return;
         }
-        refresh();
+        final String id = v.videoId;
+        final boolean shouldResume = SavedVideo.PAUSED.equals(v.state) || SavedVideo.FAILED.equals(v.state);
+        mIo.execute(() -> {
+            if (shouldResume) {
+                OfflineDownloads.resume(getApplicationContext(), id);
+            } else {
+                OfflineDownloads.pause(getApplicationContext(), id);
+            }
+            mHandler.post(this::refreshAsync);
+        });
     }
 
     private void confirmDelete(SavedVideo v) {
         OfflineDialogs.builder(this)
                 .setMessage(getString(R.string.mobile_offline_delete_one, v.title != null ? v.title : v.videoId))
-                .setPositiveButton(R.string.mobile_offline_delete, (d, w) -> {
-                    OfflineDownloads.delete(this, v.videoId);
-                    refresh();
-                })
+                .setPositiveButton(R.string.mobile_offline_delete, (d, w) -> mIo.execute(() -> {
+                    OfflineDownloads.delete(getApplicationContext(), v.videoId);
+                    mHandler.post(this::refreshAsync);
+                }))
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
     }
@@ -118,16 +185,15 @@ public class MobileOfflineActivity extends AppCompatActivity {
         if (mItems.isEmpty()) return;
         OfflineDialogs.builder(this)
                 .setMessage(R.string.mobile_offline_delete_all_confirm)
-                .setPositiveButton(R.string.mobile_offline_delete, (d, w) -> {
-                    OfflineDownloads.deleteAll(this);
-                    refresh();
-                })
+                .setPositiveButton(R.string.mobile_offline_delete, (d, w) -> mIo.execute(() -> {
+                    OfflineDownloads.deleteAll(getApplicationContext());
+                    mHandler.post(this::refreshAsync);
+                }))
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
     }
 
-    private String statusText(SavedVideo v) {
-        long onDisk = mStore.bytesOnDisk(v.videoId);
+    private String statusText(SavedVideo v, long onDisk) {
         switch (v.state) {
             case SavedVideo.DONE: {
                 StringBuilder sb = new StringBuilder();
@@ -158,21 +224,25 @@ public class MobileOfflineActivity extends AppCompatActivity {
 
         @Override
         public void onBindViewHolder(@NonNull Holder h, int position) {
-            SavedVideo v = mItems.get(position);
+            RowItem row = mItems.get(position);
+            SavedVideo v = row.video;
             h.title.setText(v.title != null ? v.title : v.videoId);
-            h.status.setText(statusText(v));
+            h.status.setText(statusText(v, row.bytesOnDisk));
             boolean inFlight = SavedVideo.DOWNLOADING.equals(v.state);
             h.progress.setVisibility(inFlight ? View.VISIBLE : View.GONE);
-            if (inFlight) h.progress.setProgress(OfflineDownloadPlan.percent(mStore.bytesOnDisk(v.videoId), v.totalBytes));
+            if (inFlight) h.progress.setProgress(OfflineDownloadPlan.percent(row.bytesOnDisk, v.totalBytes));
 
-            Bitmap bmp = null;
-            java.io.File thumb = mStore.thumbFile(v.videoId);
-            if (thumb.exists()) {
-                BitmapFactory.Options o = new BitmapFactory.Options();
-                o.inSampleSize = 2;
-                bmp = BitmapFactory.decodeFile(thumb.getAbsolutePath(), o);
+            if (!isFinishing() && !isDestroyed()) {
+                if (row.thumbFile != null && row.thumbFile.exists()) {
+                    Glide.with(MobileOfflineActivity.this)
+                            .load(row.thumbFile)
+                            .apply(mThumbOpts)
+                            .into(h.thumb);
+                } else {
+                    Glide.with(MobileOfflineActivity.this).clear(h.thumb);
+                    h.thumb.setImageDrawable(null);
+                }
             }
-            h.thumb.setImageBitmap(bmp);
 
             h.itemView.setOnClickListener(x -> onRowClick(v));
             h.itemView.setOnLongClickListener(x -> {

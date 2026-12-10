@@ -29,6 +29,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Android 14+ typed foreground service permission for offline download worker -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Allow bringing TubeTube's task forward cleanly after browser OAuth sign-in / mini-player -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
 
     <!-- Make the app installable on non-TV (phone/tablet) devices -->
     <uses-feature

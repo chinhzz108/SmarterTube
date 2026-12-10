@@ -65,4 +65,16 @@ public class CastPlaybackTest {
         p.assume(LoungeProtocol.STATE_PAUSED, p.positionAt(3_000), 3_000);
         assertEquals(8_000, p.positionAt(60_000));
     }
+
+    @Test
+    public void emptyNowPlayingClearsStaleVideoAndDuration() {
+        CastPlayback p = new CastPlayback();
+        p.apply(event("[\"nowPlaying\",{\"videoId\":\"abc\",\"currentTime\":\"10\",\"duration\":\"200\",\"state\":\"1\"}]"), 1_000);
+        assertEquals("abc", p.videoId);
+        // Empty nowPlaying indicates TV returned to idle/home screen.
+        p.apply(event("[\"nowPlaying\",{}]"), 2_000);
+        assertEquals(null, p.videoId);
+        assertEquals(-1, p.durationMs);
+        assertEquals(-1, p.positionMs);
+    }
 }

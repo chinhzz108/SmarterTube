@@ -34,9 +34,17 @@ final class PlayerRotationPolicy {
             return new int[]{MATCH_PARENT, MATCH_PARENT};
         }
         float ratio = containerWidth / (float) containerHeight;
-        int width = containerHeight;
-        int height = Math.max(1, Math.round(containerHeight / ratio));
-        return new int[]{width, height};
+        if (containerWidth >= containerHeight) {
+            int width = containerHeight;
+            int height = Math.max(1, Math.round(containerHeight / ratio));
+            return new int[]{width, height};
+        } else {
+            // Portrait container rotated 90/270 degrees: rotated visual width equals layout height,
+            // so cap layout height to containerWidth and preserve aspect ratio.
+            int width = Math.max(1, Math.round(containerWidth * ratio));
+            int height = containerWidth;
+            return new int[]{width, height};
+        }
     }
 
     /**
