@@ -1411,13 +1411,14 @@ fn get_jstring_at(env: &mut JNIEnv, arr: &JObjectArray, arr_len: usize, idx: usi
             return Ok(String::new());
         }
         let jstr = JString::from(obj);
-        match env.get_string(&jstr) {
+        let out = match env.get_string(&jstr) {
             Ok(v) => Ok(String::from(v)),
             Err(_) => {
                 clear_pending_exception(env);
                 Ok(String::new())
             }
-        }
+        };
+        out
     });
     if res.is_err() {
         clear_pending_exception(env);
