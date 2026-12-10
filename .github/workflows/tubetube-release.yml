@@ -170,6 +170,9 @@ jobs:
           KEY_PASS: ${{ secrets.TUBETUBE_KEY_PASSWORD }}
         run: bash .github/scripts/decode-keystore.sh
 
+      - name: Build Rust Android native core
+        run: bash .github/scripts/build-rust-android.sh
+
       - name: Run unit tests & build signed Release APKs
         run: ./gradlew :smarttubetv:testStmobileDebugUnitTest :smarttubetv:assembleStmobileRelease --no-daemon
 
@@ -225,6 +228,9 @@ jobs:
           KEY_ALIAS: ${{ secrets.TUBETUBE_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.TUBETUBE_KEY_PASSWORD }}
         run: bash .github/scripts/decode-keystore.sh
+
+      - name: Build Rust Android native core
+        run: bash .github/scripts/build-rust-android.sh
 
       - name: Build personal noShorts signed APKs
         run: ./gradlew :smarttubetv:assembleStmobileRelease -PnoShorts=true --no-daemon

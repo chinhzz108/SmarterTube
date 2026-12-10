@@ -1,37 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Kakashi Mini-Player bar: swipe up to expand, swipe left/right to dismiss, tap to open. -->
+<!-- DesignBookmark Floating Morph-Island Mini-Player:
+     16dp rounded elevated glass pill docked cleanly above the bottom nav bar.
+     Supports tap/swipe-up to expand and swipe left/right to dismiss. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/mini_player_root"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:layout_marginStart="10dp"
+    android:layout_marginEnd="10dp"
+    android:layout_marginTop="4dp"
+    android:layout_marginBottom="6dp"
+    android:elevation="8dp"
     android:orientation="vertical"
     android:background="@drawable/bg_kakashi_mini_player"
     android:clickable="true"
     android:focusable="true"
     android:visibility="gone">
 
-    <ProgressBar
-        android:id="@+id/mini_player_progress"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent"
-        android:layout_height="2.5dp"
-        android:max="1000"
-        android:progress="0"
-        android:progressDrawable="@drawable/bg_mini_progress" />
-
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="58dp"
+        android:layout_height="60dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="10dp"
-        android:paddingEnd="4dp">
+        android:paddingStart="8dp"
+        android:paddingEnd="6dp">
 
         <ImageView
             android:id="@+id/mini_player_poster"
-            android:layout_width="82dp"
-            android:layout_height="46dp"
+            android:layout_width="80dp"
+            android:layout_height="45dp"
             android:background="@color/mobile_thumbnail_placeholder"
             android:contentDescription="@null"
             android:scaleType="centerCrop" />
@@ -40,6 +37,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
+            android:layout_marginEnd="6dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -50,36 +48,50 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:textColor="@color/mobile_text_primary"
-                android:textSize="14sp"
+                android:textSize="13.5sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/mini_player_channel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="1dp"
+                android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:textColor="@color/mobile_text_secondary"
-                android:textSize="12sp" />
+                android:textSize="11.5sp" />
         </LinearLayout>
 
         <ImageButton
             android:id="@+id/mini_player_play_pause"
-            android:layout_width="46dp"
-            android:layout_height="46dp"
-            android:background="@drawable/bg_borderless_feedback"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="4dp"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:background="@drawable/bg_kakashi_search_pill"
             android:contentDescription="@string/mobile_mini_player_play_pause"
             android:src="@drawable/ic_mini_pause"
             android:tint="@color/brand_accent" />
 
         <ImageButton
             android:id="@+id/mini_player_close"
-            android:layout_width="46dp"
-            android:layout_height="46dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
             android:background="@drawable/bg_borderless_feedback"
             android:contentDescription="@string/mobile_mini_player_close"
             android:src="@drawable/ic_mini_close"
             android:tint="@color/mobile_text_secondary" />
     </LinearLayout>
+
+    <ProgressBar
+        android:id="@+id/mini_player_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="2.5dp"
+        android:max="1000"
+        android:progress="0"
+        android:progressDrawable="@drawable/bg_mini_progress" />
 </LinearLayout>

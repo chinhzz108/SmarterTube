@@ -58,9 +58,11 @@ public final class MiniPlayerBar {
         mProgress = root.findViewById(R.id.mini_player_progress);
         mPlayPause = root.findViewById(R.id.mini_player_play_pause);
 
-        KakashiMotion.clipRounded(mPoster, 8f);
+        KakashiMotion.clipRounded(mRoot, 16f);
+        KakashiMotion.clipRounded(mPoster, 10f);
         mPlayPause.setOnClickListener(v -> {
             KakashiMotion.hapticTick(v);
+            KakashiMotion.popBounce(v);
             togglePlayback();
         });
         root.findViewById(R.id.mini_player_close).setOnClickListener(v -> {
@@ -304,9 +306,21 @@ public final class MiniPlayerBar {
             mVisible = true;
             mRoot.animate().cancel();
             mRoot.setTranslationX(0f);
-            mRoot.setTranslationY(0f);
-            mRoot.setAlpha(1f);
             mRoot.setVisibility(View.VISIBLE);
+            if (instant) {
+                mRoot.setTranslationY(0f);
+                mRoot.setAlpha(1f);
+            } else {
+                float liftPx = 14f * mActivity.getResources().getDisplayMetrics().density;
+                mRoot.setTranslationY(liftPx);
+                mRoot.setAlpha(0f);
+                mRoot.animate()
+                        .translationY(0f)
+                        .alpha(1f)
+                        .setDuration(200)
+                        .setInterpolator(KakashiMotion.SMOOTH_DECEL)
+                        .start();
+            }
         } else {
             mRoot.setVisibility(View.VISIBLE);
         }

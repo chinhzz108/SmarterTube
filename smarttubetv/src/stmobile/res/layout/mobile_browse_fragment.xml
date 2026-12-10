@@ -176,18 +176,31 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content" />
 
-    <!-- Kakashi In-App Bottom Navigation Bar (one-handed, tap or swipe horizontally) -->
-    <LinearLayout
-        android:id="@+id/kakashi_bottom_nav"
+    <!-- Kakashi In-App Bottom Navigation Bar with DesignBookmark sliding tab pill indicator -->
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="64dp"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
         android:background="@drawable/bg_kakashi_bottom_nav"
         android:paddingStart="6dp"
         android:paddingEnd="6dp"
         android:paddingTop="5dp"
         android:paddingBottom="5dp">
+
+        <View
+            android:id="@+id/kakashi_nav_slide_pill"
+            android:layout_width="50dp"
+            android:layout_height="30dp"
+            android:layout_gravity="top|start"
+            android:layout_marginTop="4dp"
+            android:background="@drawable/bg_kakashi_nav_pill"
+            android:visibility="invisible" />
+
+        <LinearLayout
+            android:id="@+id/kakashi_bottom_nav"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
 
         <!-- Home -->
         <LinearLayout
@@ -368,5 +381,6 @@
                 android:textColor="@color/mobile_text_secondary"
                 android:textSize="11sp" />
         </LinearLayout>
-    </LinearLayout>
+        </LinearLayout>
+    </FrameLayout>
 </LinearLayout>

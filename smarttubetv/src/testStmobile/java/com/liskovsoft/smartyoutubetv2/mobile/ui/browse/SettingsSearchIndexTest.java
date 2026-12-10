@@ -122,4 +122,21 @@ public class SettingsSearchIndexTest {
         assertEquals("", hits.get(0).category);
         assertEquals("Remember speed", hits.get(0).optionTitle);
     }
+
+    @Test
+    public void vietnameseNoAccentAndTypoQueriesMatchViaRustBridge() {
+        List<SettingsSearchIndex.Entry> all = new ArrayList<>();
+        all.add(SettingsSearchIndex.section(0, "Trình phát"));
+        all.addAll(SettingsSearchIndex.fromCategories(0, "Trình phát", Arrays.asList(
+                OptionCategory.singleSwitch(new Item("Tốc độ phát", "Ghi nhớ tốc độ cho từng kênh", false)),
+                OptionCategory.singleSwitch(new Item("Phụ đề", "Tự động bật phụ đề tiếng Việt", true)))));
+
+        List<SettingsSearchIndex.Entry> vnHits = SettingsSearchIndex.filter(all, "phu de");
+        assertEquals(1, vnHits.size());
+        assertEquals("Phụ đề", vnHits.get(0).title);
+
+        List<SettingsSearchIndex.Entry> typoHits = SettingsSearchIndex.filter(sample(), "subtitls");
+        assertEquals(1, typoHits.size());
+        assertEquals("Subtitles", typoHits.get(0).title);
+    }
 }

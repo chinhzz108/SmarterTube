@@ -15,6 +15,7 @@ import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerBar;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerState;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerTasks;
 
 import com.liskovsoft.smartyoutubetv2.common.misc.MotherActivity;
@@ -120,16 +121,28 @@ public abstract class MobileActivity extends MotherActivity {
         return true;
     }
 
+    private boolean mLiftedPrevBrowseOnFinish;
+
     @Override
     public void startActivity(Intent intent, @Nullable Bundle options) {
+        if (intent != null && intent.getComponent() != null
+                && getPackageName().equals(intent.getComponent().getPackageName())) {
+            String target = intent.getComponent().getClassName();
+            if (MiniPlayerTasks.isSingleTaskReusableTarget(target)
+                    && (intent.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) == 0) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            }
+            if (target.endsWith("MobilePlaybackActivity")) {
+                MiniPlayerState.setMinimised(false);
+            }
+        }
         super.startActivity(intent, options);
         if (usesSlideTransition() && options == null && intent != null
                 && intent.getComponent() != null
                 && getPackageName().equals(intent.getComponent().getPackageName())) {
             String target = intent.getComponent().getClassName();
             if (target.endsWith("MobilePlaybackActivity")) {
-                if (!intent.getBooleanExtra(
-                        com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerTasks.EXTRA_EXPAND, false)) {
+                if (!intent.getBooleanExtra(MiniPlayerTasks.EXTRA_EXPAND, false)) {
                     overridePendingTransition(R.anim.kakashi_player_enter, R.anim.kakashi_player_stay);
                 }
             } else if (!target.endsWith("MobileAppDialogActivity")) {
@@ -140,8 +153,13 @@ public abstract class MobileActivity extends MotherActivity {
 
     @Override
     public void finish() {
+        boolean liftedPrev = false;
+        if (hostsMiniPlayer() && !mLiftedPrevBrowseOnFinish && MiniPlayerState.isMinimised()) {
+            mLiftedPrevBrowseOnFinish = true;
+            liftedPrev = MiniPlayerTasks.bringPreviousBrowseBeforeFinish(this);
+        }
         super.finish();
-        if (usesSlideTransition() && !isTaskRoot()) {
+        if (!liftedPrev && usesSlideTransition() && !isTaskRoot()) {
             overridePendingTransition(R.anim.kakashi_slide_in_left, R.anim.kakashi_slide_out_right);
         }
     }
@@ -151,6 +169,11 @@ public abstract class MobileActivity extends MotherActivity {
     /** Whether this screen shows the mini-player bar (#96) while a video is minimised. */
     protected boolean hostsMiniPlayer() {
         return false;
+    }
+
+    /** Public accessor for process-level lifecycle tracking (see MobileApplication). */
+    public final boolean isMiniPlayerHost() {
+        return hostsMiniPlayer();
     }
 
     @Override

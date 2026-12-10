@@ -45,6 +45,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.AccountSett
 import com.liskovsoft.smartyoutubetv2.common.app.views.BrowseView;
 import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
+import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 import com.liskovsoft.smartyoutubetv2.mobile.offline.MobileOfflineActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineSupport;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
@@ -94,6 +95,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     private int mGridSpan;
     private int mShelfCardWidth;
     private int mCurrentSectionId = -1;
+    private int mPendingPlayerSectionId = -1;
     /** Guards automatic signed-out Home fallback to a public feed so we never loop. */
     private boolean mGuestFallbackTried;
 
@@ -102,6 +104,8 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     private ImageView[] mNavIcons;
     private TextView[] mNavLabels;
     private View mBottomNavBar;
+    private View mNavSlidePill;
+    private boolean mNavPillPlaced;
 
     @Nullable
     @Override
@@ -272,6 +276,15 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (mSectionSelected || mSections.isEmpty()) {
             return;
         }
+        if (mPendingPlayerSectionId != -1) {
+            int pending = mPendingPlayerSectionId;
+            mPendingPlayerSectionId = -1;
+            int idx = resolveSectionIndex(pending);
+            if (idx >= 0) {
+                selectSection(idx, false);
+                return;
+            }
+        }
         int homeIdx = indexOfSectionId(MediaGroup.TYPE_HOME);
         selectSection(homeIdx >= 0 ? homeIdx : 0, false);
     }
@@ -312,6 +325,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     public void removeAllSections() {
         mSections.clear();
         mSectionSelected = false;
+        mCurrentSectionId = -1;
         rebuildSectionPills();
     }
 
@@ -323,6 +337,14 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         BrowseSection section = mSections.get(index);
         if (section.getType() == BrowseSection.TYPE_SETTINGS_GRID && getContext() != null) {
             MobileSettingsActivity.start(getContext(), false);
+            return;
+        }
+        if (BrowseSectionReloadPolicy.shouldSkipReload(
+                mCurrentSectionId, section.getId(), mSectionSelected, isEmpty(), mProgressShowing)) {
+            updateBottomNavSelection(section.getId());
+            if (mToolbarTitle != null) {
+                mToolbarTitle.setText(section.getTitle());
+            }
             return;
         }
         boolean changed = mCurrentSectionId != section.getId();
@@ -340,6 +362,58 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (mPresenter != null) {
             mPresenter.onSectionFocused(section.getId());
         }
+    }
+
+    /**
+     * Handles a bottom-nav tab tap originating from the video player (Home / Explore /
+     * Subscriptions / Library / History) AFTER the player has smoothly minimised. If the target
+     * tab (especially Home) is already active and populated, leaves it completely untouched with
+     * zero reload, zero adapter teardown, and zero scroll reset.
+     */
+    public void switchToSectionFromPlayer(int targetId) {
+        if (mSections.isEmpty()) {
+            mPendingPlayerSectionId = targetId;
+            return;
+        }
+        if (mSectionSelected && isTargetSectionAlreadyShown(targetId) && (!isEmpty() || mProgressShowing)) {
+            return;
+        }
+        int sectionIndex = resolveSectionIndex(targetId);
+        if (sectionIndex >= 0) {
+            selectSection(sectionIndex, true);
+        } else if (targetId == MediaGroup.TYPE_USER_PLAYLISTS && OfflineSupport.isSupported() && getContext() != null) {
+            startActivity(new Intent(getContext(), MobileOfflineActivity.class));
+        }
+    }
+
+    private boolean isTargetSectionAlreadyShown(int targetId) {
+        if (targetId == mCurrentSectionId) {
+            return true;
+        }
+        if (targetId == MediaGroup.TYPE_MUSIC && isHideShorts()) {
+            return isBottomNavTabSelected(1, mCurrentSectionId);
+        }
+        if (targetId == MediaGroup.TYPE_USER_PLAYLISTS) {
+            return isBottomNavTabSelected(3, mCurrentSectionId);
+        }
+        return false;
+    }
+
+    private int resolveSectionIndex(int targetId) {
+        int sectionIndex;
+        if (targetId == MediaGroup.TYPE_MUSIC) {
+            sectionIndex = findPublicExploreSectionIndex();
+        } else {
+            sectionIndex = indexOfSectionId(targetId);
+        }
+        if (sectionIndex < 0 && targetId == MediaGroup.TYPE_SHORTS) {
+            sectionIndex = findPublicExploreSectionIndex();
+        }
+        // Library tab falls back to History if Playlists isn't available (e.g. signed-out).
+        if (sectionIndex < 0 && targetId == MediaGroup.TYPE_USER_PLAYLISTS) {
+            sectionIndex = indexOfSectionId(MediaGroup.TYPE_HISTORY);
+        }
+        return sectionIndex;
     }
 
     private int indexOfSectionId(int sectionId) {
@@ -434,6 +508,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     private void setupKakashiBottomNav(View root) {
         mBottomNavBar = root.findViewById(R.id.kakashi_bottom_nav);
+        mNavSlidePill = root.findViewById(R.id.kakashi_nav_slide_pill);
         if (mBottomNavBar == null) {
             return;
         }
@@ -586,10 +661,15 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         }
         int activeColor = ContextCompat.getColor(getContext(), R.color.brand_accent);
         int idleColor = ContextCompat.getColor(getContext(), R.color.mobile_text_secondary);
+        int selectedTabIdx = -1;
         for (int i = 0; i < BOTTOM_NAV_SECTION_IDS.length; i++) {
             boolean selected = isBottomNavTabSelected(i, sectionId);
+            if (selected) {
+                selectedTabIdx = i;
+            }
             if (mNavPills[i] != null) {
-                mNavPills[i].setBackgroundResource(selected ? R.drawable.bg_kakashi_nav_pill : 0);
+                mNavPills[i].setBackgroundResource(
+                        mNavSlidePill == null && selected ? R.drawable.bg_kakashi_nav_pill : 0);
             }
             if (mNavIcons[i] != null) {
                 ImageViewCompat.setImageTintList(mNavIcons[i],
@@ -600,20 +680,16 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 mNavLabels[i].setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
             }
         }
+        if (mNavSlidePill != null && mNavTabs != null
+                && selectedTabIdx >= 0 && selectedTabIdx < mNavTabs.length) {
+            KakashiMotion.slideTabPillTo(mNavSlidePill, mNavTabs[selectedTabIdx], mNavPillPlaced);
+            mNavPillPlaced = true;
+        }
     }
 
-    /** Strips Shorts videos when Hide Shorts is enabled. */
+    /** Strips Shorts (when enabled) and deduplicates feed video IDs via native Rust core. */
     private List<Video> filterVideos(List<Video> videos) {
-        if (videos == null || !isHideShorts()) {
-            return videos;
-        }
-        List<Video> filtered = new ArrayList<>(videos.size());
-        for (Video v : videos) {
-            if (v != null && !v.isShorts) {
-                filtered.add(v);
-            }
-        }
-        return filtered;
+        return TubeTubeRustBridge.filterAndDedupVideos(videos, isHideShorts());
     }
 
     @Override

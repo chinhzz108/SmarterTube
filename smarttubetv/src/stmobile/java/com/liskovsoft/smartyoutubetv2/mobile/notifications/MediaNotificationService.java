@@ -242,7 +242,8 @@ public class MediaNotificationService extends Service {
     /** The player activity as a tap target; also set as the MediaSession's session activity. */
     public static PendingIntent createActivityIntent(Context context) {
         Intent intent = new Intent(context, MobilePlaybackActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                .putExtra(com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerTasks.EXTRA_EXPAND, true)
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return PendingIntent.getActivity(context, 0, intent, pendingIntentFlags());
     }
 

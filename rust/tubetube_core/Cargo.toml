@@ -1,0 +1,19 @@
+[package]
+name = "tubetube_core"
+version = "0.1.0"
+edition = "2021"
+description = "Native Rust acceleration core for TubeTube (Kakashi Edition): Vietnamese diacritic folding, fuzzy search scoring, zero-GC feed deduplication, and spring/gesture physics."
+
+[lib]
+name = "tubetube_rust"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = { version = "0.21", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

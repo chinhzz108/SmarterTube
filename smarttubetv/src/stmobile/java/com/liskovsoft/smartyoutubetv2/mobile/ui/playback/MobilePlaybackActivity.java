@@ -36,6 +36,8 @@ import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobilePlayerStylePrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.PlaybackActivity;
 
+import java.lang.ref.WeakReference;
+
 /**
  * Phone playback host for the stmobile flavor.
  *
@@ -50,6 +52,7 @@ import com.liskovsoft.smartyoutubetv2.tv.ui.playback.PlaybackActivity;
  * the first video's orientation until the activity is recreated.
  */
 public class MobilePlaybackActivity extends PlaybackActivity {
+    private static WeakReference<MobilePlaybackActivity> sCurrentInstance;
     private MobilePlaybackFragment mMobileFragment;
     // Full-screen button (#46): the orientation it forced, and a sensor watch that hands rotation
     // back to the device once the phone is physically turned to match.
@@ -85,7 +88,13 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        MobilePlaybackActivity prev = sCurrentInstance != null ? sCurrentInstance.get() : null;
+        if (prev != null && prev != this && !prev.isFinishing()) {
+            prev.finishDuplicateQuietly();
+        }
+        sCurrentInstance = new WeakReference<>(this);
         super.onCreate(savedInstanceState);
+        MiniPlayerState.setMinimised(false);
         mCurrentOrientation = getResources().getConfiguration().orientation;
         syncDisplayMetricsToWindow(null);
         // Keep window background opaque black at rest/during rotation so Home never bleeds through
@@ -116,6 +125,8 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
+        MiniPlayerState.setMinimised(false);
         mSlideUpPending = intent != null && intent.getBooleanExtra(MiniPlayerTasks.EXTRA_EXPAND, false);
         applyOrientationForCurrentVideo();
     }
@@ -251,6 +262,39 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         }
     }
 
+    /**
+     * Called when the user taps a bottom-nav tab (Home / Explore / Subscriptions / Library)
+     * directly inside the Portrait player: glides down smoothly to Home FIRST, and delivers the
+     * target section AFTER Home is forward (zero Home reload when Home is already active!).
+     */
+    public void minimiseToHomeSection(int sectionType) {
+        if (mSlidingDown) {
+            return;
+        }
+        PlaybackPresenter presenter = PlaybackPresenter.instance(this);
+        Video video = presenter.getVideo();
+        boolean enabled = MobilePlayerStylePrefs.isMiniPlayerEnabled(this);
+        boolean hasVideo = video != null;
+        boolean shorts = video != null && video.isShorts;
+        boolean engine = presenter.isEngineInitialized();
+        if (MiniPlayerPolicy.shouldMinimise(enabled, hasVideo, shorts, false, engine)) {
+            beginInteractiveMinimize();
+            MiniPlayerState.setMinimised(true);
+            if (mMobileFragment != null) {
+                mMobileFragment.blockEngine(true);
+            }
+            getViewManager().blockTop(null);
+            getViewManager().removeTop(this);
+            glideMinimizeToMiniPlayer(0f, () -> {
+                MiniPlayerTasks.bringHomeForwardForSection(this, sectionType);
+                suppressSystemTransition();
+            });
+        } else {
+            MiniPlayerTasks.bringHomeForwardForSection(this, sectionType);
+            finishReally();
+        }
+    }
+
     private void minimiseWithVelocity(float velocityY) {
         if (mSlidingDown) {
             return; // a second Back or release during the glide
@@ -262,13 +306,14 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         if (mMobileFragment != null) {
             mMobileFragment.blockEngine(true);
         }
+        getViewManager().blockTop(null);
         getViewManager().removeTop(this);
         glideMinimizeToMiniPlayer(velocityY, () -> {
             boolean moved = MiniPlayerTasks.bringBrowseForward(this);
-            Log.d(TAG_MINI, "minimise(): fragment=" + (mMobileFragment != null) + " browseTaskMoved=" + moved
+            Log.d(TAG_MINI, "minimise(): fragment=" + (mMobileFragment != null) + " browseMoved=" + moved
                     + (moved ? "" : " -> starting Home"));
             if (!moved) {
-                getViewManager().startView(BrowseView.class);
+                MiniPlayerTasks.bringHomeForwardForSection(this, MiniPlayerTasks.SECTION_UNCHANGED);
             }
             suppressSystemTransition();
         });
@@ -309,7 +354,10 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     /** Called the instant a downward drag engages on the portrait video or title header. */
     public void beginInteractiveMinimize() {
-        setWindowTranslucent(true);
+        // Only turn translucent when a TubeTube browse screen is alive directly behind us in the
+        // same task; on cold external YouTube links (no Home behind us), keep opaque black so the
+        // phone Launcher never bleeds through.
+        setWindowTranslucent(MiniPlayerTasks.hasBrowseTask(this));
         View video = getVideoSurfaceContainer();
         View panel = findViewById(R.id.mobile_below_video_panel);
         View nav = findViewById(R.id.mobile_shorts_nav_bar);
@@ -604,6 +652,9 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     @Override
     protected void onDestroy() {
         Log.d(TAG_MINI, "player onDestroy: minimised=" + MiniPlayerState.isMinimised() + " finishing=" + isFinishing());
+        if (sCurrentInstance != null && sCurrentInstance.get() == this) {
+            sCurrentInstance = null;
+        }
         super.onDestroy();
     }
 
@@ -621,22 +672,31 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     private boolean mFinishingForReal;
 
+    /** Finishes a stale parked duplicate cleanly without touching the foreground activity. */
+    private void finishDuplicateQuietly() {
+        mFinishingForReal = true;
+        if (mMobileFragment != null) {
+            mMobileFragment.blockEngine(false);
+        }
+        super.finishReally();
+    }
+
     /**
-     * Closing the player (Back with the mini-player off, bar close, PiP dismiss): the base class
-     * relaunches the "parent view" from this activity. This task only holds the player, so that
-     * launch would land the parent inside it. When a browse task exists, suppress the launch (see
-     * {@link #startActivity}) and bring that task forward instead.
+     * Closing the player (Back with the mini-player off, bar close, PiP dismiss): in single-task
+     * mode, Home/Channel/Search already sit in this same task (either directly behind us when
+     * expanded, or already in foreground above us when closed from the Mini-Player bar). Suppress
+     * the base class's redundant parent relaunch so finishing simply reveals/keeps the live browse
+     * screen untouched.
      */
     @Override
     public void finishReally() {
-        Log.d(TAG_MINI, "finishReally(): browseTask=" + MiniPlayerTasks.hasBrowseTask(this));
+        boolean hasBrowse = MiniPlayerTasks.hasBrowseTask(this);
+        Log.d(TAG_MINI, "finishReally(): hasBrowse=" + hasBrowse + " minimised=" + MiniPlayerState.isMinimised());
         MiniPlayerState.setMinimised(false);
-        mFinishingForReal = MiniPlayerTasks.hasBrowseTask(this);
+        getViewManager().blockTop(null);
+        mFinishingForReal = hasBrowse;
         super.finishReally();
-        if (mFinishingForReal) {
-            MiniPlayerTasks.bringBrowseForward(this);
-            MiniPlayerTasks.finishPlayerTasks(this);
-        }
+        MiniPlayerTasks.syncRecentsVisibility(this, false);
     }
 
     @Override
@@ -645,6 +705,14 @@ public class MobilePlaybackActivity extends PlaybackActivity {
                 && (intent.getComponent() == null
                     || !MobilePlaybackActivity.class.getName().equals(intent.getComponent().getClassName()))) {
             return;
+        }
+        if (intent != null && intent.getComponent() != null
+                && getPackageName().equals(intent.getComponent().getPackageName())) {
+            String target = intent.getComponent().getClassName();
+            if (MiniPlayerTasks.isSingleTaskReusableTarget(target)
+                    && (intent.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) == 0) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            }
         }
         super.startActivity(intent, options);
     }
@@ -962,10 +1030,20 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        // Safety net: if a minimised player was unexpectedly uncovered without an explicit expand
+        // or new-video launch (onNewIntent/onCreate clears minimised), stay minimised and lift
+        // the live browse screen back immediately (or move task to back if none exists).
+        if (MiniPlayerState.isMinimised() && !mFinishingForReal && !isFinishing()) {
+            if (!MiniPlayerTasks.bringBrowseForward(this)) {
+                moveTaskToBack(true);
+            }
+            return;
+        }
+        getViewManager().blockTop(null);
         mCurrentOrientation = getResources().getConfiguration().orientation;
         syncDisplayMetricsToWindow(null);
         mSlidingDown = false;
-        MiniPlayerState.setMinimised(false); // expanded (bar tap, notification, new video)
+        MiniPlayerState.setMinimised(false);
         MiniPlayerTasks.syncRecentsVisibility(this, true);
         slideUpIfRequested();
         reapplyFullscreen();

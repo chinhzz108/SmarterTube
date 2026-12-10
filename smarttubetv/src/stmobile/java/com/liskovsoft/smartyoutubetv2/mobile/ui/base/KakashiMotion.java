@@ -12,6 +12,8 @@ import android.view.animation.OvershootInterpolator;
 
 import androidx.core.view.animation.PathInterpolatorCompat;
 
+import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
+
 /**
  * Shared Kakashi motion curves, hardware-accelerated rounded clipping, tactile press feedback,
  * and velocity-aware fling helpers for smooth 60/120fps Android touch UX.
@@ -157,15 +159,68 @@ public final class KakashiMotion {
     }
 
     /**
-     * Smooth hyperbolic rubber-band damping for over-scrolling past a boundary (e.g. pulling down
-     * on the very first Short or pulling up on a bottom sheet).
+     * Smooth DesignBookmark-inspired rubber-band damping (powered by native Rust core on Android).
      */
     public static float applyRubberBand(float offset, float maxRange) {
-        if (maxRange <= 0f || offset == 0f) {
-            return 0f;
+        return TubeTubeRustBridge.rubberBand(offset, maxRange);
+    }
+
+    /**
+     * DesignBookmark "Like burst" tactile micro-interaction: spring-pops the tapped control
+     * with a crisp haptic tick while staying 100% GPU RenderThread accelerated.
+     */
+    public static void likeBurst(View view) {
+        if (view == null) {
+            return;
         }
-        float abs = Math.abs(offset);
-        float damped = (abs * maxRange) / (abs + maxRange * 1.4f);
-        return offset > 0f ? damped : -damped;
+        hapticTick(view);
+        view.animate().cancel();
+        view.animate()
+                .scaleX(1.22f)
+                .scaleY(1.22f)
+                .setDuration(110)
+                .setInterpolator(FAST_OUT_SLOW_IN)
+                .withEndAction(() -> view.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(220)
+                        .setInterpolator(SOFT_SPRING)
+                        .start())
+                .start();
+    }
+
+    /**
+     * DesignBookmark "Tab pill" sliding indicator: glides the shared frosted capsule horizontally
+     * to align behind {@code targetTab} with spring-deceleration physics.
+     */
+    public static void slideTabPillTo(View pill, View targetTab, boolean animate) {
+        if (pill == null || targetTab == null) {
+            return;
+        }
+        Runnable apply = () -> {
+            int tabW = targetTab.getWidth();
+            int pillW = pill.getWidth();
+            if (tabW <= 0 || pillW <= 0) {
+                return;
+            }
+            float targetX = targetTab.getLeft() + (tabW - pillW) * 0.5f;
+            pill.setVisibility(View.VISIBLE);
+            pill.animate().cancel();
+            if (!animate) {
+                pill.setTranslationX(targetX);
+                pill.setScaleX(1f);
+            } else {
+                pill.animate()
+                        .translationX(targetX)
+                        .setDuration(220)
+                        .setInterpolator(SMOOTH_DECEL)
+                        .start();
+            }
+        };
+        if (targetTab.getWidth() > 0 && pill.getWidth() > 0) {
+            apply.run();
+        } else {
+            targetTab.post(apply);
+        }
     }
 }

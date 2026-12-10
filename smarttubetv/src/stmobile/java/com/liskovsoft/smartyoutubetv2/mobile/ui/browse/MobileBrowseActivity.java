@@ -2,23 +2,30 @@ package com.liskovsoft.smartyoutubetv2.mobile.ui.browse;
 
 import android.Manifest;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.fragment.app.Fragment;
 
 import com.liskovsoft.mediaserviceinterfaces.ServiceManager;
 import com.liskovsoft.smartyoutubetv2.mobile.notifications.NotificationPollWorker;
 import com.liskovsoft.smartyoutubetv2.mobile.stats.StatsDialogs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.MobileActivity;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerState;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerTasks;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileNotificationPrefs;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
 import com.liskovsoft.smartyoutubetv2.mobile.update.LaunchUpdateNotices;
 import com.liskovsoft.smartyoutubetv2.tv.R;
+
+import java.lang.ref.WeakReference;
 
 /**
  * Host for the native phone Home screen. Replaces the TV BrowseActivity for the
@@ -33,13 +40,20 @@ public class MobileBrowseActivity extends MobileActivity {
     private static final int REQ_POST_NOTIFICATIONS = 1001;
     /** Re-ask for a revoked notification permission at most once per process, not on every screen. */
     private static boolean sPermissionRechecked;
+    private static WeakReference<MobileBrowseActivity> sCurrentInstance;
     /** Next launch dialog, held while the system notification-permission dialog is up. */
     @Nullable
     private Runnable mAfterPermission;
+    private OnBackPressedCallback mMinimisedBackCallback;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        MobileBrowseActivity prev = sCurrentInstance != null ? sCurrentInstance.get() : null;
+        if (prev != null && prev != this && !prev.isFinishing()) {
+            prev.finish();
+        }
+        sCurrentInstance = new WeakReference<>(this);
         setContentView(R.layout.mobile_browse_activity);
 
         if (getSupportFragmentManager().findFragmentById(R.id.mobile_browse_root) == null) {
@@ -47,6 +61,31 @@ public class MobileBrowseActivity extends MobileActivity {
                     .replace(R.id.mobile_browse_root, new MobileBrowseFragment())
                     .commit();
         }
+
+        // In single-task mode, a minimised player sits parked below Home in the same task.
+        // Pressing Back on Home while minimised must move the task to background (like YouTube),
+        // keeping background audio alive and NEVER popping back into the minimised player.
+        mMinimisedBackCallback = new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (MiniPlayerState.isMinimised()) {
+                    moveTaskToBack(true);
+                    return;
+                }
+                setEnabled(false);
+                try {
+                    getOnBackPressedDispatcher().onBackPressed();
+                } finally {
+                    setEnabled(true);
+                }
+            }
+        };
+        getOnBackPressedDispatcher().addCallback(this, mMinimisedBackCallback);
+
+        // Pre-warm YouTube player extractor & app info immediately after first Home frame paints,
+        // instead of waiting 10 seconds in SplashPresenter — cuts first-video cold start sharply.
+        getWindow().getDecorView().post(() -> YouTubeServiceManager.instance().warmUpCacheIfNeeded());
+        deliverTargetSectionIfPresent(getIntent());
 
         // One-time launch dialogs, one after another - never stacked.
         LaunchDialogQueue dialogs = new LaunchDialogQueue(this);
@@ -58,6 +97,48 @@ public class MobileBrowseActivity extends MobileActivity {
         // update-available notice + one-time "What's new"
         dialogs.add(done -> LaunchUpdateNotices.onHomeCreated(this, done));
         dialogs.start();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        deliverTargetSectionIfPresent(intent);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (MiniPlayerState.isMinimised()) {
+            moveTaskToBack(true);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (sCurrentInstance != null && sCurrentInstance.get() == this) {
+            sCurrentInstance = null;
+        }
+        super.onDestroy();
+    }
+
+    private void deliverTargetSectionIfPresent(@Nullable Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        int sectionId = intent.getIntExtra(
+                MiniPlayerTasks.EXTRA_TARGET_SECTION, MiniPlayerTasks.SECTION_UNCHANGED);
+        if (sectionId == MiniPlayerTasks.SECTION_UNCHANGED) {
+            return;
+        }
+        intent.removeExtra(MiniPlayerTasks.EXTRA_TARGET_SECTION);
+        getWindow().getDecorView().post(() -> {
+            Fragment f = getSupportFragmentManager().findFragmentById(R.id.mobile_browse_root);
+            if (f instanceof MobileBrowseFragment) {
+                ((MobileBrowseFragment) f).switchToSectionFromPlayer(sectionId);
+            }
+        });
     }
 
     /**

@@ -94,19 +94,15 @@
             tools:node="merge"
             tools:replace="android:screenOrientation,android:launchMode" />
 
-        <!-- Mini-player (#96): the player has its own task (singleTask + its own affinity) so it can
-             stay parked, still playing, behind the browse screens. Screens the player opens start
-             from the foreground activity (ViewManager hook, set in MobileApplication) so they stay
-             in the player's task; see docs/design/mini-player.md. -->
-        <!-- Phone playback host. Extends the TV PlaybackActivity; screen orientation is
-             chosen at runtime by video type — portrait for Shorts, landscape otherwise.
-             screenOrientation="behind" makes it open in the caller's orientation (Home is
-             portrait) so a Short never flashes landscape before the runtime lock applies. -->
+        <!-- Unified single-task architecture: the player shares the app's ONE task (singleTop,
+             default affinity) so Home/Channel/Search ALWAYS sit directly behind the video — even
+             after leaving TubeTube to another app or Launcher and returning. Dragging down reveals
+             Home live and reorders it above the parked player with FLAG_ACTIVITY_REORDER_TO_FRONT;
+             Recents natively shows only one TubeTube card at all times. -->
         <activity
             android:name="com.liskovsoft.smartyoutubetv2.mobile.ui.playback.MobilePlaybackActivity"
             android:exported="false"
-            android:launchMode="singleTask"
-            android:taskAffinity="${applicationId}.player"
+            android:launchMode="singleTop"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
             android:screenOrientation="behind"
             android:supportsPictureInPicture="true"
@@ -126,11 +122,12 @@
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.SmarterTube.Mobile.TranslucentPanel" />
 
-        <!-- Native phone Home screen (Phase 2). singleTask = the root of the app task. -->
+        <!-- Native phone Home screen. singleTop (never singleTask) so FLAG_ACTIVITY_REORDER_TO_FRONT
+             can lift Home above the parked Mini-Player inside the same task without destroying it. -->
         <activity
             android:name="com.liskovsoft.smartyoutubetv2.mobile.ui.browse.MobileBrowseActivity"
             android:exported="false"
-            android:launchMode="singleTask"
+            android:launchMode="singleTop"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.SmarterTube.Mobile" />
@@ -206,14 +203,13 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.SmarterTube.Mobile" />
 
-        <!-- Native phone Search screen. singleTask so when the player closes, relaunching
-             this activity routes to the existing instance and clears the player off the top
-             (singleTop would instead spawn a duplicate below the player). adjustResize so the
-             keyboard pushes the results/suggestions list instead of covering it. -->
+        <!-- Native phone Search screen. singleTop so FLAG_ACTIVITY_REORDER_TO_FRONT can bring it
+             above the parked Mini-Player in the same task without destroying playback. adjustResize
+             so the keyboard pushes the results/suggestions list instead of covering it. -->
         <activity
             android:name="com.liskovsoft.smartyoutubetv2.mobile.ui.search.MobileSearchActivity"
             android:exported="false"
-            android:launchMode="singleTask"
+            android:launchMode="singleTop"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize"

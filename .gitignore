@@ -95,3 +95,7 @@ tmp/
 fabric.properties
 *BAK.java
 hs_err_pid*.log
+
+# Native Rust Android build outputs (built fresh in GitHub Actions CI)
+rust/tubetube_core/target/
+smarttubetv/src/stmobile/jniLibs/

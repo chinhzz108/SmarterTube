@@ -17,18 +17,24 @@ import com.liskovsoft.smartyoutubetv2.common.app.views.SplashView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.ViewManager;
 import com.liskovsoft.smartyoutubetv2.common.app.views.WebBrowserView;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
+import com.liskovsoft.sharedutils.okhttp.OkHttpManager;
+import com.liskovsoft.sharedutils.prefs.GlobalPreferences;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.manager.PlayerConstants;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.BrowsePresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.service.SidebarService;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.GeneralSettingsPresenter;
+import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
 import com.liskovsoft.smartyoutubetv2.common.prefs.AppPrefs;
 import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.MobileActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.MobileBrowseActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.channel.MobileChannelActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.channeluploads.MobileChannelUploadsActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.dialogs.MobileAppDialogActivity;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerTasks;
+import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 import com.liskovsoft.smartyoutubetv2.mobile.notifications.NotificationPollWorker;
 import com.liskovsoft.smartyoutubetv2.mobile.stats.StatsReporter;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.playback.MobilePlaybackActivity;
@@ -94,6 +100,11 @@ public class MobileApplication extends MainApplication {
         // exceptions it deliberately swallows are never recorded as crashes.
         StatsReporter.installCrashHandler(this);
         super.onCreate();
+        TubeTubeRustBridge.logStartupStatus();
+        // Re-enable HTTP keep-alive (MainApplication static block disables it for legacy TV boxes)
+        // and apply phone-optimized networking BEFORE any OkHttp/YouTube client is built.
+        System.setProperty("http.keepAlive", "true");
+        optimizePhonePlaybackNetworkingOnce();
 
         // Opt-in anonymous usage heartbeat: at most once a day, whenever any screen starts.
         // No-op unless the user opted in (see StatsReporter).
@@ -104,9 +115,9 @@ public class MobileApplication extends MainApplication {
             }
         });
 
-        // Mini-player (#96): the player lives in its own task, so every screen it opens (dialogs,
-        // channel, search) must start from the foreground activity to join that task. Track the
-        // last resumed activity for ViewManager; shared code stays on its old path without this.
+        // Unified single-task tracking: keeps every screen in ONE task and records live browse
+        // screens in Z-order so minimising/closing the player always reveals the exact underlying
+        // TubeTube screen (even after leaving the app to Launcher/another app and returning).
         registerActivityLifecycleCallbacks(new ActivityStartedCallback() {
             @Override
             public void onActivityStarted(Activity activity) {}
@@ -118,12 +129,18 @@ public class MobileApplication extends MainApplication {
                 } else if (activity instanceof MobileBrowseActivity) {
                     mHomeTaskId = activity.getTaskId();
                 }
+                if (activity instanceof MobileActivity && ((MobileActivity) activity).isMiniPlayerHost()) {
+                    MiniPlayerTasks.onBrowseActivityCreated(activity.getClass());
+                }
             }
 
             @Override
             public void onActivityResumed(Activity activity) {
                 mForeground = new java.lang.ref.WeakReference<>(activity);
                 mForegroundStopped = false;
+                if (activity instanceof MobileActivity && ((MobileActivity) activity).isMiniPlayerHost()) {
+                    MiniPlayerTasks.onBrowseActivityResumed(activity.getClass());
+                }
             }
 
             @Override
@@ -138,6 +155,9 @@ public class MobileApplication extends MainApplication {
                 if (activity instanceof SplashActivity) {
                     mSplashActive = false;
                 }
+                if (activity instanceof MobileActivity && ((MobileActivity) activity).isMiniPlayerHost()) {
+                    MiniPlayerTasks.onBrowseActivityDestroyed(activity.getClass());
+                }
                 if (mForeground != null && mForeground.get() == activity) {
                     mForeground = null;
                 }
@@ -148,14 +168,10 @@ public class MobileApplication extends MainApplication {
             if (a == null || a.isFinishing()) {
                 return null;
             }
-            // #120: relaunching from the launcher while the app sits in the background makes
-            // SplashActivity start the default view from this stale, stopped activity. The system
-            // refuses to bring a task to the front when the launching task isn't focused (seen on
-            // Android 7/8), so the splash just falls back to the previous app. For the Home task,
-            // skip the stale source: ViewManager then uses its NEW_TASK path, which brings the
-            // existing task forward. A parked player's task keeps the source launch, because a
-            // NEW_TASK launch of a screen opened over the player would not join that task.
-            if (mForegroundStopped && mSplashActive && a.getTaskId() == mHomeTaskId) {
+            // Relaunching from the launcher while the app is backgrounded: return null so
+            // ViewManager uses FLAG_ACTIVITY_NEW_TASK to bring our single existing task forward
+            // cleanly as one atomic unit (Home + Player stay stacked together).
+            if (mForegroundStopped && mSplashActive) {
                 return null;
             }
             return a;
@@ -190,6 +206,42 @@ public class MobileApplication extends MainApplication {
         // instead of popping a "Position of …" picker after every tick — a TV-remote flow that
         // reads as broken on a touchscreen. Reordering stays under "Context menu sorting".
         GeneralSettingsPresenter.sAskMenuItemPosition = false;
+    }
+
+    /**
+     * Phone playback speed & reliability defaults (applied once on fresh install or upgrade):
+     * 1. Switch ExoPlayer from bundled 2022 Cronet (whose QUIC implementation frequently stalls
+     *    for 20s on mobile networks / googlevideo CDNs) to OkHttp with persistent TLS 1.3
+     *    keep-alive connection pooling (ConnectionPool 20/5min) + HTTP/1.1 seek safety.
+     * 2. Reset PreferredDnsType back to DNS_TYPE_SYSTEM (heals devices previously hijacked to
+     *    PublicDnsResolver 8.8.8.8, which blocked 500ms per lookup and bypassed local ISP CDN edge
+     *    caches).
+     * 3. Disable ErrorFixerController's destructive auto-switch-to-Google-DNS + ProcessPhoenix
+     *    full-app restart loop, eliminating random app reloads and "Fixing stalled client..." spirals.
+     * 4. Default TV's 4K60 VP9 preset down to crisp phone 1080p60 (VIDEO_FHD_VP9_60) once so first
+     *    frame downloads 3-5x faster on mobile Wi-Fi/4G (users can still pick 1440p/4K anytime).
+     */
+    private void optimizePhonePlaybackNetworkingOnce() {
+        SharedPreferences prefs = getSharedPreferences("mobile_player_prefs", MODE_PRIVATE);
+        if (!prefs.getBoolean("phone_playback_net_opt_v1", false)) {
+            GlobalPreferences.instance(this).setPreferredDnsType(GlobalPreferences.DNS_TYPE_SYSTEM);
+            OkHttpManager.unhold(); // ensure OkHttp singleton rebuilds with System DNS
+
+            PlayerTweaksData tweaks = PlayerTweaksData.instance(this);
+            tweaks.setPreferredDnsType(PlayerTweaksData.DNS_TYPE_SYSTEM);
+            tweaks.setPlayerDataSource(PlayerTweaksData.PLAYER_DATA_SOURCE_OKHTTP);
+            tweaks.setNetworkErrorFixingDisabled(true);
+            tweaks.persistNow();
+
+            PlayerData playerData = PlayerData.instance(this);
+            FormatItem currentVideo = playerData.getFormat(FormatItem.TYPE_VIDEO);
+            if (currentVideo == null || FormatItem.VIDEO_4K_VP9_60.equals(currentVideo)) {
+                playerData.setFormat(FormatItem.VIDEO_FHD_VP9_60);
+                playerData.persistNow();
+            }
+
+            prefs.edit().putBoolean("phone_playback_net_opt_v1", true).apply();
+        }
     }
 
     /**

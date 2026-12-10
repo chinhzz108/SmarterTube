@@ -2512,10 +2512,15 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 }).start();
     }
 
-    /** Navigate to a browse section and close the Shorts player. */
+    /** Navigate smoothly to a Home/browse tab without triggering an immediate Home reload mid-glide. */
     private void navigateToSection(int sectionType) {
-        BrowsePresenter.instance(getContext()).selectSection(sectionType);
-        requireActivity().onBackPressed();
+        Activity activity = getActivity();
+        if (activity instanceof MobilePlaybackActivity) {
+            ((MobilePlaybackActivity) activity).minimiseToHomeSection(sectionType);
+        } else if (activity != null) {
+            BrowsePresenter.instance(getContext()).selectSection(sectionType);
+            activity.onBackPressed();
+        }
     }
 
     /** Slide the "You" profile sheet up from the bottom. */
@@ -3152,10 +3157,12 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mPortraitLikeBtn = activity.findViewById(R.id.mobile_video_like_btn);
         mPortraitDislikeBtn = activity.findViewById(R.id.mobile_video_dislike_btn);
         if (mPortraitLikeBtn != null) {
-            mPortraitLikeBtn.setOnClickListener(v ->
-                    PlaybackPresenter.instance(getContext())
-                            .onButtonClicked(R.id.action_thumbs_up,
-                                    currentButtonState(R.id.action_thumbs_up)));
+            mPortraitLikeBtn.setOnClickListener(v -> {
+                KakashiMotion.likeBurst(v);
+                PlaybackPresenter.instance(getContext())
+                        .onButtonClicked(R.id.action_thumbs_up,
+                                currentButtonState(R.id.action_thumbs_up));
+            });
         }
         if (mPortraitDislikeBtn != null) {
             mPortraitDislikeBtn.setOnClickListener(v ->

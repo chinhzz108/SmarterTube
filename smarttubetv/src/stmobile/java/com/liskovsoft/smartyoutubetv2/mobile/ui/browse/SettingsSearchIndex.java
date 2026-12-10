@@ -2,6 +2,7 @@ package com.liskovsoft.smartyoutubetv2.mobile.ui.browse;
 
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionCategory;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionItem;
+import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -120,26 +121,48 @@ final class SettingsSearchIndex {
     }
 
     /**
-     * Entries matching {@code query}: every whitespace-separated word must appear (case-insensitive)
-     * somewhere in the entry. Title hits rank first, then category/section, then summary, then
-     * option labels; ties keep the settings' own order.
+     * Entries matching {@code query}: every whitespace-separated word must appear (Vietnamese
+     * diacritic-insensitive, case-insensitive, plus 1-edit typo fuzzy fallback via native Rust core).
+     * Title hits rank first, then category/section, then summary, then option labels; ties keep
+     * the settings' own order.
      */
     static List<Entry> filter(List<Entry> all, String query) {
         List<Entry> out = new ArrayList<>();
-        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-        if (q.isEmpty() || all == null) {
+        String trimmed = query == null ? "" : query.trim();
+        if (trimmed.isEmpty() || all == null || all.isEmpty()) {
             return out;
         }
-        String[] words = q.split("\\s+");
+        int n = all.size();
+        String[] titles = new String[n];
+        String[] contexts = new String[n];
+        String[] summaries = new String[n];
+        String[] extras = new String[n];
+        for (int i = 0; i < n; i++) {
+            Entry e = all.get(i);
+            titles[i] = e.title;
+            contexts[i] = e.category + " " + e.section;
+            summaries[i] = e.summary;
+            extras[i] = e.extra;
+        }
+        int[] rawScores = TubeTubeRustBridge.scoreSettingsBatch(titles, contexts, summaries, extras, trimmed);
+        String foldedFirstWord = TubeTubeRustBridge.foldText(trimmed).split("\\s+")[0];
+
         List<int[]> scored = new ArrayList<>(); // {score, index}
         Set<String> seen = new HashSet<>();
-        for (int i = 0; i < all.size(); i++) {
-            Entry e = all.get(i);
-            int score = score(e, words);
-            if (score < 0 || !seen.add(e.section + "\u0001" + e.category + "\u0001" + e.title)) {
+        for (int i = 0; i < n; i++) {
+            int raw = rawScores[i];
+            if (raw < 0) {
                 continue;
             }
-            scored.add(new int[]{score, i});
+            Entry e = all.get(i);
+            if (!seen.add(e.section + "\u0001" + e.category + "\u0001" + e.title)) {
+                continue;
+            }
+            int rank = raw * 2;
+            if (raw == 0 && !TubeTubeRustBridge.foldText(e.title).startsWith(foldedFirstWord)) {
+                rank = 1; // exact title starting with first word beats substring title match
+            }
+            scored.add(new int[]{rank, i});
         }
         Collections.sort(scored, (a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(a[1], b[1])); // List.sort is API 24 (#116)
         for (int[] s : scored) {
@@ -149,36 +172,6 @@ final class SettingsSearchIndex {
             }
         }
         return out;
-    }
-
-    /** Lower is better; -1 = no match. */
-    private static int score(Entry e, String[] words) {
-        String title = e.title.toLowerCase(Locale.ROOT);
-        String context = (e.category + " " + e.section).toLowerCase(Locale.ROOT);
-        String summary = e.summary.toLowerCase(Locale.ROOT);
-        String extra = e.extra.toLowerCase(Locale.ROOT);
-        int worst = 0;
-        boolean allInTitle = true;
-        for (String w : words) {
-            int s;
-            if (title.contains(w)) {
-                s = 0;
-            } else if (context.contains(w)) {
-                s = 1;
-                allInTitle = false;
-            } else if (summary.contains(w)) {
-                s = 2;
-                allInTitle = false;
-            } else if (extra.contains(w)) {
-                s = 3;
-                allInTitle = false;
-            } else {
-                return -1;
-            }
-            worst = Math.max(worst, s);
-        }
-        // Title starting with the first word beats a title merely containing it.
-        return allInTitle && title.startsWith(words[0]) ? 0 : worst + (allInTitle ? 1 : 0);
     }
 
     private static String str(CharSequence text) {
