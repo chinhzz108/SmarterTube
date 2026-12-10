@@ -23,7 +23,7 @@ final class CastPlayback {
                 if (id == null || id.isEmpty()) {
                     videoId = null;
                     positionMs = -1;
-                    durationMs = 0;
+                    durationMs = -1;
                     state = LoungeProtocol.STATE_IDLE;
                     mUpdatedAtMs = nowMs;
                     return true;
