@@ -17,7 +17,9 @@ import com.liskovsoft.smartyoutubetv2.mobile.ui.search.MobileSearchActivity;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Single-task coordinator for the in-app Mini-Player.
@@ -42,9 +44,12 @@ public final class MiniPlayerTasks {
     public static final int SECTION_UNCHANGED = Integer.MIN_VALUE;
 
     private static final List<Class<? extends Activity>> sBrowseStack = new ArrayList<>();
+    private static final Map<Class<? extends Activity>, Integer> sInstanceCounts = new HashMap<>();
 
     /** Records a live browse-family activity (hostsMiniPlayer() == true) in Z-order. */
     public static synchronized void onBrowseActivityCreated(@NonNull Class<? extends Activity> cls) {
+        Integer prev = sInstanceCounts.get(cls);
+        sInstanceCounts.put(cls, (prev != null ? prev : 0) + 1);
         if (!sBrowseStack.contains(cls)) {
             sBrowseStack.add(cls);
         }
@@ -56,9 +61,16 @@ public final class MiniPlayerTasks {
         sBrowseStack.add(cls);
     }
 
-    /** Removes a destroyed browse-family activity from the live return stack. */
+    /** Removes a destroyed browse-family activity only when its last live instance is gone. */
     public static synchronized void onBrowseActivityDestroyed(@NonNull Class<? extends Activity> cls) {
-        sBrowseStack.remove(cls);
+        Integer prev = sInstanceCounts.get(cls);
+        int next = prev != null ? prev - 1 : 0;
+        if (next <= 0) {
+            sInstanceCounts.remove(cls);
+            sBrowseStack.remove(cls);
+        } else {
+            sInstanceCounts.put(cls, next);
+        }
     }
 
     /** Pure decision: activities that must reuse their single instance in the shared task. */

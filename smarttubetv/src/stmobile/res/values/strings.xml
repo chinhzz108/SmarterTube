@@ -301,6 +301,7 @@
     <string name="mobile_empty_history_guest">Sign in to sync your watch history across devices.</string>
     <string name="mobile_empty_history_none">No watch history yet. Videos you watch will appear here.</string>
     <string name="mobile_empty_signin_cta">Sign in</string>
+    <string name="mobile_press_back_again_exit">Press Back again to exit</string>
     <string name="mobile_player_speed_row">Playback speed · %1$s</string>
     <string name="mobile_player_speed_title">Playback speed</string>
     <string name="mobile_player_speed_normal">Normal (1x)</string>

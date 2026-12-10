@@ -665,10 +665,12 @@ final class ModernPlayerChrome {
         mSheet.setAlpha(1f);
         mSheetCard.setTranslationY(0f);
         if (mSheetShowsUpNext) {
-            // Hand the up-next adapter back to the portrait panel's list.
+            // Hand the up-next adapter back to the portrait panel's list with its scrollable header.
             mSheetList.setAdapter(null);
+            UpNextRowAdapter adapter = mHost.upNextAdapter();
+            if (adapter != null) adapter.setShowHeader(true);
             RecyclerView panelList = mHost.upNextList();
-            if (panelList != null) panelList.setAdapter(mHost.upNextAdapter());
+            if (panelList != null) panelList.setAdapter(adapter);
             mSheetShowsUpNext = false;
         } else {
             mSheetList.setAdapter(null);
@@ -1095,6 +1097,7 @@ final class ModernPlayerChrome {
         // One adapter, one list at a time: borrow it from the (hidden in landscape) portrait panel.
         RecyclerView panelList = mHost.upNextList();
         if (panelList != null) panelList.setAdapter(null);
+        adapter.setShowHeader(false);
         mSheetShowsUpNext = true;
         mSheetTitle.setText(R.string.mobile_player_more_videos);
         mSheetList.setAdapter(adapter);

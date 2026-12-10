@@ -4,6 +4,7 @@ import android.text.TextUtils;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -32,6 +33,7 @@ import java.util.List;
 public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private static final int TYPE_VIDEO = 0;
     private static final int TYPE_CHAPTERS = 1;
+    private static final int TYPE_HEADER = 2;
 
     public interface OnVideo {
         void onVideo(Video video);
@@ -41,10 +43,28 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
     private final List<Video> mChapters = new ArrayList<>();
     private final OnVideo mClick;
     private final OnVideo mLongClick;
+    private View mPortraitHeader;
+    private boolean mShowHeader;
 
     public UpNextRowAdapter(OnVideo click, OnVideo longClick) {
         mClick = click;
         mLongClick = longClick;
+    }
+
+    /** Attaches the portrait below-video header block as item #0 so it scrolls smoothly with Up-Next. */
+    public void setPortraitHeader(View headerView) {
+        mPortraitHeader = headerView;
+        mShowHeader = headerView != null;
+        notifyDataSetChanged();
+    }
+
+    /** Toggles header visibility (hidden when borrowed by landscape "More videos" sheet). */
+    public void setShowHeader(boolean show) {
+        boolean next = show && mPortraitHeader != null;
+        if (mShowHeader != next) {
+            mShowHeader = next;
+            notifyDataSetChanged();
+        }
     }
 
     public void appendVideos(List<Video> videos) {
@@ -74,18 +94,23 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
             mChapters.addAll(chapters);
         }
         boolean has = !mChapters.isEmpty();
+        int idx = headerCount();
         if (had && has) {
-            notifyItemChanged(0);
+            notifyItemChanged(idx);
         } else if (had) {
-            notifyItemRemoved(0);
+            notifyItemRemoved(idx);
         } else if (has) {
-            notifyItemInserted(0);
+            notifyItemInserted(idx);
         }
     }
 
-    /** Adapter position of the first video row (the chapters strip, if any, comes first). */
+    private int headerCount() {
+        return (mShowHeader && mPortraitHeader != null) ? 1 : 0;
+    }
+
+    /** Adapter position of the first video row (portrait header and optional chapters strip come first). */
     private int offset() {
-        return mChapters.isEmpty() ? 0 : 1;
+        return headerCount() + (mChapters.isEmpty() ? 0 : 1);
     }
 
     private boolean containsId(String videoId) {
@@ -143,6 +168,10 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
 
     @Override
     public int getItemViewType(int position) {
+        int hc = headerCount();
+        if (hc == 1 && position == 0) {
+            return TYPE_HEADER;
+        }
         return position < offset() ? TYPE_CHAPTERS : TYPE_VIDEO;
     }
 
@@ -150,6 +179,12 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
     @Override
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         LayoutInflater inflater = LayoutInflater.from(parent.getContext());
+        if (viewType == TYPE_HEADER) {
+            FrameLayout box = new FrameLayout(parent.getContext());
+            box.setLayoutParams(new RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return new HeaderHolder(box);
+        }
         if (viewType == TYPE_CHAPTERS) {
             return new ChaptersHolder(inflater.inflate(R.layout.mobile_up_next_chapters, parent, false));
         }
@@ -158,6 +193,21 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
 
     @Override
     public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
+        if (holder instanceof HeaderHolder) {
+            HeaderHolder hh = (HeaderHolder) holder;
+            if (mPortraitHeader != null) {
+                ViewGroup oldParent = (ViewGroup) mPortraitHeader.getParent();
+                if (oldParent != hh.container) {
+                    if (oldParent != null) {
+                        oldParent.removeView(mPortraitHeader);
+                    }
+                    hh.container.removeAllViews();
+                    hh.container.addView(mPortraitHeader, new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+            }
+            return;
+        }
         if (holder instanceof ChaptersHolder) {
             ((ChaptersHolder) holder).bind(mChapters, mClick);
             return;
@@ -267,6 +317,15 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
                 time = v.findViewById(R.id.chapter_time);
                 title = v.findViewById(R.id.chapter_title);
             }
+        }
+    }
+
+    private static final class HeaderHolder extends RecyclerView.ViewHolder {
+        final FrameLayout container;
+
+        HeaderHolder(FrameLayout container) {
+            super(container);
+            this.container = container;
         }
     }
 

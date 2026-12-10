@@ -180,6 +180,17 @@
         app:layout_constraintBottom_toTopOf="@id/mobile_shorts_nav_bar"
         app:layout_goneMarginBottom="0dp">
 
+        <!--
+            Scrollable portrait header container: detached into UpNextRowAdapter item #0 at runtime
+            so swiping UP to browse recommended videos smoothly scrolls Title, Description, Channel,
+            Action pills, and Comments completely off-screen under the pinned 16:9 video (YouTube UX).
+        -->
+        <LinearLayout
+            android:id="@+id/mobile_video_header_block"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
         <!-- Title row; tapping it toggles the description below (chevron flips). -->
         <LinearLayout
             android:id="@+id/mobile_video_title_row"
@@ -266,10 +277,8 @@
             android:paddingEnd="16dp"
             android:paddingTop="8dp"
             android:textColor="#FFDDDDDD"
-            android:textSize="16sp"
+            android:textSize="15sp"
             android:lineSpacingExtra="4dp"
-            android:maxLines="12"
-            android:scrollbars="vertical"
             android:visibility="gone" />
 
         <!-- Cards for YouTube videos linked from the description (visible while it is expanded). -->
@@ -537,6 +546,12 @@
                 android:textSize="20sp" />
         </LinearLayout>
 
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#FF222D3B" />
+        </LinearLayout>
+
         <!-- Read-only live chat (live streams only; shown/hidden by MobileLiveChat). -->
         <include
             android:id="@+id/mobile_live_chat_portrait"
@@ -546,17 +561,13 @@
             android:layout_weight="2"
             android:visibility="gone" />
 
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="#FF222D3B" />
-
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/mobile_up_next_list"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:paddingTop="6dp" />
+            android:clipToPadding="false"
+            android:paddingBottom="12dp" />
     </LinearLayout>
 
     <!-- Landscape / full-screen live chat: a translucent side overlay (MobileLiveChat). -->

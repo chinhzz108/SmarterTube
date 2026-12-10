@@ -142,6 +142,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private TextView mPortraitSubscribeBtn;
     private TextView mPortraitDownloadBtn;
     private TextView mPortraitQualityBtn;
+    private View mPortraitHeaderBlock;
     private ImageView mPortraitAvatarView;
     private String mRawLikeCount;
     private String mRawDislikeCount;
@@ -483,9 +484,12 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     /** Live streams with chat turn the Comments card into a chat toggle; no chat + live = hide it. */
     private void updateLiveChatEntry(MediaItemMetadata metadata) {
+        View scope = mPortraitHeaderBlock != null ? mPortraitHeaderBlock : getView();
         Activity activity = getActivity();
-        View card = activity != null ? activity.findViewById(R.id.mobile_video_comments_card) : null;
-        TextView title = activity != null ? activity.findViewById(R.id.mobile_video_comments_title) : null;
+        View card = scope != null ? scope.findViewById(R.id.mobile_video_comments_card)
+                : (activity != null ? activity.findViewById(R.id.mobile_video_comments_card) : null);
+        TextView title = scope != null ? scope.findViewById(R.id.mobile_video_comments_title)
+                : (activity != null ? activity.findViewById(R.id.mobile_video_comments_title) : null);
         if (card == null || title == null) {
             return;
         }
@@ -497,8 +501,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     }
 
     private void updateLiveChatEntryLabel() {
+        View scope = mPortraitHeaderBlock != null ? mPortraitHeaderBlock : getView();
         Activity activity = getActivity();
-        TextView arrow = activity != null ? activity.findViewById(R.id.mobile_video_comments_arrow) : null;
+        TextView arrow = scope != null ? scope.findViewById(R.id.mobile_video_comments_arrow)
+                : (activity != null ? activity.findViewById(R.id.mobile_video_comments_arrow) : null);
         if (arrow != null) {
             arrow.setText(!mLiveChatEntry ? "›" : getString(mLiveChat.isActive()
                     ? R.string.mobile_live_chat_hide : R.string.mobile_live_chat_show));
@@ -791,6 +797,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             updateLiveChatEntry(null);
             loadAvatar(video);
             refreshPortraitQualityBadge(null);
+            if (mUpNextList != null) {
+                mUpNextList.scrollToPosition(0);
+            }
         }
 
         mTitleView.setText(video.getTitleFull() != null ? video.getTitleFull() : "");
@@ -1397,15 +1406,22 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         return false;
     }
 
-    /** True if the touch starts on the video header (title / info / channel row) right below video. */
+    /** True if the touch starts on the video header right below video AND the list is at the very top. */
     private boolean hitsPortraitHeader(Activity activity, float rawX, float rawY) {
+        if (mUpNextList != null && mUpNextList.canScrollVertically(-1)) {
+            return false; // Scrolled into recommendations: dragging down scrolls back up to header
+        }
+        View scope = mPortraitHeaderBlock != null ? mPortraitHeaderBlock : activity.findViewById(android.R.id.content);
+        if (scope == null || !scope.isAttachedToWindow()) {
+            return false;
+        }
         int[] headerIds = {
                 R.id.mobile_video_title_row,
                 R.id.mobile_video_info,
                 R.id.mobile_video_channel_row
         };
         for (int id : headerIds) {
-            View v = activity.findViewById(id);
+            View v = scope.findViewById(id);
             if (v != null && v.getVisibility() == View.VISIBLE && viewContainsRaw(v, rawX, rawY)) {
                 return true;
             }
@@ -3167,8 +3183,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         View titleRow = activity.findViewById(R.id.mobile_video_title_row);
         titleRow.setOnClickListener(v ->
                 setDescriptionExpanded(mDescriptionView.getVisibility() != View.VISIBLE));
-        // Long descriptions scroll inside the text view instead of pushing the list away.
-        mDescriptionView.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+        // Description now lives inside the scrollable Up-Next header: do NOT attach
+        // ScrollingMovementMethod (which would steal vertical drags from the RecyclerView).
+        // Keeping clickable=true lets RecyclerView intercept vertical swipes cleanly while real
+        // taps still open links or collapse the description.
+        mDescriptionView.setClickable(true);
         // Tap collapses, but a drag-to-scroll must not: a plain OnClickListener also fires after a
         // scroll gesture (ScrollingMovementMethod doesn't consume the ACTION_UP), so the opened
         // description closed as soon as the user scrolled it. Only collapse on a real tap.
@@ -3293,6 +3312,17 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         }
         bindPanelAction(activity, R.id.mobile_video_queue_btn, R.id.action_playback_queue);
         bindPanelAction(activity, R.id.mobile_video_comments_card, R.id.action_chat);
+
+        // Detach the header block into UpNextRowAdapter item #0 so swiping up to browse recommended
+        // videos smoothly scrolls Title, Description, Channel, Action pills, and Comments away
+        // directly under the pinned 16:9 video player (YouTube-native scroll feel).
+        mPortraitHeaderBlock = activity.findViewById(R.id.mobile_video_header_block);
+        if (mPortraitHeaderBlock != null && mUpNextAdapter != null) {
+            if (mPortraitHeaderBlock.getParent() instanceof ViewGroup) {
+                ((ViewGroup) mPortraitHeaderBlock.getParent()).removeView(mPortraitHeaderBlock);
+            }
+            mUpNextAdapter.setPortraitHeader(mPortraitHeaderBlock);
+        }
 
         initShortsViews(activity);
         mModernChrome = ModernPlayerChrome.create(this, activity);

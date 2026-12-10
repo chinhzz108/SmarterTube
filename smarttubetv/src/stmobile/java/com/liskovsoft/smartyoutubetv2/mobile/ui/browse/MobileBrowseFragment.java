@@ -452,7 +452,10 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 hideEmptyMessage();
                 showProgressBar(false);
                 if (memSnap.layoutState != null && mContentList != null && mContentList.getLayoutManager() != null) {
-                    mContentList.getLayoutManager().onRestoreInstanceState(memSnap.layoutState);
+                    try {
+                        mContentList.getLayoutManager().onRestoreInstanceState(memSnap.layoutState);
+                    } catch (RuntimeException ignored) {
+                    }
                 }
                 double switchMs = (System.nanoTime() - switchStartNs) / 1_000_000.0;
                 Log.i("TubeTubeNav", String.format(java.util.Locale.US,
@@ -589,7 +592,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                     || (hideShorts && id == MediaGroup.TYPE_HISTORY)) {
                 continue;
             }
-            final int sectionIdx = i;
+            final int sectionId = id;
             TextView pill = new TextView(getContext());
             pill.setText(section.getTitle());
             pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
@@ -598,10 +601,13 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             pill.setSingleLine(true);
             pill.setOnClickListener(v -> {
                 KakashiMotion.hapticTick(v);
-                if (section.getId() == mCurrentSectionId && mContentList != null) {
+                if (sectionId == mCurrentSectionId && mContentList != null) {
                     mContentList.smoothScrollToPosition(0);
                 } else {
-                    selectSection(sectionIdx, true);
+                    int idx = indexOfSectionId(sectionId);
+                    if (idx >= 0) {
+                        selectSection(idx, true);
+                    }
                 }
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -914,6 +920,8 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         mShelfAdapter = null;
         mGridAdapter = null;
         mSettingsAdapter = new SettingsItemAdapter(MobileSettingsRows.build(getActivity(), group.getItems()));
+        mContentList.setAdapter(null);
+        mContentList.setRecycledViewPool(new RecyclerView.RecycledViewPool());
         mContentList.setLayoutManager(new LinearLayoutManager(getContext()));
         mContentList.setAdapter(mSettingsAdapter);
     }
@@ -1216,12 +1224,16 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     private void setupContentForType(int type) {
         hideEmptyMessage();
         mContentList.clearOnScrollListeners();
+        // Detach the previous adapter & reset the outer RecycledViewPool BEFORE swapping the
+        // LayoutManager/Adapter so ViewHolders from VideoCardAdapter (viewType 0) and ShelfAdapter
+        // (viewType 0) can NEVER collide across ROW <-> GRID transitions (prevents ClassCastException).
+        mContentList.setAdapter(null);
+        mContentList.setRecycledViewPool(new RecyclerView.RecycledViewPool());
         if (type == BrowseSection.TYPE_ROW) {
             mShelfAdapter = new ShelfAdapter(mShelfCardWidth, mVideoClick, mVideoLongClick,
                     mShelfScrollEnd, isHideShorts(), mShelfCardPool);
             mGridAdapter = null;
             mSettingsAdapter = null;
-            mContentList.setRecycledViewPool(null);
             mContentList.setLayoutManager(new LinearLayoutManager(getContext()));
             mContentList.setAdapter(mShelfAdapter);
         } else if (type == BrowseSection.TYPE_SETTINGS_GRID) {
@@ -1231,11 +1243,26 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             mGridAdapter = new VideoCardAdapter(mGridCardWidth, mVideoClick, mVideoLongClick);
             mShelfAdapter = null;
             mSettingsAdapter = null;
-            mContentList.setRecycledViewPool(mGridCardPool);
             mContentList.setLayoutManager(new GridLayoutManager(getContext(), mGridSpan));
             mContentList.setAdapter(mGridAdapter);
             mContentList.addOnScrollListener(mGridScrollListener);
         }
+    }
+
+    /**
+     * YouTube-style Back navigation: if the user is on any non-Home section (History,
+     * Subscriptions, Library, Music, News, Notifications, etc.), jump smoothly back to Home
+     * instead of closing the app. Returns true if Back was consumed.
+     */
+    public boolean handleBackToHome() {
+        if (mCurrentSectionId != MediaGroup.TYPE_HOME) {
+            int homeIdx = indexOfSectionId(MediaGroup.TYPE_HOME);
+            if (homeIdx >= 0) {
+                selectSection(homeIdx, true);
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

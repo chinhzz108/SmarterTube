@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
@@ -45,6 +47,8 @@ public class MobileBrowseActivity extends MobileActivity {
     @Nullable
     private Runnable mAfterPermission;
     private OnBackPressedCallback mMinimisedBackCallback;
+    private long mLastHomeBackMs;
+    private static final long DOUBLE_BACK_EXIT_MS = 2_000L;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -62,22 +66,15 @@ public class MobileBrowseActivity extends MobileActivity {
                     .commit();
         }
 
-        // In single-task mode, a minimised player sits parked below Home in the same task.
-        // Pressing Back on Home while minimised must move the task to background (like YouTube),
-        // keeping background audio alive and NEVER popping back into the minimised player.
+        // YouTube-style Back on Home/Browse:
+        // 1. On any non-Home tab (History, Subscriptions, Music, News, Notifications), Back returns
+        //    to Home instead of abruptly closing the app.
+        // 2. On Home, require pressing Back twice within 2s (protects against accidental gesture
+        //    edge-swipes while browsing horizontal shelves!).
         mMinimisedBackCallback = new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                if (MiniPlayerState.isMinimised()) {
-                    moveTaskToBack(true);
-                    return;
-                }
-                setEnabled(false);
-                try {
-                    getOnBackPressedDispatcher().onBackPressed();
-                } finally {
-                    setEnabled(true);
-                }
+                handleBrowseBack();
             }
         };
         getOnBackPressedDispatcher().addCallback(this, mMinimisedBackCallback);
@@ -106,13 +103,29 @@ public class MobileBrowseActivity extends MobileActivity {
         deliverTargetSectionIfPresent(intent);
     }
 
-    @Override
-    public void onBackPressed() {
+    private void handleBrowseBack() {
+        Fragment f = getSupportFragmentManager().findFragmentById(R.id.mobile_browse_root);
+        if (f instanceof MobileBrowseFragment && ((MobileBrowseFragment) f).handleBackToHome()) {
+            mLastHomeBackMs = 0L;
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (now - mLastHomeBackMs > DOUBLE_BACK_EXIT_MS) {
+            mLastHomeBackMs = now;
+            Toast.makeText(this, R.string.mobile_press_back_again_exit, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        mLastHomeBackMs = 0L;
         if (MiniPlayerState.isMinimised()) {
             moveTaskToBack(true);
             return;
         }
-        super.onBackPressed();
+        moveTaskToBack(true);
+    }
+
+    @Override
+    public void onBackPressed() {
+        handleBrowseBack();
     }
 
     @Override
