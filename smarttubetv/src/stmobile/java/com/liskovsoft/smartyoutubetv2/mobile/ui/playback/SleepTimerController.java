@@ -38,7 +38,7 @@ public final class SleepTimerController {
     /** Arms a countdown timer in minutes, or MODE_END_OF_VIDEO, or MODE_OFF to cancel. */
     public static void setTimer(@NonNull Context context, int minutesOrMode, @Nullable String currentVideoId) {
         sAppContext = context.getApplicationContext();
-        cancelInternal(false);
+        cancelInternal(true);
 
         if (minutesOrMode == MODE_OFF) {
             return;
@@ -129,9 +129,9 @@ public final class SleepTimerController {
             return;
         }
         PlaybackView player = PlaybackPresenter.instance(sAppContext).getPlayer();
-        if (player != null && player.isEngineInitialized()) {
+        if (player != null && player.isEngineInitialized() && player.getPlayWhenReady()) {
             player.setPlayWhenReady(false);
+            Toast.makeText(sAppContext, R.string.mobile_sleep_timer_paused, Toast.LENGTH_LONG).show();
         }
-        Toast.makeText(sAppContext, R.string.mobile_sleep_timer_paused, Toast.LENGTH_LONG).show();
     }
 }

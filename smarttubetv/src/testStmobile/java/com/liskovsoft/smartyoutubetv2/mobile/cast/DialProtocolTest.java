@@ -95,4 +95,16 @@ public class DialProtocolTest {
         assertFalse(stock.isSmartTube());
         assertEquals("SHIELD", stock.friendlyName);
     }
+
+    @Test
+    public void validatesLanDialUrlsAndRejectsSsrfTargets() throws Exception {
+        java.net.InetAddress tv = java.net.InetAddress.getByName("192.168.1.20");
+        assertTrue(DialProtocol.isValidLanDialUrl("http://192.168.1.20:8090/dd.xml", tv));
+        assertFalse(DialProtocol.isValidLanDialUrl("http://192.168.1.99:8090/dd.xml", tv));
+        assertFalse(DialProtocol.isValidLanDialUrl("http://127.0.0.1:8090/dd.xml", null));
+        assertFalse(DialProtocol.isValidLanDialUrl("http://169.254.169.254/latest/meta-data/", tv));
+        assertFalse(DialProtocol.isValidLanDialUrl("http://8.8.8.8:8090/dd.xml", null));
+        assertFalse(DialProtocol.isValidLanDialUrl("httpfoo://192.168.1.20/dd.xml", tv));
+        assertNull(DialProtocol.parseSearchReply(TV_REPLY.replace("LOCATION: http://", "LOCATION: httpfoo://")));
+    }
 }

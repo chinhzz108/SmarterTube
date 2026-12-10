@@ -38,6 +38,7 @@ public final class MobileNotificationPrefs {
     private static final String DELIM = "\n";
     private static final int MAX_SEEN = 300;
     private static final int MAX_HISTORY = 100;
+    private static final Object HISTORY_LOCK = new Object();
 
     private MobileNotificationPrefs() {}
 
@@ -106,8 +107,10 @@ public final class MobileNotificationPrefs {
     }
 
     public static void clearSeenIds(Context context) {
-        prefs(context).edit().remove(KEY_SEEN).remove(KEY_HISTORY).putBoolean(KEY_UNREAD, false).apply();
-        RustFeedCache.clear(context, CACHE_KEY_HISTORY);
+        synchronized (HISTORY_LOCK) {
+            prefs(context).edit().remove(KEY_SEEN).remove(KEY_HISTORY).putBoolean(KEY_UNREAD, false).apply();
+            RustFeedCache.clear(context, CACHE_KEY_HISTORY);
+        }
     }
 
     /**
@@ -118,63 +121,69 @@ public final class MobileNotificationPrefs {
         if (videos == null || videos.isEmpty()) {
             return;
         }
-
-        long now = System.currentTimeMillis();
-        List<RustFeedCache.TimestampedVideo> existing = loadRawHistoryWithMigration(context);
-        LinkedHashSet<String> existingIds = new LinkedHashSet<>();
-        for (RustFeedCache.TimestampedVideo tv : existing) {
-            if (tv.video != null && tv.video.videoId != null) {
-                existingIds.add(tv.video.videoId);
-            }
-        }
-
-        List<Video> mergedVideos = new ArrayList<>();
-        List<Long> mergedTimes = new ArrayList<>();
-        LinkedHashSet<String> ids = new LinkedHashSet<>();
-        boolean addedBrandNew = false;
-
-        for (Video video : videos) {
-            if (video != null && video.videoId != null && ids.add(video.videoId)) {
-                if (!existingIds.contains(video.videoId)) {
-                    addedBrandNew = true;
+        synchronized (HISTORY_LOCK) {
+            long now = System.currentTimeMillis();
+            List<RustFeedCache.TimestampedVideo> existing = loadRawHistoryWithMigration(context);
+            LinkedHashSet<String> existingIds = new LinkedHashSet<>();
+            for (RustFeedCache.TimestampedVideo tv : existing) {
+                if (tv.video != null && tv.video.videoId != null) {
+                    existingIds.add(tv.video.videoId);
                 }
-                mergedVideos.add(video);
-                mergedTimes.add(now);
+            }
+
+            List<Video> mergedVideos = new ArrayList<>();
+            List<Long> mergedTimes = new ArrayList<>();
+            LinkedHashSet<String> ids = new LinkedHashSet<>();
+            boolean addedBrandNew = false;
+
+            for (Video video : videos) {
+                if (video != null && video.videoId != null && ids.add(video.videoId)) {
+                    if (!existingIds.contains(video.videoId)) {
+                        addedBrandNew = true;
+                    }
+                    mergedVideos.add(video);
+                    mergedTimes.add(now);
+                    if (mergedVideos.size() >= MAX_HISTORY) {
+                        break;
+                    }
+                }
+            }
+
+            for (RustFeedCache.TimestampedVideo tv : existing) {
                 if (mergedVideos.size() >= MAX_HISTORY) {
                     break;
                 }
+                if (tv.video != null && tv.video.videoId != null && ids.add(tv.video.videoId)) {
+                    mergedVideos.add(tv.video);
+                    mergedTimes.add(tv.pickedUpAtMs);
+                }
             }
-        }
 
-        for (RustFeedCache.TimestampedVideo tv : existing) {
-            if (mergedVideos.size() >= MAX_HISTORY) {
-                break;
+            long[] tsArr = new long[mergedTimes.size()];
+            for (int i = 0; i < mergedTimes.size(); i++) {
+                tsArr[i] = mergedTimes.get(i);
             }
-            if (tv.video != null && tv.video.videoId != null && ids.add(tv.video.videoId)) {
-                mergedVideos.add(tv.video);
-                mergedTimes.add(tv.pickedUpAtMs);
+            RustFeedCache.saveFlatVideos(context, CACHE_KEY_HISTORY, mergedVideos, tsArr);
+            if (addedBrandNew && !existing.isEmpty()) {
+                prefs(context).edit().putBoolean(KEY_UNREAD, true).apply();
             }
-        }
-
-        long[] tsArr = new long[mergedTimes.size()];
-        for (int i = 0; i < mergedTimes.size(); i++) {
-            tsArr[i] = mergedTimes.get(i);
-        }
-        RustFeedCache.saveFlatVideos(context, CACHE_KEY_HISTORY, mergedVideos, tsArr);
-        if (addedBrandNew && !existing.isEmpty()) {
-            prefs(context).edit().putBoolean(KEY_UNREAD, true).apply();
         }
     }
 
     public static boolean hasHistory(Context context) {
-        return !loadRawHistoryWithMigration(context).isEmpty();
+        synchronized (HISTORY_LOCK) {
+            return !loadRawHistoryWithMigration(context).isEmpty();
+        }
     }
 
     /**
      * Upload history, newest first. Decodes from Rust TTFC binary cache in < 0.5ms.
      */
     public static List<Video> getHistory(Context context) {
-        List<RustFeedCache.TimestampedVideo> entries = loadRawHistoryWithMigration(context);
+        List<RustFeedCache.TimestampedVideo> entries;
+        synchronized (HISTORY_LOCK) {
+            entries = loadRawHistoryWithMigration(context);
+        }
         List<Video> result = new ArrayList<>(entries.size());
         long now = System.currentTimeMillis();
 

@@ -48,4 +48,18 @@ public class UpdateInstallPolicyTest {
         assertEquals("TubeTube-update.apk", UpdateInstallPolicy.safeApkFilename(null));
         assertEquals("TubeTube-update.apk", UpdateInstallPolicy.safeApkFilename("   "));
     }
+
+    @Test
+    public void trustedGithubUrl_enforcesHttpsAndAllowlistedHosts() {
+        assertTrue(UpdateInstallPolicy.isTrustedGithubUrl("https://api.github.com/repos/chinhzz108/SmarterTube/releases"));
+        assertTrue(UpdateInstallPolicy.isTrustedGithubUrl("https://github.com/chinhzz108/SmarterTube/releases/download/v1.0.15/app.apk"));
+        assertTrue(UpdateInstallPolicy.isTrustedGithubUrl("https://objects.githubusercontent.com/github-production-release-asset/123"));
+        assertTrue(UpdateInstallPolicy.isTrustedGithubUrl("https://release-assets.githubusercontent.com/file.apk"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("http://github.com/chinhzz108/SmarterTube/releases"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://evil.example.com/fake.apk"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://github.com.evil.com/fake.apk"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://user@github.com/file.apk"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("file:///sdcard/evil.apk"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl(null));
+    }
 }

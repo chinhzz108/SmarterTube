@@ -28,4 +28,17 @@ public class MobileSearchActivity extends MobileActivity {
                     .commit();
         }
     }
+
+    // Keep ViewManager's logical stack in sync when leaving Search, matching MobileChannelActivity.
+    @Override
+    public void onBackPressed() {
+        getViewManager().removeTop(this);
+        super.onBackPressed();
+    }
+
+    @Override
+    public void finish() {
+        getViewManager().removeTop(this);
+        super.finish();
+    }
 }

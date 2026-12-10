@@ -139,4 +139,10 @@ public class SettingsSearchIndexTest {
         assertEquals(1, typoHits.size());
         assertEquals("Subtitles", typoHits.get(0).title);
     }
+
+    @Test
+    public void combiningMarksOnlyQueryReturnsEmptyWithoutCrash() {
+        assertTrue(SettingsSearchIndex.filter(sample(), "\u0301 \u0301").isEmpty());
+        assertTrue(SettingsSearchIndex.filter(sample(), "\u0300\u0301\u0302").isEmpty());
+    }
 }

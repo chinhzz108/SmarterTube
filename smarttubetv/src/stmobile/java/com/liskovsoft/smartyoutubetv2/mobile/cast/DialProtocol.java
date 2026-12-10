@@ -1,6 +1,10 @@
 package com.liskovsoft.smartyoutubetv2.mobile.cast;
 
+import java.net.InetAddress;
+import java.net.MalformedURLException;
+import java.net.URL;
 import java.net.URLEncoder;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -76,10 +80,58 @@ public final class DialProtocol {
         }
         String st = header(reply, "ST");
         String location = header(reply, "LOCATION");
-        if (st == null || !st.equalsIgnoreCase(DIAL_ST) || location == null || !location.startsWith("http")) {
+        if (st == null || !st.equalsIgnoreCase(DIAL_ST) || location == null) {
+            return null;
+        }
+        String lower = location.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
             return null;
         }
         return location;
+    }
+
+    /**
+     * Validates that a DIAL URL uses HTTP/HTTPS without credentials, targets a private/link-local
+     * LAN address (never loopback, multicast, unspecified, or public internet), and when
+     * {@code expectedSource} is known, matches the exact SSDP responder IP to prevent SSRF.
+     */
+    public static boolean isValidLanDialUrl(String urlStr, InetAddress expectedSource) {
+        if (urlStr == null || urlStr.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            URL url = new URL(urlStr.trim());
+            String protocol = url.getProtocol();
+            if (!"http".equalsIgnoreCase(protocol) && !"https".equalsIgnoreCase(protocol)) {
+                return false;
+            }
+            if (url.getUserInfo() != null) {
+                return false;
+            }
+            String host = url.getHost();
+            if (host == null || host.isEmpty()) {
+                return false;
+            }
+            InetAddress addr = InetAddress.getByName(host);
+            if (!isPrivateOrLinkLocal(addr)) {
+                return false;
+            }
+            return expectedSource == null || addr.equals(expectedSource);
+        } catch (MalformedURLException | java.net.UnknownHostException | SecurityException e) {
+            return false;
+        }
+    }
+
+    private static boolean isPrivateOrLinkLocal(InetAddress addr) {
+        if (addr == null || addr.isLoopbackAddress() || addr.isAnyLocalAddress() || addr.isMulticastAddress()) {
+            return false;
+        }
+        if (addr.isSiteLocalAddress() || addr.isLinkLocalAddress()) {
+            return true;
+        }
+        byte[] bytes = addr.getAddress();
+        // IPv6 Unique Local Address (fc00::/7)
+        return bytes != null && bytes.length == 16 && (bytes[0] & 0xFE) == 0xFC;
     }
 
     /** friendlyName and UDN from {@code dd.xml}; null when the document names no device. */

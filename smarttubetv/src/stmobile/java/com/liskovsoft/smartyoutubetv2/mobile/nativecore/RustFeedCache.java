@@ -11,6 +11,7 @@ import androidx.annotation.Nullable;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -38,7 +39,9 @@ public final class RustFeedCache {
     private static final int MAX_VIDEOS_PER_SHELF = 16;
     private static final int MAX_FLAT_VIDEOS = 100;
     private static final long MAX_HOME_AGE_MS = 24L * 60L * 60L * 1000L;
+    private static final int MAX_CACHE_FILE_BYTES = 8 * 1024 * 1024;
 
+    private static final Object sFileLock = new Object();
     private static final ExecutorService sIo = Executors.newSingleThreadExecutor();
     private static final Handler sMain = new Handler(Looper.getMainLooper());
 
@@ -194,10 +197,12 @@ public final class RustFeedCache {
     }
 
     public static void clear(@NonNull Context context, @NonNull String key) {
-        File f = cacheFile(context.getApplicationContext(), key);
-        if (f.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            f.delete();
+        synchronized (sFileLock) {
+            File f = cacheFile(context.getApplicationContext(), key);
+            if (f.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
         }
     }
 
@@ -420,35 +425,59 @@ public final class RustFeedCache {
     }
 
     private static void writeFileAtomic(File dest, byte[] data) throws Exception {
-        File tmp = new File(dest.getParentFile(), dest.getName() + ".tmp");
-        try (FileOutputStream fos = new FileOutputStream(tmp)) {
-            fos.write(data);
-            fos.flush();
-        }
-        if (!tmp.renameTo(dest)) {
-            // Fallback direct overwrite if rename across FS fails
-            try (FileOutputStream fos = new FileOutputStream(dest)) {
-                fos.write(data);
+        synchronized (sFileLock) {
+            File parent = dest.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
             }
-            //noinspection ResultOfMethodCallIgnored
-            tmp.delete();
+            File tmp = File.createTempFile(dest.getName() + ".", ".tmp", parent);
+            try {
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(data);
+                    fos.flush();
+                    try {
+                        fos.getFD().sync();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (!tmp.renameTo(dest)) {
+                    // Fallback direct overwrite if rename across FS fails
+                    try (FileOutputStream fos = new FileOutputStream(dest)) {
+                        fos.write(data);
+                        fos.flush();
+                    }
+                }
+            } finally {
+                if (tmp.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                }
+            }
         }
     }
 
     @Nullable
     private static byte[] readFileBytes(File f) throws Exception {
-        if (!f.exists() || f.length() <= 0 || f.length() > 8 * 1024 * 1024) {
-            return null;
-        }
-        byte[] buf = new byte[(int) f.length()];
-        try (FileInputStream fis = new FileInputStream(f)) {
-            int offset = 0;
-            while (offset < buf.length) {
-                int r = fis.read(buf, offset, buf.length - offset);
-                if (r < 0) break;
-                offset += r;
+        synchronized (sFileLock) {
+            if (!f.exists() || !f.isFile()) {
+                return null;
             }
-            return offset == buf.length ? buf : null;
+            try (FileInputStream fis = new FileInputStream(f)) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream(4096);
+                byte[] chunk = new byte[8192];
+                int total = 0;
+                int r;
+                while ((r = fis.read(chunk)) >= 0) {
+                    if (r == 0) continue;
+                    total += r;
+                    if (total > MAX_CACHE_FILE_BYTES) {
+                        return null;
+                    }
+                    bos.write(chunk, 0, r);
+                }
+                return total > 0 ? bos.toByteArray() : null;
+            }
         }
     }
 }

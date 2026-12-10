@@ -1,6 +1,9 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.browse;
 
+import android.app.Activity;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.os.Build;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -24,7 +27,9 @@ import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileCardAvatarPrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Flat list of video cards. Used both for grid sections and (horizontally) inside shelves.
@@ -48,8 +53,27 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
     private final OnVideoAction mClick;
     private final OnVideoAction mLongClick;
     private final List<Video> mVideos = new ArrayList<>();
+    private final Set<ChannelAvatarLoader.Callback> mActiveCallbacks = new HashSet<>();
     private boolean mAdaptiveStyles;
     private boolean mVerticalShorts;
+
+    private static boolean isContextAlive(Context context) {
+        if (context == null) {
+            return false;
+        }
+        Context c = context;
+        while (c instanceof ContextWrapper) {
+            if (c instanceof Activity) {
+                Activity a = (Activity) c;
+                if (a.isFinishing()) {
+                    return false;
+                }
+                return Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1 || !a.isDestroyed();
+            }
+            c = ((ContextWrapper) c).getBaseContext();
+        }
+        return true;
+    }
 
     public VideoCardAdapter(int cardWidth, OnVideoAction click, OnVideoAction longClick) {
         mCardWidth = cardWidth;
@@ -243,14 +267,17 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         bindWatchedBar(holder.progress, holder.duration, video);
 
         int thumbH = thumbHeight(holder.style, mCardWidth);
-        Glide.with(holder.itemView.getContext())
-                .load(video.getCardImageUrl())
-                .apply(new RequestOptions()
-                        .format(DecodeFormat.PREFER_RGB_565)
-                        .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-                        .override(Math.max(1, mCardWidth), Math.max(1, thumbH))
-                        .dontAnimate())
-                .into(holder.thumb);
+        Context thumbCtx = holder.itemView.getContext();
+        if (isContextAlive(thumbCtx)) {
+            Glide.with(thumbCtx)
+                    .load(video.getCardImageUrl())
+                    .apply(new RequestOptions()
+                            .format(DecodeFormat.PREFER_RGB_565)
+                            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                            .override(Math.max(1, mCardWidth), Math.max(1, thumbH))
+                            .dontAnimate())
+                    .into(holder.thumb);
+        }
 
         bindAvatar(holder, video);
 
@@ -287,6 +314,7 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         }
         ChannelAvatarLoader loader = ChannelAvatarLoader.instance();
         if (holder.avatarCallback != null) {
+            mActiveCallbacks.remove(holder.avatarCallback);
             loader.cancel(holder.avatarCallback);
             holder.avatarCallback = null;
         }
@@ -311,19 +339,26 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
             return;
         }
         // Placeholder circle keeps the text from reflowing when the avatar arrives.
-        Glide.with(context).clear(holder.avatar);
+        if (isContextAlive(context)) {
+            Glide.with(context).clear(holder.avatar);
+        }
         holder.avatar.setImageResource(R.drawable.mobile_avatar_placeholder);
         holder.avatar.setVisibility(View.VISIBLE);
         holder.avatarCallback = (id, url) -> {
-            if (id.equals(holder.avatarChannelId)) {
+            mActiveCallbacks.remove(holder.avatarCallback);
+            if (id.equals(holder.avatarChannelId) && isContextAlive(holder.itemView.getContext())) {
                 showAvatar(holder, id, url);
             }
         };
+        mActiveCallbacks.add(holder.avatarCallback);
         loader.request(context, video, holder.avatarCallback);
     }
 
     private void showAvatar(ViewHolder holder, String channelId, String url) {
         Context context = holder.itemView.getContext();
+        if (!isContextAlive(context)) {
+            return;
+        }
         holder.avatar.setVisibility(View.VISIBLE);
         Glide.with(context).load(url).circleCrop()
                 .placeholder(R.drawable.mobile_avatar_placeholder).into(holder.avatar);
@@ -338,10 +373,23 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
     @Override
     public void onViewRecycled(@NonNull ViewHolder holder) {
         if (holder.avatarCallback != null) {
+            mActiveCallbacks.remove(holder.avatarCallback);
             ChannelAvatarLoader.instance().cancel(holder.avatarCallback);
             holder.avatarCallback = null;
         }
         holder.avatarChannelId = null;
+    }
+
+    @Override
+    public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
+        super.onDetachedFromRecyclerView(recyclerView);
+        if (!mActiveCallbacks.isEmpty()) {
+            ChannelAvatarLoader loader = ChannelAvatarLoader.instance();
+            for (ChannelAvatarLoader.Callback cb : new ArrayList<>(mActiveCallbacks)) {
+                loader.cancel(cb);
+            }
+            mActiveCallbacks.clear();
+        }
     }
 
     /**

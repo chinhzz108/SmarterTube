@@ -329,6 +329,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     private int mGlideGeneration;
     private boolean mSlideUpPending;
     private boolean mTranslucentActive;
+    private Runnable mPendingMinimizeEnd;
 
     /** Enables dynamic translucency on API 30+ so the live Home screen shows behind the dragging video. */
     private void setWindowTranslucent(boolean translucent) {
@@ -477,6 +478,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
             return;
         }
         mSlidingDown = true;
+        mPendingMinimizeEnd = then;
         final int glideGen = ++mGlideGeneration;
         float density = getResources().getDisplayMetrics().density;
         float rootH = root.getHeight();
@@ -519,6 +521,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
                         return; // cancelled by a new video launch or expand before glide finished
                     }
                     mSlidingDown = false;
+                    mPendingMinimizeEnd = null;
                     then.run();
                 })
                 .start();
@@ -546,8 +549,13 @@ public class MobilePlaybackActivity extends PlaybackActivity {
             setWindowTranslucent(false);
             return;
         }
+        final int expandGen = ++mGlideGeneration;
         setWindowTranslucent(true);
         root.post(() -> {
+            if (expandGen != mGlideGeneration || mSlidingDown || isFinishing()
+                    || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) {
+                return;
+            }
             int h = root.getHeight();
             if (h <= 0) {
                 resetVisualStateOnly();
@@ -579,6 +587,9 @@ public class MobilePlaybackActivity extends PlaybackActivity {
                     .setDuration(165)
                     .setInterpolator(KakashiMotion.SMOOTH_DECEL)
                     .withEndAction(() -> {
+                        if (expandGen != mGlideGeneration) {
+                            return;
+                        }
                         resetVisualStateOnly();
                         setWindowTranslucent(false);
                     })
@@ -629,6 +640,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     private void resetSlide() {
         mGlideGeneration++;
+        mPendingMinimizeEnd = null;
         resetVisualStateOnly();
         setWindowTranslucent(false);
         mSlidingDown = false;
@@ -636,7 +648,17 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     /** Clears any in-flight drag/minimize scale, alpha, rounded clip, or window translucency on rotation. */
     public void resetVisualTransformsForRotation() {
+        boolean interruptedMinimize = mSlidingDown && mPendingMinimizeEnd != null;
         resetSlide();
+        if (interruptedMinimize) {
+            // Rotation interrupted an in-flight minimize glide before Home was brought forward:
+            // roll back the minimized flags cleanly so the player stays active in foreground.
+            MiniPlayerState.setMinimised(false);
+            if (mMobileFragment != null) {
+                mMobileFragment.blockEngine(false);
+            }
+            getViewManager().addTop(this);
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -664,6 +686,9 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     @Override
     protected void onDestroy() {
         Log.d(TAG_MINI, "player onDestroy: minimised=" + MiniPlayerState.isMinimised() + " finishing=" + isFinishing());
+        if (isFinishing()) {
+            SleepTimerController.cancel();
+        }
         if (sCurrentInstance != null && sCurrentInstance.get() == this) {
             sCurrentInstance = null;
         }
@@ -704,6 +729,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     public void finishReally() {
         boolean hasBrowse = MiniPlayerTasks.hasBrowseTask(this);
         Log.d(TAG_MINI, "finishReally(): hasBrowse=" + hasBrowse + " minimised=" + MiniPlayerState.isMinimised());
+        SleepTimerController.cancel();
         MiniPlayerState.setMinimised(false);
         getViewManager().blockTop(null);
         mFinishingForReal = hasBrowse;

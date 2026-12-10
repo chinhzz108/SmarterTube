@@ -165,7 +165,8 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
         holder.list.setItemViewCacheSize(4);
         holder.list.setNestedScrollingEnabled(false);
         if (mScrollEnd != null) {
-            holder.list.addOnScrollListener(new HorizontalScrollEndListener(holder));
+            holder.scrollEndListener = new HorizontalScrollEndListener(holder);
+            holder.list.addOnScrollListener(holder.scrollEndListener);
         }
         return holder;
     }
@@ -173,12 +174,36 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         holder.title.setText(mTitles.get(position));
+        if (holder.scrollEndListener != null) {
+            holder.scrollEndListener.reset();
+        }
         holder.list.setAdapter(mAdapters.get(position));
+    }
+
+    @Override
+    public void onViewRecycled(@NonNull ViewHolder holder) {
+        super.onViewRecycled(holder);
+        if (holder.scrollEndListener != null) {
+            holder.scrollEndListener.reset();
+        }
+        holder.list.setAdapter(null);
+    }
+
+    @Override
+    public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
+        super.onDetachedFromRecyclerView(recyclerView);
+        for (int i = 0; i < recyclerView.getChildCount(); i++) {
+            RecyclerView.ViewHolder vh = recyclerView.getChildViewHolder(recyclerView.getChildAt(i));
+            if (vh instanceof ViewHolder) {
+                ((ViewHolder) vh).list.setAdapter(null);
+            }
+        }
     }
 
     static class ViewHolder extends RecyclerView.ViewHolder {
         final TextView title;
         final RecyclerView list;
+        HorizontalScrollEndListener scrollEndListener;
 
         ViewHolder(View itemView) {
             super(itemView);
@@ -201,6 +226,10 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
 
         HorizontalScrollEndListener(ViewHolder holder) {
             mHolder = holder;
+        }
+
+        void reset() {
+            mLastFiredAt = -1;
         }
 
         @Override

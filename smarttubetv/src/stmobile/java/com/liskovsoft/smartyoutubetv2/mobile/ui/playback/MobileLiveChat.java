@@ -104,13 +104,15 @@ final class MobileLiveChat {
         refresh();
     }
 
-    /** Leaving the player: stop listening and free the messages. */
+    /** Leaving the player: stop listening and free the messages and view references. */
     void release() {
         Log.d(TAG, "release");
         detach();
         mReceiver = null;
         clearMessages();
-        applyVisibility();
+        mPortrait.detach();
+        mOverlay.detach();
+        mBound = false;
     }
 
     private void clearMessages() {
@@ -204,7 +206,8 @@ final class MobileLiveChat {
             layoutManager = new LinearLayoutManager(container.getContext());
             list.setLayoutManager(layoutManager);
             list.setItemAnimator(null);
-            list.setAdapter(mAdapter);
+            // Adapter is attached lazily only while this ChatList is VISIBLE in setShown(),
+            // preventing a GONE RecyclerView from accumulating queued adapter updates forever.
             list.addOnScrollListener(new RecyclerView.OnScrollListener() {
                 @Override
                 public void onScrollStateChanged(@NonNull RecyclerView rv, int newState) {
@@ -229,13 +232,37 @@ final class MobileLiveChat {
         }
 
         void setShown(boolean shown) {
+            if (list != null) {
+                if (shown) {
+                    if (list.getAdapter() != mAdapter) {
+                        list.setAdapter(mAdapter);
+                        scrollToEnd();
+                    }
+                } else if (list.getAdapter() != null) {
+                    list.setAdapter(null);
+                }
+            }
             if (root != null) {
                 root.setVisibility(shown ? View.VISIBLE : View.GONE);
             }
         }
 
+        void detach() {
+            if (list != null) {
+                list.setAdapter(null);
+            }
+            if (root != null) {
+                root.setVisibility(View.GONE);
+            }
+            root = null;
+            list = null;
+            empty = null;
+            jump = null;
+            layoutManager = null;
+        }
+
         void onAdded() {
-            if (list != null && policy.onMessageAdded()) {
+            if (list != null && list.getAdapter() == mAdapter && policy.onMessageAdded()) {
                 scrollToEnd();
             }
         }

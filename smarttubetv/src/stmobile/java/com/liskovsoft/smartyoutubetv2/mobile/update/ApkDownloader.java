@@ -4,6 +4,10 @@ import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -21,14 +25,15 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.core.content.FileProvider;
 
 import com.liskovsoft.sharedutils.mylogger.Log;
-import com.liskovsoft.sharedutils.okhttp.OkHttpManager;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.concurrent.TimeUnit;
+import java.security.MessageDigest;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -66,16 +71,17 @@ public final class ApkDownloader {
 
     /** Downloads {@code url} with in-app progress UI and automatically opens the Android installer. */
     public static void downloadAndInstall(Context context, String url, @Nullable String versionTag) {
-        if (context == null || url == null || url.trim().isEmpty()) {
+        if (context == null || !UpdateInstallPolicy.isTrustedGithubUrl(url)) {
+            Log.e(TAG, "Blocked untrusted APK download URL: %s", url);
             return;
         }
         if (!(context instanceof Activity)) {
-            fallbackSystemDownload(context, url);
+            fallbackSystemDownload(context, url, versionTag);
             return;
         }
         Activity activity = (Activity) context;
         if (activity.isFinishing() || activity.isDestroyed()) {
-            fallbackSystemDownload(context.getApplicationContext(), url);
+            fallbackSystemDownload(context.getApplicationContext(), url, versionTag);
             return;
         }
         if (!sDownloading.compareAndSet(false, true)) {
@@ -141,13 +147,7 @@ public final class ApkDownloader {
                 targetFile = new File(dir, fileName);
                 partFile = new File(dir, fileName + ".part");
 
-                OkHttpClient client = OkHttpManager.instance(false)
-                        .getClient()
-                        .newBuilder()
-                        .readTimeout(120, TimeUnit.SECONDS)
-                        .followRedirects(true)
-                        .followSslRedirects(true)
-                        .build();
+                OkHttpClient client = MobileUpdateChecker.createStrictGithubClient(120);
 
                 Request request = new Request.Builder()
                         .url(url)
@@ -212,6 +212,9 @@ public final class ApkDownloader {
                     }
                     if (!UpdateInstallPolicy.isValidApkMagic(header, headerRead)) {
                         throw new IOException("Downloaded file is not a valid APK");
+                    }
+                    if (!verifyDownloadedApkMatchesApp(appCtx, partFile)) {
+                        throw new IOException("Downloaded APK package or signing certificate mismatch");
                     }
                     if (targetFile.exists()) {
                         //noinspection ResultOfMethodCallIgnored
@@ -319,7 +322,7 @@ public final class ApkDownloader {
                 .setPositiveButton(R.string.mobile_update_retry,
                         (d, w) -> downloadAndInstall(activity, url, versionTag))
                 .setNeutralButton(R.string.mobile_about_download_external,
-                        (d, w) -> fallbackSystemDownload(activity, url))
+                        (d, w) -> fallbackSystemDownload(activity, url, versionTag))
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
     }
@@ -346,17 +349,85 @@ public final class ApkDownloader {
         }
     }
 
+    /**
+     * Verifies the downloaded APK has the exact same Android packageName AND signing certificate
+     * SHA-256 digest as the currently installed app before handing it to PackageInstaller.
+     */
+    @SuppressWarnings("deprecation")
+    private static boolean verifyDownloadedApkMatchesApp(Context appCtx, File apkFile) {
+        try {
+            PackageManager pm = appCtx.getPackageManager();
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? (PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES)
+                    : PackageManager.GET_SIGNATURES;
+            PackageInfo downloaded = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), flags);
+            if (downloaded == null || !appCtx.getPackageName().equals(downloaded.packageName)) {
+                return false;
+            }
+            PackageInfo installed = pm.getPackageInfo(appCtx.getPackageName(), flags);
+            Set<String> installedDigests = extractCertSha256(installed);
+            Set<String> downloadedDigests = extractCertSha256(downloaded);
+            if (installedDigests.isEmpty() || downloadedDigests.isEmpty()) {
+                return false;
+            }
+            for (String digest : downloadedDigests) {
+                if (installedDigests.contains(digest)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            Log.e(TAG, "APK verification failed: %s", e.getMessage());
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Set<String> extractCertSha256(@Nullable PackageInfo info) {
+        Set<String> digests = new HashSet<>();
+        if (info == null) {
+            return digests;
+        }
+        Signature[] sigs = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
+            SigningInfo si = info.signingInfo;
+            sigs = si.hasMultipleSigners() ? si.getApkContentsSigners() : si.getSigningCertificateHistory();
+        }
+        if ((sigs == null || sigs.length == 0) && info.signatures != null) {
+            sigs = info.signatures;
+        }
+        if (sigs == null) {
+            return digests;
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            for (Signature sig : sigs) {
+                if (sig == null) continue;
+                byte[] hash = md.digest(sig.toByteArray());
+                StringBuilder hex = new StringBuilder(hash.length * 2);
+                for (byte b : hash) {
+                    hex.append(Character.forDigit((b >> 4) & 0xF, 16));
+                    hex.append(Character.forDigit(b & 0xF, 16));
+                }
+                digests.add(hex.toString());
+            }
+        } catch (Exception ignored) {
+        }
+        return digests;
+    }
+
     /** Fallback to Android DownloadManager / browser if direct in-app stream fails or has no Activity. */
-    private static void fallbackSystemDownload(Context context, String url) {
+    private static void fallbackSystemDownload(Context context, String url, @Nullable String versionTag) {
+        if (!UpdateInstallPolicy.isTrustedGithubUrl(url)) {
+            Log.e(TAG, "Blocked untrusted fallback APK URL: %s", url);
+            return;
+        }
         try {
             DownloadManager dm = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
             if (dm == null) {
                 throw new IllegalStateException("No DownloadManager");
             }
-            String name = Uri.parse(url).getLastPathSegment();
-            if (name == null || !name.toLowerCase().endsWith(".apk")) {
-                name = "TubeTube-update.apk";
-            }
+            String name = UpdateInstallPolicy.safeApkFilename(versionTag);
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url))
                     .setTitle(name)
                     .setMimeType("application/vnd.android.package-archive")

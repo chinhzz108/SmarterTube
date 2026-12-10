@@ -49,7 +49,7 @@ jobs:
           # The REST issues endpoint filters by label server-side and includes PRs
           # (PRs are issues in this API). gh's --label flag does a client-side label
           # lookup that fails silently under the scoped GITHUB_TOKEN, so use the API.
-          OPEN=$(gh api "repos/${{ github.repository }}/issues?state=open&labels=upstream-sync" --jq 'length')
+          OPEN=$(gh api "repos/${GITHUB_REPOSITORY}/issues?state=open&labels=upstream-sync" --jq 'length')
           echo "open_items=$OPEN" >> $GITHUB_OUTPUT
           if [ "$OPEN" != "0" ]; then
             echo "An upstream-sync PR or issue is already open ($OPEN item(s)) — skipping this run."
@@ -68,7 +68,7 @@ jobs:
             echo "needs_sync=false" >> $GITHUB_OUTPUT
           else
             echo "needs_sync=true" >> $GITHUB_OUTPUT
-            COMMITS=$(git log --oneline "$MERGE_BASE..upstream/master" | head -20)
+            COMMITS=$(git log -n 20 --oneline "$MERGE_BASE..upstream/master")
             echo "$COMMITS" > /tmp/upstream-commits.txt
             echo "## New upstream commits since last merge" > /tmp/pr-body.md
             echo "" >> /tmp/pr-body.md
@@ -109,8 +109,10 @@ jobs:
 
       - name: Push sync branch (clean merge)
         if: steps.check.outputs.needs_sync == 'true' && steps.merge.outputs.status == 'clean'
+        env:
+          SYNC_BRANCH: ${{ steps.merge.outputs.branch }}
         run: |
-          git push origin "${{ steps.merge.outputs.branch }}"
+          git push origin "$SYNC_BRANCH"
 
       - name: Open PR (clean merge) and enable auto-merge
         if: steps.check.outputs.needs_sync == 'true' && steps.merge.outputs.status == 'clean'
@@ -123,6 +125,7 @@ jobs:
           # to GITHUB_TOKEN, which fails `gh pr create` and trips the never-silent
           # issue fallback below so a human can open the (already-pushed) branch.
           GH_TOKEN: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+          SYNC_BRANCH: ${{ steps.merge.outputs.branch }}
         run: |
           {
             echo "Automatic merge of upstream/master into master — clean, no conflicts."
@@ -145,21 +148,21 @@ jobs:
           # upstream and the repo-scoped SYNC_PAT is refused ("Resource not accessible by
           # personal access token", issue #45, 2026-09-26).
           if ! PR_URL=$(gh pr create \
-            --repo "${{ github.repository }}" \
+            --repo "$GITHUB_REPOSITORY" \
             --base master \
-            --head "${{ steps.merge.outputs.branch }}" \
+            --head "$SYNC_BRANCH" \
             --title "Upstream sync $(date -u +%Y-%m-%d) — clean merge" \
             --body-file /tmp/pr-final.md); then
             echo "::warning::gh pr create failed — opening a fallback issue instead."
-            gh api "repos/${{ github.repository }}/issues" \
+            gh api "repos/${GITHUB_REPOSITORY}/issues" \
               -f title="Upstream sync $(date -u +%Y-%m-%d) — PR creation failed, manual merge needed" \
-              -f body="The workflow merged \`upstream/master\` into \`${{ steps.merge.outputs.branch }}\` and pushed it, but could not open a PR automatically (token permissions). Open a PR from that branch into master manually." \
+              -f body="The workflow merged \`upstream/master\` into \`${SYNC_BRANCH}\` and pushed it, but could not open a PR automatically (token permissions). Open a PR from that branch into master manually." \
               -f 'labels[]=upstream-sync'
             exit 0
           fi
           # Apply the label via REST (gh's client-side --label lookup fails under the scoped token).
           PR_NUM=$(echo "$PR_URL" | grep -oE '[0-9]+$')
-          gh api "repos/${{ github.repository }}/issues/$PR_NUM/labels" \
+          gh api "repos/${GITHUB_REPOSITORY}/issues/$PR_NUM/labels" \
             -f 'labels[]=upstream-sync'
           # Auto-merge once required checks (stmobile-validate) pass. Held automatically on failure.
           gh pr merge "$PR_URL" --auto --merge \
@@ -189,7 +192,7 @@ jobs:
           } > /tmp/issue-body.md
           # Use the REST API directly — gh issue create --label does a client-side
           # label lookup that fails under the scoped GITHUB_TOKEN.
-          gh api "repos/${{ github.repository }}/issues" \
+          gh api "repos/${GITHUB_REPOSITORY}/issues" \
             -f title="Upstream sync $(date -u +%Y-%m-%d) — manual merge needed" \
             -F body=@/tmp/issue-body.md \
             -f 'labels[]=upstream-sync' \

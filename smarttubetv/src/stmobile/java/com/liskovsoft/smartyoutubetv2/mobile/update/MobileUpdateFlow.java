@@ -97,6 +97,9 @@ public final class MobileUpdateFlow {
     }
 
     private static void openUrl(Activity activity, String url) {
+        if (!UpdateInstallPolicy.isTrustedGithubUrl(url)) {
+            return;
+        }
         try {
             activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

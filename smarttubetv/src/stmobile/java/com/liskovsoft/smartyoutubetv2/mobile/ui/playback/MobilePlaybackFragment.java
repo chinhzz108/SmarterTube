@@ -106,7 +106,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private ImageView mBellBtn;
     private LinearLayout mLinkCards;
     private String mLinkCardsKey;
-    private Disposable mLinkCardsAction;
+    private final List<Disposable> mLinkCardsActions = new ArrayList<>();
     /** Exact view count + absolute upload date, fetched with the avatar metadata (expanded view). */
     private String mExactViews;
     private String mUploadDate;
@@ -262,6 +262,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     // Explicit orientation synced from onConfigurationChanged/Activity so rotation never lags.
     private int mOrientation = Configuration.ORIENTATION_UNDEFINED;
     private boolean mSurfaceSyncAttached;
+    private View mSurfaceRootView;
+    private View.OnLayoutChangeListener mRootLayoutChangeListener;
+    private View.OnLayoutChangeListener mSurfaceLayoutChangeListener;
+    private android.view.ViewTreeObserver.OnGlobalLayoutListener mGlobalLayoutListener;
     // Hides the Shorts chrome (action rail + back button + seek bar). Only ever scheduled when
     // the auto-hide setting is on, so firing always means "hide now".
     private final Runnable mHideShortsChr = () -> setShortsChrome(false);
@@ -337,7 +341,24 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     public void onDestroy() {
         // Not onStop: background audio / mini-player must keep recovering while stopped.
         mNetworkResume.stop();
+        mChromeHandler.removeCallbacksAndMessages(null);
+        disposeAllMetadataActions();
         super.onDestroy();
+    }
+
+    private void disposeAllMetadataActions() {
+        RxHelper.disposeActions(mAvatarAction);
+        mAvatarAction = null;
+        RxHelper.disposeActions(mPlaylistsAction);
+        mPlaylistsAction = null;
+        disposeLinkCardsActions();
+    }
+
+    private void disposeLinkCardsActions() {
+        for (Disposable d : mLinkCardsActions) {
+            RxHelper.disposeActions(d);
+        }
+        mLinkCardsActions.clear();
     }
 
     @Override
@@ -457,6 +478,15 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mChromeHandler.removeCallbacks(mShortsLoopTimeout);
         if (mModernChrome != null) mModernChrome.stop();
         if (mHoldSpeed != null) mHoldSpeed.release();
+        if (mSwipe != null) mSwipe.cancel();
+        if (mPinch != null) mPinch.cancelGesture();
+        if (mProfileSheetDrag != null) mProfileSheetDrag.cancel();
+        if (mPlaylistSheetDrag != null) mPlaylistSheetDrag.cancel();
+        mStripDownInVideo = false;
+        mStripAllowUp = false;
+        mStripDragging = false;
+        mStripDragDir = 0;
+        mShortsSwipeDragging = false;
         recycleVelocityTrackers();
         mAwaitingShortsFrame = false;
         mAwaitingShortsLoop = false;
@@ -478,12 +508,19 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private final MobileLiveChat mLiveChat = new MobileLiveChat();
     /** Survives the fragment being destroyed by the mini-player, so the chat can be re-attached. */
     private static ChatReceiver sLiveChatReceiver;
+    private static String sLiveChatVideoId;
     private boolean mLiveChatEntry;
 
     /** ChatController hands us the chat feed; the phone shows it in its own panel, not the TV overlay. */
     @Override
     public void setChatReceiver(ChatReceiver chatReceiver) {
+        Context ctx = getContext();
+        Video cur = ctx != null ? PlaybackPresenter.instance(ctx).getVideo() : null;
         sLiveChatReceiver = chatReceiver;
+        sLiveChatVideoId = (chatReceiver != null && cur != null) ? cur.videoId : null;
+        if (!isAdded() || ctx == null) {
+            return;
+        }
         initPanelViews();
         mLiveChat.bind(getActivity());
         mLiveChat.setReceiver(chatReceiver);
@@ -493,13 +530,67 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     @Override
     public void onDestroyView() {
+        mChromeHandler.removeCallbacksAndMessages(null);
+        disposeAllMetadataActions();
+        recycleVelocityTrackers();
         mLiveChat.release();
+        if (mModernChrome != null) {
+            mModernChrome.destroy();
+            mModernChrome = null;
+        }
+        if (mSwipe != null) {
+            mSwipe.destroy();
+            mSwipe = null;
+        }
+        if (mPinch != null) {
+            mPinch.destroy();
+            mPinch = null;
+        }
+        if (mHoldSpeed != null) {
+            mHoldSpeed.destroy();
+            mHoldSpeed = null;
+        }
+        if (mProfileSheetDrag != null) {
+            mProfileSheetDrag.cancel();
+            mProfileSheetDrag = null;
+        }
+        if (mPlaylistSheetDrag != null) {
+            mPlaylistSheetDrag.cancel();
+            mPlaylistSheetDrag = null;
+        }
+        if (mRoot != null) {
+            if (mRootLayoutChangeListener != null) {
+                mRoot.removeOnLayoutChangeListener(mRootLayoutChangeListener);
+                mRootLayoutChangeListener = null;
+            }
+            if (mGlobalLayoutListener != null && mRoot.getViewTreeObserver().isAlive()) {
+                mRoot.getViewTreeObserver().removeOnGlobalLayoutListener(mGlobalLayoutListener);
+                mGlobalLayoutListener = null;
+            }
+            ViewCompat.setOnApplyWindowInsetsListener(mRoot, null);
+        }
+        if (mSurfaceRootView != null && mSurfaceLayoutChangeListener != null) {
+            mSurfaceRootView.removeOnLayoutChangeListener(mSurfaceLayoutChangeListener);
+            mSurfaceLayoutChangeListener = null;
+        }
+        mSurfaceRootView = null;
         mSurfaceSyncAttached = false;
+        if (mUpNextList != null) {
+            mUpNextList.setAdapter(null);
+            mUpNextList = null;
+        }
+        mUpNextAdapter = null;
+        mRoot = null;
+        mPanel = null;
+        mPortraitHeaderBlock = null;
+        mLinkCards = null;
+        mLinkCardsKey = null;
         // Keep the receiver while the view is merely recreated or minimised: ChatController keeps
         // feeding it and never re-sends it. Drop it only when the player is really being left.
         Activity activity = getActivity();
         if (!MiniPlayerState.isMinimised() && (activity == null || activity.isFinishing())) {
             sLiveChatReceiver = null;
+            sLiveChatVideoId = null;
         }
         super.onDestroyView();
     }
@@ -507,7 +598,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     /** Where the chat shows for the current layout; called from applyMobileLayout. */
     private void applyLiveChatLayout(boolean portraitPanel, boolean strip, boolean inPip, boolean hasVideo) {
         mLiveChat.bind(getActivity());
-        if (!mLiveChat.isActive() && sLiveChatReceiver != null && !MiniPlayerState.isMinimised()) {
+        Context ctx = getContext();
+        Video current = ctx != null ? PlaybackPresenter.instance(ctx).getVideo() : null;
+        boolean sameVideo = current != null && sLiveChatVideoId != null
+                && TextUtils.equals(current.videoId, sLiveChatVideoId);
+        if (!mLiveChat.isActive() && sLiveChatReceiver != null && sameVideo && !MiniPlayerState.isMinimised()) {
             mLiveChat.setReceiver(sLiveChatReceiver); // re-expanded from the mini-player
         }
         mLiveChat.layout(portraitPanel, hasVideo && !strip && !inPip,
@@ -533,6 +628,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     }
 
     private void updateLiveChatEntryLabel() {
+        if (!isAdded()) {
+            return;
+        }
         View scope = mPortraitHeaderBlock != null ? mPortraitHeaderBlock : getView();
         Activity activity = getActivity();
         TextView arrow = scope != null ? scope.findViewById(R.id.mobile_video_comments_arrow)
@@ -625,14 +723,16 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             return;
         }
         mSurfaceSyncAttached = true;
-        surfaceRoot.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+        mSurfaceRootView = surfaceRoot;
+        mSurfaceLayoutChangeListener = (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
                 syncSurfaceLayout();
                 // Also run after the frame in case AspectRatioFrameLayout's deferred listener
                 // triggers scaleIfNeeded() with stale pre-layout dimensions.
                 v.post(this::syncSurfaceLayout);
             }
-        });
+        };
+        surfaceRoot.addOnLayoutChangeListener(mSurfaceLayoutChangeListener);
     }
 
     private void syncSurfaceLayout() {
@@ -794,6 +894,14 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     public void setVideo(Video video) {
         super.setVideo(video);
         SleepTimerController.onVideoChanged(video != null ? video.videoId : null);
+        if (mHoldSpeed != null) {
+            mHoldSpeed.release();
+        }
+        if (video != null && sLiveChatVideoId != null && !TextUtils.equals(video.videoId, sLiveChatVideoId)) {
+            sLiveChatReceiver = null;
+            sLiveChatVideoId = null;
+            mLiveChat.setReceiver(null);
+        }
         mVideoWidth = 0; // new video: size unknown until its first frame size arrives
         mVideoHeight = 0;
         mUprightFullscreen = false;
@@ -844,7 +952,8 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     }
 
     private void bindHeader(Video video) {
-        if (video == null) {
+        Context ctx = getContext();
+        if (video == null || !isAdded() || ctx == null) {
             return;
         }
 
@@ -870,7 +979,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
         mTitleView.setText(video.getTitleFull() != null ? video.getTitleFull() : "");
         if (mModernChrome != null) mModernChrome.bindVideo(video);
-        mDescriptionView.setText(TextLinks.linkify(requireContext(), video.description,
+        mDescriptionView.setText(TextLinks.linkify(ctx, video.description,
                 ms -> setPositionMs(ms)));
         mExpandView.setVisibility(TextUtils.isEmpty(video.description) ? View.GONE : View.VISIBLE);
         refreshInfoLine(video);
@@ -928,12 +1037,15 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                         : itemService.getMetadataObserve(video.videoId, video.getPlaylistId(),
                                 video.playlistIndex, video.playlistParams),
                 (MediaItemMetadata metadata) -> {
-                    if (!isAdded() || !TextUtils.equals(fetchId, mAvatarVideoId)) return;
+                    Activity host = getActivity();
+                    if (!isAdded() || host == null || host.isFinishing()
+                            || (VERSION.SDK_INT >= 17 && host.isDestroyed())
+                            || !TextUtils.equals(fetchId, mAvatarVideoId)) return;
                     if (metadata != null) {
                         updateLiveChatEntry(metadata);
                         mExactViews = metadata.getViewCount();
                         mUploadDate = metadata.getPublishedDate();
-                        refreshInfoLine(PlaybackPresenter.instance(getContext()).getVideo());
+                        refreshInfoLine(PlaybackPresenter.instance(host).getVideo());
                     }
                     String url = metadata != null ? metadata.getAuthorImageUrl() : null;
                     if (url == null || url.isEmpty()) return;
@@ -1114,7 +1226,8 @@ public class MobilePlaybackFragment extends PlaybackFragment {
      * order the second title author, views, age; the metadata one is author, age, views.
      */
     private void refreshInfoLine(Video video) {
-        if (mInfoView == null || video == null) {
+        Context ctx = getContext();
+        if (mInfoView == null || video == null || !isAdded() || ctx == null) {
             return;
         }
 
@@ -1152,7 +1265,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             }
         }
 
-        mInfoView.setText(TextLinks.linkify(requireContext(), sb, null));
+        mInfoView.setText(TextLinks.linkify(ctx, sb, null));
         mInfoView.setVisibility(sb.length() > 0 ? View.VISIBLE : View.GONE);
     }
 
@@ -1170,7 +1283,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             return;
         }
         mLinkCardsKey = key;
-        RxHelper.disposeActions(mLinkCardsAction);
+        disposeLinkCardsActions();
         mLinkCards.removeAllViews();
         mLinkCards.setVisibility(View.GONE);
 
@@ -1185,13 +1298,16 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             final String url = link[0];
             final String id = link[1];
             final String forKey = key;
-            RxHelper.execute(itemService.getMetadataObserve(id, null, -1, null),
+            Disposable d = RxHelper.execute(itemService.getMetadataObserve(id, null, -1, null),
                     (MediaItemMetadata md) -> {
-                        if (!isAdded() || mLinkCards == null || !forKey.equals(mLinkCardsKey)
+                        Activity host = getActivity();
+                        if (!isAdded() || host == null || host.isFinishing()
+                                || (VERSION.SDK_INT >= 17 && host.isDestroyed())
+                                || mLinkCards == null || !forKey.equals(mLinkCardsKey)
                                 || md == null || TextUtils.isEmpty(md.getTitle())) {
                             return;
                         }
-                        View card = LayoutInflater.from(getContext())
+                        View card = LayoutInflater.from(host)
                                 .inflate(R.layout.mobile_link_card, mLinkCards, false);
                         ((TextView) card.findViewById(R.id.link_card_title)).setText(md.getTitle());
                         String[] parts = secondTitleParts(md.getSecondTitle());
@@ -1203,12 +1319,18 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                         Glide.with(MobilePlaybackFragment.this)
                                 .load("https://i.ytimg.com/vi/" + id + "/mqdefault.jpg")
                                 .into((ImageView) card.findViewById(R.id.link_card_thumb));
-                        card.setOnClickListener(v -> TextLinks.openUrl(requireContext(), url));
+                        card.setOnClickListener(v -> {
+                            Context c = getContext();
+                            if (c != null) TextLinks.openUrl(c, url);
+                        });
                         mLinkCards.addView(card);
-                        mLinkCards.setVisibility(mDescriptionView.getVisibility() == View.VISIBLE
+                        mLinkCards.setVisibility(mDescriptionView != null && mDescriptionView.getVisibility() == View.VISIBLE
                                 ? View.VISIBLE : View.GONE);
                     },
                     error -> {});
+            if (d != null) {
+                mLinkCardsActions.add(d);
+            }
         }
     }
 
@@ -1358,6 +1480,12 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     public boolean interceptPlayerTouch(MotionEvent event) {
         View playerView = getView();
         if (playerView == null) return false;
+
+        // Active 2x hold always gets ACTION_UP/ACTION_CANCEL so speed can never get stuck at 2x
+        // across screen-lock, sheet open, or layout transitions.
+        if (mHoldSpeed != null && mHoldSpeed.isHolding() && !mReplayingTouch) {
+            return mHoldSpeed.handle(event, false);
+        }
 
         // Screen Lock: swallow all player gestures/taps until the user taps the Unlock pill.
         if (mModernChrome != null && mModernChrome.isScreenLocked()) {
@@ -2146,6 +2274,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mStripMode = strip;
 
         // Hide auto-hide chrome and dismiss any open sheet immediately on any layout change.
+        if (mHoldSpeed != null) {
+            mHoldSpeed.release();
+        }
         mChromeHandler.removeCallbacks(mHideShortsChr);
         setShortsChrome(false);
         closeShortsProfileSheet();
@@ -2964,7 +3095,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     }
 
     private void loadPoster(ImageView poster, Video video) {
-        if (poster == null) return;
+        Activity host = getActivity();
+        if (poster == null || !isAdded() || host == null || host.isFinishing()
+                || (VERSION.SDK_INT >= 17 && host.isDestroyed())) {
+            return;
+        }
         String url = video != null ? video.getCardImageUrl() : null;
         if (url != null) {
             poster.animate().cancel();
@@ -3046,8 +3181,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private final Runnable mShortsFramePoll = new Runnable() {
         @Override
         public void run() {
-            if (!mAwaitingShortsFrame) return;
-            Video v = PlaybackPresenter.instance(getContext()).getVideo();
+            Context ctx = getContext();
+            if (!mAwaitingShortsFrame || !isAdded() || ctx == null) return;
+            Video v = PlaybackPresenter.instance(ctx).getVideo();
             boolean switched = v != null && v.videoId != null
                     && !v.videoId.equals(mSwipeFromVideoId);
             if (switched && isPlaying()) {
@@ -3066,6 +3202,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     @Override
     public void setPositionMs(long positionMs) {
         if (mLayoutState == 2 && positionMs < 500L
+                && isResumed() && getView() != null
                 && !mAwaitingShortsFrame && !mAwaitingShortsLoop) {
             Video current = PlaybackPresenter.instance(getContext()).getVideo();
             loadPoster(mShortsNextPoster, current);
@@ -3131,8 +3268,12 @@ public class MobilePlaybackFragment extends PlaybackFragment {
      * cache is single-slot, so we only warm the most-likely direction (next).
      */
     private void warmNextShort() {
+        Context ctx = getContext();
+        if (!isAdded() || ctx == null) {
+            return;
+        }
         SuggestionsController sc =
-                PlaybackPresenter.instance(getContext()).getController(SuggestionsController.class);
+                PlaybackPresenter.instance(ctx).getController(SuggestionsController.class);
         Video next = sc != null ? sc.getNext() : null;
         if (next != null) {
             MediaServiceManager.instance().loadFormatInfo(next, info -> {});
@@ -3189,13 +3330,12 @@ public class MobilePlaybackFragment extends PlaybackFragment {
      * while the fragment itself is being inflated — resolve them lazily.
      */
     private boolean initPanelViews() {
+        Activity activity = getActivity();
+        if (!isAdded() || activity == null) {
+            return false;
+        }
         if (mPanel != null) {
             return true;
-        }
-
-        Activity activity = getActivity();
-        if (activity == null) {
-            return false;
         }
 
         mRoot = activity.findViewById(R.id.mobile_playback_root);
@@ -3229,22 +3369,24 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             return false;
         }
 
-        mRoot.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+        mRootLayoutChangeListener = (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
                 v.post(this::onPostRotationLayout);
             }
-        });
+        };
+        mRoot.addOnLayoutChangeListener(mRootLayoutChangeListener);
         ensureSurfaceLayoutSyncAttached();
 
         // Keep the Shorts button rows and strip decor (title/quality/date) hidden across glue
         // rebuilds (#50). Outside Shorts both are handled by the layout/overlay paths already.
-        mRoot.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+        mGlobalLayoutListener = () -> {
             anchorSeekBarToVideo();
             updateExitFullscreenButton(); // the control row is inflated lazily and rebound by glue rebuilds
             if (mLayoutState != 2) return;
             applyShortsDocks();
             applyOverlayDecorVisibility(true);
-        });
+        };
+        mRoot.getViewTreeObserver().addOnGlobalLayoutListener(mGlobalLayoutListener);
 
         View titleRow = activity.findViewById(R.id.mobile_video_title_row);
         titleRow.setOnClickListener(v ->

@@ -7,8 +7,11 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaControllerCompat;
 import android.support.v4.media.session.MediaSessionCompat;
@@ -39,15 +42,19 @@ import com.liskovsoft.smartyoutubetv2.tv.R;
  */
 public class MediaNotificationService extends Service {
     private static final String TAG = MediaNotificationService.class.getSimpleName();
-    private static final int NOTIFICATION_ID = MediaNotificationService.class.hashCode();
+    private static final int NOTIFICATION_ID = 10042;
     private static final String CHANNEL_ID = "com.codesculptor.smartertube_media";
     private static final String EXTRA_SESSION_TOKEN = "media_session_token";
     private static final String ACTION_UPDATE = "smartertube.media.UPDATE";
     private static final String ACTION_PREVIOUS = "smartertube.media.PREVIOUS";
     private static final String ACTION_PLAY_PAUSE = "smartertube.media.PLAY_PAUSE";
     private static final String ACTION_NEXT = "smartertube.media.NEXT";
+    private static volatile MediaNotificationService sActiveInstance;
+
+    private final Handler mMain = new Handler(Looper.getMainLooper());
     private MediaControllerCompat mController;
     private boolean mLastPlaying;
+    private volatile boolean mInForeground;
 
     private final MediaControllerCompat.Callback mCallback = new MediaControllerCompat.Callback() {
         @Override
@@ -71,6 +78,21 @@ public class MediaNotificationService extends Service {
 
     /** Post (or refresh) the notification for the player's MediaSession. */
     public static void start(Context context, MediaSessionCompat.Token token) {
+        if (context == null || token == null) {
+            return;
+        }
+        // If already running in foreground (e.g. background autoplay advancing to next track),
+        // update metadata in place without calling startForegroundService() from the background.
+        MediaNotificationService active = sActiveInstance;
+        if (active != null && active.mInForeground) {
+            active.mMain.post(() -> {
+                if (active.mInForeground) {
+                    active.bindController(token);
+                    active.postNotification();
+                }
+            });
+            return;
+        }
         Intent intent = new Intent(context, MediaNotificationService.class)
                 .setAction(ACTION_UPDATE)
                 .putExtra(EXTRA_SESSION_TOKEN, token);
@@ -84,7 +106,15 @@ public class MediaNotificationService extends Service {
 
     /** The MediaSession is gone: remove the notification and stop the service. */
     public static void stop(Context context) {
-        context.stopService(new Intent(context, MediaNotificationService.class));
+        if (context != null) {
+            context.stopService(new Intent(context, MediaNotificationService.class));
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        sActiveInstance = this;
     }
 
     @Nullable
@@ -105,10 +135,19 @@ public class MediaNotificationService extends Service {
             }
             bindController(token);
             try {
-                startForeground(NOTIFICATION_ID, createNotification());
+                Notification notification = createNotification();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                } else {
+                    startForeground(NOTIFICATION_ID, notification);
+                }
+                mInForeground = true;
             } catch (Exception e) {
-                // ForegroundServiceStartNotAllowedException (Android 12+)
+                // ForegroundServiceStartNotAllowedException (Android 12+) — stop cleanly so Android
+                // never throws ForegroundServiceDidNotStartInTimeException.
                 Log.e(TAG, "startForeground failed: %s", e.getMessage());
+                stopSelfCompletely();
+                return START_NOT_STICKY;
             }
         } else if (mController == null) {
             // Restarted without a session (process recreated) or a stale action: nothing to show.
@@ -130,10 +169,21 @@ public class MediaNotificationService extends Service {
 
     @Override
     public void onDestroy() {
+        mInForeground = false;
+        if (sActiveInstance == this) {
+            sActiveInstance = null;
+        }
+        mMain.removeCallbacksAndMessages(null);
         unbindController();
         // Releasing the session fires a last state change that re-posts the card with notify();
         // that copy outlives the foreground service unless it's cancelled here.
-        ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(NOTIFICATION_ID);
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager != null) {
+            try {
+                manager.cancel(NOTIFICATION_ID);
+            } catch (Exception ignored) {
+            }
+        }
         super.onDestroy();
     }
 
@@ -155,6 +205,7 @@ public class MediaNotificationService extends Service {
     }
 
     private void stopSelfCompletely() {
+        mInForeground = false;
         unbindController();
         if (Build.VERSION.SDK_INT >= 24) {
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -176,14 +227,24 @@ public class MediaNotificationService extends Service {
         }
 
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        manager.notify(NOTIFICATION_ID, createNotification());
+        if (manager == null) {
+            return;
+        }
+        try {
+            manager.notify(NOTIFICATION_ID, createNotification());
+        } catch (RuntimeException e) {
+            Log.e(TAG, "postNotification failed: %s", e.getMessage());
+        }
     }
 
     private Notification createNotification() {
         if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID, getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW);
-            ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(channel);
+            NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (manager != null) {
+                NotificationChannel channel = new NotificationChannel(
+                        CHANNEL_ID, getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW);
+                manager.createNotificationChannel(channel);
+            }
         }
 
         // The presenter's video is always current (its title fills in once details load); session
@@ -207,7 +268,7 @@ public class MediaNotificationService extends Service {
         mLastPlaying = isPlaying();
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(getApplicationInfo().icon)
+                .setSmallIcon(R.drawable.ic_notification_small)
                 .setContentTitle(title)
                 .setContentText(author)
                 .setContentIntent(createContentIntent())

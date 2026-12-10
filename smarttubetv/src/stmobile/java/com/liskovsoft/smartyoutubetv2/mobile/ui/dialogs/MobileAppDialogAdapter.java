@@ -26,6 +26,7 @@ import com.liskovsoft.smartyoutubetv2.tv.R;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -59,6 +60,9 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
     // Per-category accordion state, keyed by title. Survives the row rebuild that happens on every
     // re-render (option taps, presenter re-show), so a section the user expanded stays expanded.
     private final Map<String, Boolean> mExpandedByTitle = new HashMap<>();
+    // Locally tracked radio choice per category so we render mutual exclusion without invoking
+    // sibling.onSelect(false), which would fire the old sibling's OptionCallback side effects.
+    private final IdentityHashMap<OptionCategory, OptionItem> mSelectedRadio = new IdentityHashMap<>();
     private List<OptionCategory> mCategories;
     private boolean mIsExpandable;
     private OnSelectListener mOnSelect;
@@ -70,8 +74,15 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
     void setCategories(List<OptionCategory> categories, boolean isExpandable) {
         mCategories = categories;
         mIsExpandable = isExpandable;
+        mSelectedRadio.clear();
         rebuild();
         applySearchTarget();
+    }
+
+    @Override
+    public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
+        super.onDetachedFromRecyclerView(recyclerView);
+        mHandler.removeCallbacksAndMessages(null);
     }
 
     // ----- Settings search jump: expand, scroll to and flash the row a search result points at -----
@@ -126,7 +137,7 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
                     found = i;
                     break;
                 }
-            } else if (row.category == match) {
+            } else if (row.kind != Kind.OPTION && row.category == match) {
                 found = i; // slider / value row, or the section header
                 break;
             }
@@ -388,7 +399,15 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
         // A single expandable category renders expanded radio rows (suppressHeaders == true), so
         // there's no recursion back into this collapsed-value path.
         inner.setCategories(Collections.singletonList(category), true);
+        OptionItem existingPick = mSelectedRadio.get(category);
+        if (existingPick != null) {
+            inner.mSelectedRadio.put(category, existingPick);
+        }
         inner.setOnSelectListener(() -> {
+            OptionItem picked = inner.mSelectedRadio.get(category);
+            if (picked != null) {
+                mSelectedRadio.put(category, picked);
+            }
             sheet.dismiss();
             notifyDataSetChanged(); // refresh the collapsed row's current value
         });
@@ -404,8 +423,9 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
         h.title.setText(category.title);
 
         int selectedIndex = 0;
+        OptionItem current = selectedOf(category);
         for (int i = 0; i < options.size(); i++) {
-            if (options.get(i).isSelected()) {
+            if (current != null ? options.get(i) == current : options.get(i).isSelected()) {
                 selectedIndex = i;
                 break;
             }
@@ -437,13 +457,7 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
                     return;
                 }
                 OptionItem pick = options.get(index);
-                // Same mutual-exclusion path as a radio tap: clear the previously selected
-                // sibling, then activate the new one.
-                for (OptionItem sibling : options) {
-                    if (sibling != pick && sibling.isSelected()) {
-                        sibling.onSelect(false);
-                    }
-                }
+                mSelectedRadio.put(category, pick);
                 pick.onSelect(true);
                 if (mOnSelect != null) {
                     mOnSelect.onSelected();
@@ -468,10 +482,12 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
         h.toggle.setVisibility(View.GONE);
 
         switch (row.categoryType) {
-            case OptionCategory.TYPE_RADIO_LIST:
+            case OptionCategory.TYPE_RADIO_LIST: {
                 h.radio.setVisibility(View.VISIBLE);
-                h.radio.setChecked(item.isSelected());
+                OptionItem chosen = row.category != null ? selectedOf(row.category) : null;
+                h.radio.setChecked(chosen != null ? chosen == item : item.isSelected());
                 break;
+            }
             case OptionCategory.TYPE_CHECKBOX_LIST:
                 h.check.setVisibility(View.VISIBLE);
                 h.check.setChecked(item.isSelected());
@@ -496,14 +512,10 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
         OptionItem item = row.item;
         switch (row.categoryType) {
             case OptionCategory.TYPE_RADIO_LIST: {
-                // Mutual exclusion: clear siblings (their callbacks will tear down any
-                // side effects), then activate the new pick.
-                if (row.siblings != null) {
-                    for (OptionItem sibling : row.siblings) {
-                        if (sibling != item && sibling.isSelected()) {
-                            sibling.onSelect(false);
-                        }
-                    }
+                // Track radio mutual exclusion locally without invoking sibling.onSelect(false),
+                // matching upstream TV behavior and avoiding unintended side effects from old siblings.
+                if (row.category != null) {
+                    mSelectedRadio.put(row.category, item);
                 }
                 item.onSelect(true);
                 break;
@@ -535,7 +547,7 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
         return !suppressHeaders
                 && category.type == OptionCategory.TYPE_RADIO_LIST
                 && !TextUtils.isEmpty(category.title)
-                && selectedOf(category) != null; // a value choice, not an action list
+                && staticSelectedOf(category) != null; // a value choice, not an action list
     }
 
     /**
@@ -555,7 +567,7 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
     private static boolean shouldSlider(OptionCategory category) {
         if (category.type != OptionCategory.TYPE_RADIO_LIST
                 || category.options == null || category.options.size() < 3
-                || selectedOf(category) == null) {
+                || staticSelectedOf(category) == null) {
             return false;
         }
         int numeric = 0;
@@ -607,8 +619,19 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
         return false;
     }
 
-    private static OptionItem selectedOf(OptionCategory category) {
-        if (category.options != null) {
+    private OptionItem selectedOf(OptionCategory category) {
+        if (category == null) {
+            return null;
+        }
+        OptionItem picked = mSelectedRadio.get(category);
+        if (picked != null && category.options != null && category.options.contains(picked)) {
+            return picked;
+        }
+        return staticSelectedOf(category);
+    }
+
+    private static OptionItem staticSelectedOf(OptionCategory category) {
+        if (category != null && category.options != null) {
             for (OptionItem option : category.options) {
                 if (option.isSelected()) {
                     return option;
@@ -707,7 +730,7 @@ class MobileAppDialogAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
         }
 
         static Row option(OptionCategory category, OptionItem item) {
-            return new Row(Kind.OPTION, null, item, category.type, category.options, null, false);
+            return new Row(Kind.OPTION, null, item, category.type, category.options, category, false);
         }
 
         static Row longText(OptionItem item) {

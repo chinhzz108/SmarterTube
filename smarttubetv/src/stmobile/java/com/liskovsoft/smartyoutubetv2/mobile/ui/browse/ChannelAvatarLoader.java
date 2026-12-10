@@ -63,12 +63,13 @@ final class ChannelAvatarLoader {
     }
 
     private static final int MAX_CONCURRENT = 2;
+    private static final int MAX_FAILED_CACHE = 500;
     private static final long START_DELAY_MS = 300;
     private static final ChannelAvatarLoader INSTANCE = new ChannelAvatarLoader();
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final LruCache<String, String> mUrls = new LruCache<>(500);
-    private final Map<String, String> mChannelIds = new HashMap<>();
+    private final LruCache<String, String> mChannelIds = new LruCache<>(500);
     private final Set<String> mFailed = new HashSet<>();
     private final Map<String, List<Callback>> mWaiting = new HashMap<>();
     private final ArrayDeque<Video> mQueue = new ArrayDeque<>();
@@ -147,7 +148,7 @@ final class ChannelAvatarLoader {
                                     video.playlistIndex, video.playlistParams),
                     (MediaItemMetadata metadata) -> {
                         mActions.remove(holder[0]);
-                        if (metadata != null && metadata.getChannelId() != null) {
+                        if (metadata != null && metadata.getChannelId() != null && channelId.startsWith("a:")) {
                             mChannelIds.put(channelId, metadata.getChannelId());
                             MobileCardAvatarPrefs.putUrl(context, "id_" + channelId, metadata.getChannelId());
                         }
@@ -166,6 +167,9 @@ final class ChannelAvatarLoader {
         mRunning.remove(channelId);
         List<Callback> list = mWaiting.remove(channelId);
         if (url == null || url.isEmpty()) {
+            if (mFailed.size() >= MAX_FAILED_CACHE) {
+                mFailed.clear();
+            }
             mFailed.add(channelId);
         } else {
             mUrls.put(channelId, url);

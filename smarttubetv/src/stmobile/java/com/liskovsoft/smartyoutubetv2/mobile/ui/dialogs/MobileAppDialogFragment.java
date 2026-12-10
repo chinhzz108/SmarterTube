@@ -75,6 +75,8 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
     private LinearLayout mContent;
     private View mHandle;
     private View mHeader;
+    private SheetDragDismissHelper mHandleDrag;
+    private SheetDragDismissHelper mHeaderDrag;
     private View mOptionsContainer;
     private View mComposerBar;
     private View mReplyBanner;
@@ -171,6 +173,33 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
     }
 
     @Override
+    public void onDestroyView() {
+        super.onDestroyView();
+        detachSheetDragHelpers();
+        if (mList != null) {
+            mList.removeOnScrollListener(mPaginationListener);
+            mList.setAdapter(null);
+        }
+    }
+
+    private void detachSheetDragHelpers() {
+        if (mHandleDrag != null) {
+            mHandleDrag.cancel();
+            mHandleDrag = null;
+        }
+        if (mHeaderDrag != null) {
+            mHeaderDrag.cancel();
+            mHeaderDrag = null;
+        }
+        if (mHandle != null) {
+            mHandle.setOnTouchListener(null);
+        }
+        if (mHeader != null) {
+            mHeader.setOnTouchListener(null);
+        }
+    }
+
+    @Override
     public void onDestroy() {
         super.onDestroy();
 
@@ -256,6 +285,28 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
         if (mComposerBar != null) {
             mComposerBar.setVisibility(View.GONE);
         }
+        // Leaving a comments view for an options dialog: detach comment receivers, scroll listener,
+        // status text, and restore the options adapter cleanly.
+        if (mInlineReceiver != null) {
+            mInlineReceiver.setCallback(null);
+            mInlineReceiver = null;
+        }
+        if (mCommentsReceiver != null) {
+            mCommentsReceiver.onFinish(new CommentsBackup(
+                    mCommentsAdapter != null ? mCommentsAdapter.getComments() : null, mCurrentGroup));
+            mCommentsReceiver.setCallback(null);
+            mCommentsReceiver = null;
+        }
+        mPendingReplyParent = null;
+        mCurrentGroup = null;
+        mLoadingMore = false;
+        showStatus(null);
+        if (mList != null) {
+            mList.removeOnScrollListener(mPaginationListener);
+            if (mList.getAdapter() != mAdapter) {
+                mList.setAdapter(mAdapter);
+            }
+        }
 
         if (mAdapter != null) {
             mAdapter.setCategories(categories, isExpandable);
@@ -316,13 +367,17 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
             mRootFrame.setOnClickListener(v -> dismissSheet());
 
             // Enable interactive swipe-down-to-dismiss on the sheet handle & header, plus smooth rise-in.
-            SheetDragDismissHelper.attachHandle(mHandle, mContent, mRootFrame, this::dismissSheet);
-            SheetDragDismissHelper.attachHandle(mHeader, mContent, mRootFrame, this::dismissSheet);
+            detachSheetDragHelpers();
+            mHandleDrag = SheetDragDismissHelper.attachHandle(mHandle, mContent, mRootFrame, this::dismissSheet);
+            mHeaderDrag = SheetDragDismissHelper.attachHandle(mHeader, mContent, mRootFrame, this::dismissSheet);
             mRootFrame.animate().cancel();
             mContent.animate().cancel();
             mRootFrame.setAlpha(0f);
             mRootFrame.animate().alpha(1f).setDuration(180).setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN).start();
             mContent.post(() -> {
+                if (!isAdded() || mContent == null) {
+                    return;
+                }
                 int h = mContent.getHeight();
                 if (h > 0) {
                     mContent.setTranslationY(h);
@@ -334,6 +389,11 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
                 }
             });
         } else {
+            detachSheetDragHelpers();
+            mRootFrame.animate().cancel();
+            mContent.animate().cancel();
+            mRootFrame.setAlpha(1f);
+            mContent.setTranslationY(0f);
             contentLp.height = ViewGroup.LayoutParams.MATCH_PARENT;
             contentLp.gravity = Gravity.TOP;
             mContent.setBackgroundResource(R.color.mobile_background);
@@ -379,10 +439,14 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
                 && mPendingReplyParent != null) {
             CommentItem parent = mPendingReplyParent;
             mPendingReplyParent = null;
+            mLoadingMore = false;
             attachInlineRepliesCallback(receiver, parent);
             receiver.onStart();
             return;
         }
+
+        // Ensure comments always use full-screen layout even when opened from a bottom-sheet dialog.
+        applyPresentation(false);
 
         // Fallback for a nested thread without a known parent (shouldn't normally happen):
         // swap the whole list, with back restoring the top-level state.

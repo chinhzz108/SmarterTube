@@ -177,8 +177,19 @@ final class SettingsSearchIndex {
             return out;
         }
         int n = compiled.entries.size();
+        String foldedQuery = TubeTubeRustBridge.foldText(trimmed).trim();
+        if (foldedQuery.isEmpty()) {
+            return out;
+        }
+        String[] foldedWords = foldedQuery.split("\\s+");
+        if (foldedWords.length == 0 || foldedWords[0].isEmpty()) {
+            return out;
+        }
+        String foldedFirstWord = foldedWords[0];
         int[] rawScores = TubeTubeRustBridge.scoreSettingsFlat(compiled.foldedFlatIndex, trimmed);
-        String foldedFirstWord = TubeTubeRustBridge.foldText(trimmed).split("\\s+")[0];
+        if (rawScores == null || rawScores.length < n) {
+            return out;
+        }
 
         List<int[]> scored = new ArrayList<>(); // {score, index}
         Set<String> seen = new HashSet<>();

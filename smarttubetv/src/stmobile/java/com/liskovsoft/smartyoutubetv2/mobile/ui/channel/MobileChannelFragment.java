@@ -79,6 +79,7 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
     private MediaItemService mItemService;
     private boolean mSubscribed;
     private boolean mSubscriptionResolved;
+    private boolean mUserToggledSubscribe;
     private Disposable mSubscribeAction;
     private Disposable mHeaderAction;
     private List<NotificationState> mNotificationStates;
@@ -275,6 +276,7 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         mSubscribeAction = RxHelper.execute(observable);
 
         mSubscribed = !mSubscribed;
+        mUserToggledSubscribe = true;
 
         Video channel = mPresenter.getChannel();
         if (channel != null) {
@@ -312,14 +314,15 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
             }
         }
         final int[] selected = {checkedItem};
+        final Context appCtx = getContext().getApplicationContext();
+        final String failedMsg = getString(R.string.mobile_notifications_update_failed);
         new AlertDialog.Builder(getContext())
                 .setSingleChoiceItems(titles, checkedItem, (dialog, which) -> selected[0] = which)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
                     if (selected[0] >= 0 && selected[0] < mNotificationStates.size()) {
                         NotificationState state = mNotificationStates.get(selected[0]);
                         MediaServiceManager.instance().setNotificationState(state,
-                                e -> MessageHelpers.showMessage(getContext(),
-                                        getString(R.string.mobile_notifications_update_failed)));
+                                e -> MessageHelpers.showMessage(appCtx, failedMsg));
                     }
                 })
                 .setNegativeButton(android.R.string.cancel, null)
@@ -365,12 +368,14 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
                     if (!isAdded() || metadata == null) {
                         return;
                     }
-                    mSubscribed = metadata.isSubscribed();
-                    Video channel = mPresenter != null ? mPresenter.getChannel() : null;
-                    if (channel != null) {
-                        channel.isSubscribed = mSubscribed;
+                    if (!mUserToggledSubscribe) {
+                        mSubscribed = metadata.isSubscribed();
+                        Video channel = mPresenter != null ? mPresenter.getChannel() : null;
+                        if (channel != null) {
+                            channel.isSubscribed = mSubscribed;
+                        }
+                        updateSubscribeButton();
                     }
-                    updateSubscribeButton();
                     List<NotificationState> states = metadata.getNotificationStates();
                     if (states != null && !states.isEmpty()) {
                         mNotificationStates = states;
@@ -419,13 +424,27 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
     }
 
     @Override
+    public void onDestroyView() {
+        super.onDestroyView();
+        if (mTabsMediator != null) {
+            mTabsMediator.detach();
+            mTabsMediator = null;
+        }
+        if (mPager != null) {
+            mPager.setAdapter(null);
+        }
+        RxHelper.disposeActions(mSubscribeAction, mHeaderAction, mSortOptionsAction, mSortAction);
+    }
+
+    @Override
     public void onDestroy() {
         super.onDestroy();
         if (mTabsMediator != null) {
             mTabsMediator.detach();
+            mTabsMediator = null;
         }
         RxHelper.disposeActions(mSubscribeAction, mHeaderAction, mSortOptionsAction, mSortAction);
-        if (mPresenter != null) {
+        if (mPresenter != null && mPresenter.getView() == this) {
             mPresenter.onViewDestroyed();
         }
     }
@@ -531,6 +550,8 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         if (mTabsAdapter != null) {
             mTabsAdapter.clear();
         }
+        mSubscriptionResolved = false;
+        mUserToggledSubscribe = false;
         resetSortTab();
     }
 
@@ -618,6 +639,7 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         if (idx == mSortIdx || mSortOptions == null || idx >= mSortOptions.size() || service == null) {
             return;
         }
+        final int prevSortIdx = mSortIdx;
         mSortIdx = idx;
         bindSortChips();
         RxHelper.disposeActions(mSortAction);
@@ -637,7 +659,13 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
                     mSortTabId = SORT_GROUP_ID;
                     scrollCurrentPageToTop();
                 },
-                error -> showProgressBar(false));
+                error -> {
+                    showProgressBar(false);
+                    if (isAdded() && mSortIdx == idx) {
+                        mSortIdx = prevSortIdx;
+                        bindSortChips();
+                    }
+                });
     }
 
     private void updateSortChipsVisibility() {

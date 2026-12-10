@@ -4,6 +4,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
+import android.content.pm.ServiceInfo;
 import android.os.Build;
 
 import androidx.annotation.NonNull;
@@ -36,6 +37,7 @@ public class OfflineDownloadWorker extends Worker {
     static final String KEY_VIDEO_ID = "video_id";
     private static final String CHANNEL_ID = "offline_downloads";
     private static final int NOTIFICATION_ID_BASE = 9100;
+    private static final int MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
 
     public OfflineDownloadWorker(@NonNull Context context, @NonNull WorkerParameters params) {
         super(context, params);
@@ -47,7 +49,7 @@ public class OfflineDownloadWorker extends Worker {
         String videoId = getInputData().getString(KEY_VIDEO_ID);
         Context context = getApplicationContext();
         OfflineStore store = OfflinePrefs.store(context);
-        SavedVideo meta = videoId != null ? store.get(videoId) : null;
+        SavedVideo meta = OfflineStore.isValidVideoId(videoId) ? store.get(videoId) : null;
         if (meta == null) return Result.failure();
         if (meta.isDone()) return Result.success();
         if (SavedVideo.PAUSED.equals(meta.state)) return Result.success(); // user paused before we ran
@@ -57,20 +59,20 @@ public class OfflineDownloadWorker extends Worker {
         // Saves started before there was a quality choice were 360p.
         int maxHeight = meta.maxHeight < 0 ? 360 : meta.maxHeight;
         try {
-            setState(store, meta, SavedVideo.DOWNLOADING, null);
+            if (!setStateIfActive(store, meta, SavedVideo.DOWNLOADING, null)) return Result.success();
             OfflineSource source = resolver.resolve(videoId, maxHeight);
             if (source.saveability != OfflinePlayerResponse.Saveability.SAVEABLE) {
                 return fail(store, meta, reasonFor(context, source.saveability));
             }
             applyResolved(context, store, meta, source);
-            store.put(meta);
+            if (!store.putIfExistsAndNotPaused(meta)) return Result.success();
             fetchThumbnail(client, store, videoId, source.thumbnailUrl);
 
             if (!OfflineDownloadPlan.hasEnoughSpace(meta.totalBytes, store.bytesOnDisk(videoId), OfflinePrefs.freeBytes(context))) {
                 return fail(store, meta, context.getString(R.string.mobile_offline_no_space));
             }
-            setForegroundAsync(foreground(context, meta,
-                    OfflineDownloadPlan.percent(store.bytesOnDisk(videoId), meta.totalBytes)));
+            updateForegroundSafe(context, meta,
+                    OfflineDownloadPlan.percent(store.bytesOnDisk(videoId), meta.totalBytes));
 
             Result result = null;
             if (source.video != null) {
@@ -82,7 +84,7 @@ public class OfflineDownloadWorker extends Worker {
             if (result != null) return result;
 
             meta.totalBytes = store.bytesOnDisk(videoId);
-            setState(store, meta, SavedVideo.DONE, null);
+            if (!setStateIfActive(store, meta, SavedVideo.DONE, null)) return Result.success();
             notifyDone(context, meta);
             return Result.success();
         } catch (IOException e) {
@@ -90,6 +92,7 @@ public class OfflineDownloadWorker extends Worker {
             Log.e(TAG, "download %s failed: %s", videoId, e.getMessage());
             return retryOrFail(store, meta, e.getClass().getSimpleName() + ": " + e.getMessage());
         } catch (RuntimeException e) {
+            if (isStopped()) return stopped(store, meta);
             Log.e(TAG, "download %s crashed: %s", videoId, e.getMessage());
             return fail(store, meta, "Unexpected error");
         }
@@ -143,7 +146,7 @@ public class OfflineDownloadWorker extends Worker {
                     total = headerTotal;
                     if (audio) meta.audioBytes = total; else meta.videoBytes = total;
                     meta.totalBytes = sum(meta);
-                    store.put(meta);
+                    if (!store.putIfExistsAndNotPaused(meta)) return Result.success();
                     if (!OfflineDownloadPlan.hasEnoughSpace(total, done, OfflinePrefs.freeBytes(context))) {
                         return fail(store, meta, context.getString(R.string.mobile_offline_no_space));
                     }
@@ -151,6 +154,14 @@ public class OfflineDownloadWorker extends Worker {
                 long written = append(resp, part);
                 if (written <= 0) return retryOrFail(store, meta, "empty chunk");
                 done += written;
+                if (code == 200) {
+                    // Server returned the full stream in a single 200 response (no Range chunking).
+                    total = done;
+                    if (audio) meta.audioBytes = total; else meta.videoBytes = total;
+                    meta.totalBytes = sum(meta);
+                    if (!store.putIfExistsAndNotPaused(meta)) return Result.success();
+                    break;
+                }
             } finally {
                 resp.close();
             }
@@ -158,8 +169,8 @@ public class OfflineDownloadWorker extends Worker {
             long now = System.currentTimeMillis();
             if (now - lastNotify > 1000) {
                 lastNotify = now;
-                setForegroundAsync(foreground(context, meta,
-                        OfflineDownloadPlan.percent(store.bytesOnDisk(videoId), meta.totalBytes)));
+                updateForegroundSafe(context, meta,
+                        OfflineDownloadPlan.percent(store.bytesOnDisk(videoId), meta.totalBytes));
             }
         }
         if (!part.renameTo(finished)) return retryOrFail(store, meta, "rename failed");
@@ -221,38 +232,64 @@ public class OfflineDownloadWorker extends Worker {
     }
 
     private static void fetchThumbnail(OkHttpClient client, OfflineStore store, String videoId, String url) {
-        if (url == null || store.thumbFile(videoId).exists()) return;
+        if (url == null || !url.startsWith("https://") || store.thumbFile(videoId).exists()) return;
+        File thumb = store.thumbFile(videoId);
         try {
             Response resp = client.newCall(new Request.Builder().url(url).build()).execute();
             try {
                 if (resp.isSuccessful() && resp.body() != null) {
-                    FileOutputStream out = new FileOutputStream(store.thumbFile(videoId));
+                    long contentLen = resp.body().contentLength();
+                    if (contentLen > MAX_THUMBNAIL_BYTES) {
+                        return;
+                    }
+                    InputStream in = resp.body().byteStream();
+                    FileOutputStream out = new FileOutputStream(thumb);
+                    boolean ok = true;
                     try {
-                        out.write(resp.body().bytes());
+                        byte[] buf = new byte[8192];
+                        int total = 0;
+                        int r;
+                        while ((r = in.read(buf)) > 0) {
+                            total += r;
+                            if (total > MAX_THUMBNAIL_BYTES) {
+                                ok = false;
+                                break;
+                            }
+                            out.write(buf, 0, r);
+                        }
                     } finally {
                         out.close();
+                    }
+                    if (!ok) {
+                        //noinspection ResultOfMethodCallIgnored
+                        thumb.delete();
                     }
                 }
             } finally {
                 resp.close();
             }
-        } catch (IOException ignored) {
+        } catch (Exception ignored) {
             // a missing thumbnail is cosmetic
+            if (thumb.exists() && thumb.length() == 0) {
+                //noinspection ResultOfMethodCallIgnored
+                thumb.delete();
+            }
         }
     }
 
-    private void setState(OfflineStore store, SavedVideo meta, String state, String reason) {
+    private boolean setStateIfActive(OfflineStore store, SavedVideo meta, String state, String reason) {
         meta.state = state;
         meta.reason = reason;
         try {
-            store.put(meta);
+            return store.putIfExistsAndNotPaused(meta);
         } catch (IOException e) {
             Log.e(TAG, "meta write failed: %s", e.getMessage());
+            return false;
         }
     }
 
     private Result fail(OfflineStore store, SavedVideo meta, String reason) {
-        setState(store, meta, SavedVideo.FAILED, reason);
+        setStateIfActive(store, meta, SavedVideo.FAILED, reason);
         return Result.failure();
     }
 
@@ -260,7 +297,9 @@ public class OfflineDownloadWorker extends Worker {
         if (OfflineDownloadPlan.shouldGiveUp(getRunAttemptCount() + 1)) {
             return fail(store, meta, reason);
         }
-        setState(store, meta, SavedVideo.QUEUED, null);
+        if (!setStateIfActive(store, meta, SavedVideo.QUEUED, null)) {
+            return Result.success();
+        }
         return Result.retry();
     }
 
@@ -268,9 +307,17 @@ public class OfflineDownloadWorker extends Worker {
     private Result stopped(OfflineStore store, SavedVideo meta) {
         SavedVideo current = store.get(meta.videoId);
         if (current != null && SavedVideo.DOWNLOADING.equals(current.state)) {
-            setState(store, current, SavedVideo.QUEUED, null);
+            setStateIfActive(store, current, SavedVideo.QUEUED, null);
         }
         return Result.retry();
+    }
+
+    private void updateForegroundSafe(Context context, SavedVideo meta, int percent) {
+        try {
+            setForegroundAsync(foreground(context, meta, percent));
+        } catch (RuntimeException e) {
+            Log.d(TAG, "Foreground update skipped: %s", e.getMessage());
+        }
     }
 
     // ----- notifications -----
@@ -297,7 +344,11 @@ public class OfflineDownloadWorker extends Worker {
                 .addAction(0, context.getString(R.string.mobile_offline_cancel),
                         androidx.work.WorkManager.getInstance(context).createCancelPendingIntent(getId()))
                 .build();
-        return new ForegroundInfo(NOTIFICATION_ID_BASE + Math.abs(meta.videoId.hashCode() % 1000), n);
+        int notificationId = NOTIFICATION_ID_BASE + Math.abs(meta.videoId.hashCode() % 1000);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return new ForegroundInfo(notificationId, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        }
+        return new ForegroundInfo(notificationId, n);
     }
 
     private static void notifyDone(Context context, SavedVideo meta) {

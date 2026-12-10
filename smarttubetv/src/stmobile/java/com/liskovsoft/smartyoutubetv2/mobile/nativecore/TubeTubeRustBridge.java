@@ -237,7 +237,7 @@ public final class TubeTubeRustBridge {
         for (int i = 0; i < groups.size(); i++) {
             VideoGroup g = groups.get(i);
             if (g == null || g.isEmpty()) continue;
-            sb.append('#').append(g.getId()).append(':');
+            sb.append('#').append(g.getTitle() != null ? g.getTitle() : "").append(':');
             List<Video> videos = g.getVideos();
             if (videos != null) {
                 for (int j = 0; j < videos.size(); j++) {
@@ -309,7 +309,8 @@ public final class TubeTubeRustBridge {
             return new int[0];
         }
         if (sNativeLoaded) {
-            int[] res = nativeScanRichLinks(text, includeTimestamps);
+            byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+            int[] res = nativeScanRichLinksUtf8(utf8, includeTimestamps);
             if (res != null) {
                 return res;
             }
@@ -337,14 +338,7 @@ public final class TubeTubeRustBridge {
             return null;
         }
         if (sNativeLoaded) {
-            byte[] unpacked = nativeUnpackFeedBlob(blob, outSavedAtMs);
-            if (unpacked != null) {
-                return unpacked;
-            }
-            // Do not silently accept corrupted CRC32 blobs on fallback
-            if (blob[0] == 'T' && blob[1] == 'T' && blob[2] == 'F' && blob[3] == 'C' && blob[5] == 1) {
-                return null;
-            }
+            return nativeUnpackFeedBlob(blob, outSavedAtMs);
         }
         return unpackFeedBlobJava(blob, outSavedAtMs);
     }
@@ -474,7 +468,7 @@ public final class TubeTubeRustBridge {
         long savedAt = getLongLE(blob, 6);
         int rawLen = getIntLE(blob, 14);
         int expectedCrc = getIntLE(blob, 18);
-        if (rawLen < 0 || blob.length != TTFC_HEADER_LEN + rawLen) {
+        if (rawLen < 0 || rawLen > 16 * 1024 * 1024 || blob.length != TTFC_HEADER_LEN + rawLen) {
             return null;
         }
         byte[] payload = new byte[rawLen];
@@ -591,7 +585,7 @@ public final class TubeTubeRustBridge {
                                         String query) {
         int n = titles.length;
         int[] out = new int[n];
-        String q = foldVietnameseAsciiJava(query == null ? "" : query.trim());
+        String q = foldVietnameseAsciiJava(query).trim();
         if (q.isEmpty()) {
             for (int i = 0; i < n; i++) {
                 out[i] = -1;
@@ -600,7 +594,10 @@ public final class TubeTubeRustBridge {
         }
         String[] words = q.split("\\s+");
         for (int i = 0; i < n; i++) {
-            out[i] = scoreEntryJava(titles[i], contexts[i], summaries[i], extras[i], words);
+            String ctx = contexts != null && i < contexts.length ? contexts[i] : "";
+            String sum = summaries != null && i < summaries.length ? summaries[i] : "";
+            String ext = extras != null && i < extras.length ? extras[i] : "";
+            out[i] = scoreEntryJava(titles[i], ctx, sum, ext, words);
         }
         return out;
     }
@@ -766,9 +763,9 @@ public final class TubeTubeRustBridge {
         for (int i = 0; i < n; i++) {
             String[] fields = {
                     titles[i],
-                    i < contexts.length ? contexts[i] : "",
-                    i < summaries.length ? summaries[i] : "",
-                    i < extras.length ? extras[i] : ""
+                    contexts != null && i < contexts.length ? contexts[i] : "",
+                    summaries != null && i < summaries.length ? summaries[i] : "",
+                    extras != null && i < extras.length ? extras[i] : ""
             };
             for (String f : fields) {
                 String val = f == null ? "" : (preFold ? foldVietnameseAsciiJava(f) : f);
@@ -782,9 +779,15 @@ public final class TubeTubeRustBridge {
     }
 
     static int[] scoreSettingsFlatJava(byte[] foldedPacked, String query) {
+        if (foldedPacked == null || foldedPacked.length < 4) {
+            return new int[0];
+        }
         int count = getIntLE(foldedPacked, 0);
+        if (count < 0 || count > (foldedPacked.length - 4) / 8) {
+            return new int[0];
+        }
         int[] out = new int[count];
-        String q = foldVietnameseAsciiJava(query == null ? "" : query.trim());
+        String q = foldVietnameseAsciiJava(query).trim();
         if (q.isEmpty()) {
             for (int i = 0; i < count; i++) out[i] = -1;
             return out;
@@ -794,10 +797,10 @@ public final class TubeTubeRustBridge {
         for (int i = 0; i < count; i++) {
             String[] f = new String[4];
             for (int k = 0; k < 4; k++) {
-                if (pos + 2 > foldedPacked.length) return out;
+                if (pos > foldedPacked.length - 2) return new int[0];
                 int flen = (foldedPacked[pos] & 0xFF) | ((foldedPacked[pos + 1] & 0xFF) << 8);
                 pos += 2;
-                if (pos + flen > foldedPacked.length) return out;
+                if (flen < 0 || flen > foldedPacked.length - pos) return new int[0];
                 f[k] = new String(foldedPacked, pos, flen, StandardCharsets.UTF_8);
                 pos += flen;
             }
@@ -837,7 +840,7 @@ public final class TubeTubeRustBridge {
         int idx = 0;
         int start = 0;
         int len = packedIds.length;
-        while (idx < n && start <= len) {
+        while (idx < n && start < len) {
             int end = start;
             while (end < len && packedIds[end] != '\n') end++;
             if (!(hideShorts && shorts[idx])) {
@@ -855,14 +858,20 @@ public final class TubeTubeRustBridge {
     }
 
     static int[] scanRichLinksBatchJava(byte[] packed, boolean includeTimestamps) {
+        if (packed == null || packed.length < 4) {
+            return new int[0];
+        }
         int count = getIntLE(packed, 0);
-        List<Integer> list = new ArrayList<>(count * 8);
+        if (count < 0 || count > (packed.length - 4) / 4) {
+            return new int[0];
+        }
+        List<Integer> list = new ArrayList<>(Math.min(count, 1024) * 8);
         int pos = 4;
         for (int i = 0; i < count; i++) {
-            if (pos + 4 > packed.length) break;
+            if (pos > packed.length - 4) break;
             int blen = getIntLE(packed, pos);
             pos += 4;
-            if (pos + blen > packed.length) break;
+            if (blen < 0 || blen > packed.length - pos) break;
             String s = new String(packed, pos, blen, StandardCharsets.UTF_8);
             pos += blen;
             int[] quads = scanRichLinksJava(s, includeTimestamps);
@@ -896,6 +905,7 @@ public final class TubeTubeRustBridge {
                                                         boolean[] isShorts,
                                                         boolean hideShorts);
     private static native int[] nativeScanRichLinks(String input, boolean includeTimestamps);
+    private static native int[] nativeScanRichLinksUtf8(byte[] utf8, boolean includeTimestamps);
     private static native byte[] nativePackFeedBlob(long savedAtMs, byte[] payload);
     private static native byte[] nativeUnpackFeedBlob(byte[] blob, long[] outSavedAtMs);
     private static native String nativeEncodeCreateCommentParams(String videoId);

@@ -98,9 +98,18 @@ public class MobileChannelUploadsFragment extends Fragment implements ChannelUpl
     }
 
     @Override
+    public void onDestroyView() {
+        super.onDestroyView();
+        if (mGrid != null) {
+            mGrid.removeOnScrollListener(mScrollListener);
+            mGrid.setAdapter(null);
+        }
+    }
+
+    @Override
     public void onDestroy() {
         super.onDestroy();
-        if (mPresenter != null) {
+        if (mPresenter != null && mPresenter.getView() == this) {
             mPresenter.onViewDestroyed();
         }
     }

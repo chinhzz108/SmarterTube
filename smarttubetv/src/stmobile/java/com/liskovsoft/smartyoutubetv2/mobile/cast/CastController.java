@@ -18,6 +18,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The phone's one "Play on TV" session: discovery results in, DIAL launch, pairing, lounge session,
@@ -55,12 +56,14 @@ public final class CastController {
     });
     private final List<Listener> mListeners = new CopyOnWriteArrayList<>();
     private final CastPlayback mPlayback = new CastPlayback();
+    private final Object mSessionLock = new Object();
+    private final AtomicLong mConnectGen = new AtomicLong();
     private volatile State mState = State.DISCONNECTED;
     private volatile String mTvName;
     private volatile String mTitle;
-    private LoungeClient mClient;
-    private LoungeProtocol.Screen mScreen;
-    private boolean mRetriedExpired;
+    private volatile LoungeClient mClient;
+    private volatile LoungeProtocol.Screen mScreen;
+    private volatile boolean mRetriedExpired;
 
     public static synchronized CastController instance(Context context) {
         if (sInstance == null) {
@@ -131,77 +134,113 @@ public final class CastController {
 
     /** Wakes the SmartTube TV through DIAL, pairs, binds, and starts the video there. */
     public void castViaDial(CastDevice device, String videoId, String title, long positionMs, Callback callback) {
-        begin(device.name);
+        final long gen = begin(device.name);
         mIo.execute(() -> {
             try {
+                if (mConnectGen.get() != gen) {
+                    return;
+                }
                 String code = UUID.randomUUID().toString();
                 launchDial(device.appUrl, code);
                 LoungeProtocol.Screen screen = null;
                 for (int i = 0; i < PAIRING_POLLS && screen == null; i++) {
+                    if (mConnectGen.get() != gen) {
+                        return;
+                    }
                     screen = LoungeClient.getScreen(code);
                     if (screen == null) {
                         Thread.sleep(1_000);
                     }
                 }
-                if (screen == null) {
-                    fail(callback, R.string.mobile_cast_error_pairing);
+                if (mConnectGen.get() != gen) {
                     return;
                 }
-                startSession(screen, device.name, videoId, title, positionMs, callback);
+                if (screen == null) {
+                    fail(gen, callback, R.string.mobile_cast_error_pairing);
+                    return;
+                }
+                startSession(gen, screen, device.name, videoId, title, positionMs, callback);
             } catch (DialAppNotFoundException e) {
                 Log.d(TAG, "castViaDial: %s", e.getMessage());
-                fail(callback, device.smartTube ? R.string.mobile_cast_error_no_app : R.string.mobile_cast_error_not_smarttube);
-            } catch (IOException | InterruptedException e) {
+                fail(gen, callback, device.smartTube ? R.string.mobile_cast_error_no_app : R.string.mobile_cast_error_not_smarttube);
+            } catch (IOException | InterruptedException | RuntimeException e) {
                 Log.d(TAG, "castViaDial: %s", e.getMessage());
-                fail(callback, R.string.mobile_cast_error_unreachable);
+                fail(gen, callback, R.string.mobile_cast_error_unreachable);
             }
         });
     }
 
     /** Same, with the 12-digit code from the TV's Settings > Remote control > Add device. */
     public void castViaCode(String code, String videoId, String title, long positionMs, Callback callback) {
-        begin(null);
+        final long gen = begin(null);
         mIo.execute(() -> {
             try {
-                // A typed code is shown in groups (123-456-789-012) but registered without the separators.
-                LoungeProtocol.Screen screen = LoungeClient.getScreen(code.replace("-", "").replace(" ", ""));
-                if (screen == null) {
-                    fail(callback, R.string.mobile_cast_error_code);
+                if (mConnectGen.get() != gen) {
                     return;
                 }
-                startSession(screen, screen.name, videoId, title, positionMs, callback);
-            } catch (IOException e) {
+                // A typed code is shown in groups (123-456-789-012) but registered without the separators.
+                LoungeProtocol.Screen screen = LoungeClient.getScreen(code.replace("-", "").replace(" ", ""));
+                if (mConnectGen.get() != gen) {
+                    return;
+                }
+                if (screen == null) {
+                    fail(gen, callback, R.string.mobile_cast_error_code);
+                    return;
+                }
+                startSession(gen, screen, screen.name, videoId, title, positionMs, callback);
+            } catch (IOException | RuntimeException e) {
                 Log.d(TAG, "castViaCode: %s", e.getMessage());
-                fail(callback, R.string.mobile_cast_error_unreachable);
+                fail(gen, callback, R.string.mobile_cast_error_unreachable);
             }
         });
     }
 
-    private void begin(String tvName) {
-        disconnectInternal();
-        mTvName = tvName;
-        mState = State.CONNECTING;
-        mRetriedExpired = false;
+    private long begin(String tvName) {
+        long gen;
+        synchronized (mSessionLock) {
+            gen = mConnectGen.incrementAndGet();
+            disconnectInternal();
+            mTvName = tvName;
+            mState = State.CONNECTING;
+            mRetriedExpired = false;
+        }
         notifyChanged();
+        return gen;
     }
 
-    private void startSession(LoungeProtocol.Screen screen, String tvName, String videoId, String title, long positionMs, Callback callback) {
-        mScreen = screen;
-        mTvName = tvName != null && !tvName.isEmpty() ? tvName : mContext.getString(R.string.mobile_cast_tv_default);
-        CastPrefs.saveScreen(mContext, screen.screenId, mTvName);
-        LoungeClient client = new LoungeClient(CastPrefs.deviceId(mContext), "TubeTube (" + Build.MODEL + ")");
-        mClient = client;
+    private void startSession(long gen, LoungeProtocol.Screen screen, String tvName, String videoId, String title, long positionMs, Callback callback) {
+        LoungeClient client;
+        synchronized (mSessionLock) {
+            if (mConnectGen.get() != gen) {
+                return;
+            }
+            mScreen = screen;
+            mTvName = tvName != null && !tvName.isEmpty() ? tvName : mContext.getString(R.string.mobile_cast_tv_default);
+            CastPrefs.saveScreen(mContext, screen.screenId, mTvName);
+            LoungeClient previous = mClient;
+            client = new LoungeClient(CastPrefs.deviceId(mContext), "TubeTube (" + Build.MODEL + ")");
+            mClient = client;
+            if (previous != null) {
+                previous.close();
+            }
+        }
         client.connect(screen, new LoungeClient.Listener() {
             @Override
             public void onBound() {
-                if (videoId != null) { // null = silent rebind after a token refresh: keep what we know
-                    mPlayback.reset(videoId, positionMs, System.currentTimeMillis());
-                    mTitle = title;
-                    client.send(LoungeProtocol.setPlaylist(videoId, positionMs));
+                synchronized (mSessionLock) {
+                    if (client != mClient || mConnectGen.get() != gen) {
+                        client.close();
+                        return;
+                    }
+                    if (videoId != null) { // null = silent rebind after a token refresh: keep what we know
+                        mPlayback.reset(videoId, positionMs, System.currentTimeMillis());
+                        mTitle = title;
+                        client.send(LoungeProtocol.setPlaylist(videoId, positionMs));
+                    }
+                    client.send(LoungeProtocol.simple("getNowPlaying"));
+                    StatsPrefs.markCastUsed(mContext);
+                    mState = State.CONNECTED;
                 }
-                client.send(LoungeProtocol.simple("getNowPlaying"));
-                StatsPrefs.markCastUsed(mContext);
-                mState = State.CONNECTED;
                 mMain.post(() -> {
                     notifyChanged();
                     if (callback != null) callback.onSuccess();
@@ -210,6 +249,9 @@ public final class CastController {
 
             @Override
             public void onEvent(LoungeProtocol.Event event) {
+                if (client != mClient) {
+                    return;
+                }
                 Log.d(TAG, "event %s", event.name);
                 if (mPlayback.apply(event, System.currentTimeMillis())) {
                     mMain.post(CastController.this::notifyChanged);
@@ -218,45 +260,58 @@ public final class CastController {
 
             @Override
             public void onClosed(boolean expired) {
-                handleClosed(client, expired, callback);
+                handleClosed(gen, client, expired, callback);
             }
         });
     }
 
-    private void handleClosed(LoungeClient client, boolean expired, Callback callback) {
-        if (client != mClient) {
-            return; // an old session
+    private void handleClosed(long gen, LoungeClient client, boolean expired, Callback callback) {
+        LoungeProtocol.Screen screenToRefresh = null;
+        boolean wasConnecting = false;
+        synchronized (mSessionLock) {
+            if (client != mClient) {
+                return; // an old session
+            }
+            if (expired && mState == State.CONNECTED && !mRetriedExpired && mScreen != null) {
+                // Token or session timed out mid-cast: get a new token and rebind once.
+                mRetriedExpired = true;
+                screenToRefresh = mScreen;
+            } else {
+                wasConnecting = mState == State.CONNECTING;
+                mClient = null;
+                mState = State.DISCONNECTED;
+            }
         }
-        if (expired && mState == State.CONNECTED && !mRetriedExpired && mScreen != null) {
-            // Token or session timed out mid-cast: get a new token and rebind once.
-            mRetriedExpired = true;
+        if (screenToRefresh != null) {
+            final LoungeProtocol.Screen activeScreen = screenToRefresh;
             mIo.execute(() -> {
                 try {
-                    String token = LoungeClient.refreshToken(mScreen.screenId);
-                    if (token != null && client == mClient) {
-                        startSession(mScreen.withToken(token), mTvName, null, mTitle, -1, null);
+                    String token = LoungeClient.refreshToken(activeScreen.screenId);
+                    if (token != null && client == mClient && mConnectGen.get() == gen) {
+                        startSession(gen, activeScreen.withToken(token), mTvName, null, mTitle, -1, null);
                         return;
                     }
-                } catch (IOException e) {
+                } catch (IOException | RuntimeException e) {
                     Log.d(TAG, "token refresh failed: %s", e.getMessage());
                 }
                 lost(client);
             });
             return;
         }
-        boolean wasConnecting = mState == State.CONNECTING;
-        lost(client);
+        mMain.post(this::notifyChanged);
         if (wasConnecting && callback != null) {
             mMain.post(() -> callback.onFailure(mContext.getString(R.string.mobile_cast_error_unreachable)));
         }
     }
 
     private void lost(LoungeClient client) {
-        if (client != mClient) {
-            return;
+        synchronized (mSessionLock) {
+            if (client != mClient) {
+                return;
+            }
+            mClient = null;
+            mState = State.DISCONNECTED;
         }
-        mClient = null;
-        mState = State.DISCONNECTED;
         mMain.post(this::notifyChanged);
     }
 
@@ -269,6 +324,9 @@ public final class CastController {
 
     /** DIAL launch: check the app resource, then tell the TV's YouTube app to start and register our pairing code. */
     private void launchDial(String appUrl, String pairingCode) throws IOException {
+        if (!DialProtocol.isValidLanDialUrl(appUrl, null)) {
+            throw new IOException("Untrusted DIAL app URL: " + appUrl);
+        }
         Network lan = CastNetwork.lan(mContext);
         URL url = new URL(appUrl);
 
@@ -310,13 +368,19 @@ public final class CastController {
 
     private static HttpURLConnection open(URL url, Network lan) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) (lan != null ? lan.openConnection(url) : url.openConnection());
+        connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(4_000);
         connection.setReadTimeout(6_000);
         return connection;
     }
 
-    private void fail(Callback callback, int messageRes) {
-        mState = State.DISCONNECTED;
+    private void fail(long gen, Callback callback, int messageRes) {
+        synchronized (mSessionLock) {
+            if (mConnectGen.get() != gen) {
+                return;
+            }
+            mState = State.DISCONNECTED;
+        }
         mMain.post(() -> {
             notifyChanged();
             if (callback != null) callback.onFailure(mContext.getString(messageRes));
@@ -375,18 +439,24 @@ public final class CastController {
     /** Ends our session; the TV keeps playing. Returns the position it was at, for "play on this phone". */
     public long disconnect() {
         long position = mPlayback.positionAt(System.currentTimeMillis());
-        disconnectInternal();
+        synchronized (mSessionLock) {
+            mConnectGen.incrementAndGet();
+            disconnectInternal();
+        }
         notifyChanged();
         return position;
     }
 
     private void disconnectInternal() {
-        LoungeClient client = mClient;
-        mClient = null;
+        LoungeClient client;
+        synchronized (mSessionLock) {
+            client = mClient;
+            mClient = null;
+            mState = State.DISCONNECTED;
+        }
         if (client != null) {
             client.close();
         }
-        mState = State.DISCONNECTED;
     }
 
     private void send(java.util.Map<String, String> command) {

@@ -37,4 +37,18 @@ public class SignInReturnPolicyTest {
         assertTrue(packages.contains("com.coccoc.trinhduyet"));
         assertTrue(packages.contains("com.heytap.browser"));
     }
+
+    @Test
+    public void trustsOnlyGoogleAndYoutubeHttpsSignInUrls() {
+        assertTrue(SignInReturnPolicy.isTrustedSignInUrl("https://www.google.com/device"));
+        assertTrue(SignInReturnPolicy.isTrustedSignInUrl("https://accounts.google.com/o/oauth2/device/usercode"));
+        assertTrue(SignInReturnPolicy.isTrustedSignInUrl("https://www.youtube.com/activate"));
+        assertTrue(SignInReturnPolicy.isTrustedSignInUrl("https://youtube.com/activate?user_code=ABCD-EFGH"));
+        assertFalse(SignInReturnPolicy.isTrustedSignInUrl(null));
+        assertFalse(SignInReturnPolicy.isTrustedSignInUrl(""));
+        assertFalse(SignInReturnPolicy.isTrustedSignInUrl("http://www.google.com/device"));
+        assertFalse(SignInReturnPolicy.isTrustedSignInUrl("https://google.com.evil.com/device"));
+        assertFalse(SignInReturnPolicy.isTrustedSignInUrl("javascript:alert(1)"));
+        assertFalse(SignInReturnPolicy.isTrustedSignInUrl("https://user@www.google.com/device"));
+    }
 }

@@ -167,6 +167,9 @@ public final class LaunchUpdateNotices {
     }
 
     private static void openUrl(Context context, String url) {
+        if (!UpdateInstallPolicy.isTrustedGithubUrl(url)) {
+            return;
+        }
         try {
             context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (Exception ignored) {

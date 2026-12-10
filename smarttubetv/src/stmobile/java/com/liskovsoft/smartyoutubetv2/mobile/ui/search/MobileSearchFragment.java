@@ -158,10 +158,32 @@ public class MobileSearchFragment extends Fragment implements SearchView {
     }
 
     @Override
+    public void onDestroyView() {
+        super.onDestroyView();
+        mUiHandler.removeCallbacksAndMessages(null);
+        if (mResultsList != null) {
+            mResultsList.removeOnScrollListener(mScrollListener);
+            mResultsList.setAdapter(null);
+        }
+        if (mSuggestionsList != null) {
+            mSuggestionsList.setAdapter(null);
+        }
+        if (mSearchInput != null) {
+            mSearchInput.removeTextChangedListener(mQueryWatcher);
+        }
+    }
+
+    @Override
     public void onDestroy() {
         super.onDestroy();
+        mUiHandler.removeCallbacksAndMessages(null);
         if (mPresenter != null) {
-            mPresenter.onViewDestroyed();
+            if (getActivity() != null && getActivity().isFinishing()) {
+                mPresenter.onFinish();
+            }
+            if (mPresenter.getView() == this) {
+                mPresenter.onViewDestroyed();
+            }
         }
     }
 

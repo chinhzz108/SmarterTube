@@ -15,6 +15,7 @@ import android.widget.TextView;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.SearchPresenter;
 import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -141,13 +142,25 @@ public final class TextLinks {
     }
 
     public static void openUrl(Context context, String url) {
+        if (context == null || url == null || url.trim().isEmpty()) {
+            return;
+        }
         try {
-            Uri uri = Uri.parse(url);
-            String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+            Uri uri = Uri.parse(url.trim());
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null
+                    || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
+                    || host == null || host.isEmpty()) {
+                return;
+            }
+            String lowerHost = host.toLowerCase(Locale.ROOT);
             Intent intent = new Intent(Intent.ACTION_VIEW, uri);
             // YouTube links open in this app (it has the intent filter), everything else externally.
-            if (host.equals("youtu.be") || host.equals("youtube.com") || host.endsWith(".youtube.com")) {
+            if (lowerHost.equals("youtu.be") || lowerHost.equals("youtube.com") || lowerHost.endsWith(".youtube.com")) {
                 intent.setPackage(context.getPackageName());
+            } else {
+                intent.addCategory(Intent.CATEGORY_BROWSABLE);
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(intent);

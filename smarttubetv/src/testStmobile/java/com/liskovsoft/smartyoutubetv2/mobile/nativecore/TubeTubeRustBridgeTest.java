@@ -129,4 +129,44 @@ public class TubeTubeRustBridgeTest {
         }
         assertTrue(foundTs && foundTag && foundUrl);
     }
+
+    @Test
+    public void malformedBuffersAndCombiningOnlyQueries_handledSafely() {
+        byte[] hugeCount = new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x7F};
+        assertEquals(0, TubeTubeRustBridge.scoreSettingsFlat(hugeCount, "test").length);
+        assertEquals(0, TubeTubeRustBridge.scanRichLinksBatch(hugeCount, true).length);
+
+        String[] titles = {"Phụ đề"};
+        String[] empty = {""};
+        byte[] folded = TubeTubeRustBridge.buildFoldedSettingsIndex(titles, empty, empty, empty);
+        assertArrayEquals(new int[]{-1}, TubeTubeRustBridge.scoreSettingsFlat(folded, "\u0301 \u0301"));
+
+        // Trailing newline / empty buffer must not emit phantom indices
+        assertEquals(0, TubeTubeRustBridge.filterDedupFlat(new byte[0], new boolean[]{false}, false).length);
+        assertArrayEquals(new int[]{0, 1}, TubeTubeRustBridge.filterDedupFlat(
+                "a\nb\n".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                new boolean[]{false, false, false}, false));
+    }
+
+    @Test
+    public void feedFingerprintGroups_isDeterministicAcrossDifferentGroupIds() {
+        com.liskovsoft.smartyoutubetv2.common.app.models.data.Video v1 =
+                new com.liskovsoft.smartyoutubetv2.common.app.models.data.Video();
+        v1.videoId = "vidA";
+        com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup g1 =
+                com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup.from(
+                        java.util.Collections.singletonList(v1));
+        g1.setId(101);
+        g1.setTitle("Home");
+
+        com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup g2 =
+                com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup.from(
+                        java.util.Collections.singletonList(v1));
+        g2.setId(999);
+        g2.setTitle("Home");
+
+        assertEquals(
+                TubeTubeRustBridge.feedFingerprintGroups(java.util.Collections.singletonList(g1)),
+                TubeTubeRustBridge.feedFingerprintGroups(java.util.Collections.singletonList(g2)));
+    }
 }

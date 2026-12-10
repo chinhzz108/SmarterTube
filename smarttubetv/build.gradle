@@ -86,8 +86,7 @@ android {
             enable true
             reset()
             // Note, Android could soon start warning users when they run 32-bit apps
-            //include 'x86', 'x86_64', 'armeabi-v7a', 'arm64-v8a' //select ABIs to build APKs for
-            include 'armeabi-v7a', 'arm64-v8a', 'x86' // v7a main build, x86 for WSL, v8a for Pixel Tablet (no 32 bit support)
+            include 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64' // include x86_64 so 64-bit emulators & ChromeOS get native Rust libs
             universalApk true //generate an additional APK that contains all the ABIs
         }
     }
@@ -115,11 +114,8 @@ android {
                 signingConfig signingConfigs.release
             }
         }
-        // Use same key for release and debug for testing
+        // Keep debug builds on the default debug keystore so debuggable APKs never carry the release key.
         debug {
-            if (keystorePropertiesFile.exists()) {
-                signingConfig signingConfigs.release
-            }
         }
     }
 
@@ -144,7 +140,8 @@ android {
                 def assetVersion = version.replace("+", "-")
                 def noShortsBuild = rootProject.hasProperty('noShorts') && rootProject.property('noShorts').toString().toBoolean()
                 def suffix = noShortsBuild ? "-noShorts" : ""
-                newApkName = sprintf("TubeTube-%s%s-%s.apk", [assetVersion, suffix, arch])
+                def buildSuffix = variant.buildType.name == "release" ? "" : "-${variant.buildType.name}"
+                newApkName = sprintf("TubeTube-%s%s%s-%s.apk", [assetVersion, suffix, buildSuffix, arch])
             } else {
                 // Upstream TV flavors keep their existing naming.
                 newApkName = sprintf("%s_%s_%s_%s.apk", [project, flavor, version, arch])
@@ -324,6 +321,9 @@ android {
             // 23771 = v1.0.14+st32.93 (Automated GitHub Actions release)
             versionCode 23771
             versionName "v1.0.14+st32.93"
+            ndk {
+                abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+            }
             def noShortsFlag = rootProject.hasProperty('noShorts') && rootProject.property('noShorts').toString().toBoolean()
             buildConfigField "boolean", "TUBETUBE_NO_SHORTS", noShortsFlag ? "true" : "false"
             // Reproducible builds: override defaultConfig's System.currentTimeMillis() stamp.

@@ -79,7 +79,9 @@ public abstract class MobileActivity extends MotherActivity {
         super.onCreate(savedInstanceState);
         restoreRealDensity();
         allowLandscapeOnTablets();
-        applyKakashiSystemBars();
+        if (showsSystemBars()) {
+            applyKakashiSystemBars();
+        }
     }
 
     /** Matches status & navigation bar chrome to the Kakashi obsidian / mist palette. */
@@ -194,6 +196,15 @@ public abstract class MobileActivity extends MotherActivity {
     }
 
     /**
+     * Whether this activity forces Android system bars visible. Translucent dialogs/sheets opened
+     * over the fullscreen player opt out (via {@code appliesSystemBarInsets() == false}) so they
+     * don't re-show status/nav bars behind themselves.
+     */
+    protected boolean showsSystemBars() {
+        return appliesSystemBarInsets();
+    }
+
+    /**
      * The content activities (browse/search/channel/sign-in) are locked to portrait in
      * the manifest - the right default on a phone. On a tablet (smallestWidth >= 600dp)
      * we want them to rotate so the {@code values-sw600dp-land} resources (4-column grids)
@@ -225,8 +236,10 @@ public abstract class MobileActivity extends MotherActivity {
         if (mMiniPlayerBar != null) {
             mMiniPlayerBar.onResume();
         }
-        ImmersiveBars.showSystemBars(this);
-        applyKakashiSystemBars();
+        if (showsSystemBars()) {
+            ImmersiveBars.showSystemBars(this);
+            applyKakashiSystemBars();
+        }
         // Register in the ViewManager activity stack (the TV LeanbackActivity does the same).
         // Without this the stack only tracks TV/Leanback activities, so the player's
         // startParentView() can't see a phone screen as its caller and falls back to Home.
@@ -256,7 +269,7 @@ public abstract class MobileActivity extends MotherActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
+        if (hasFocus && showsSystemBars()) {
             ImmersiveBars.showSystemBars(this);
             applyKakashiSystemBars();
         }

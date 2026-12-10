@@ -119,7 +119,7 @@ final class DialDiscovery {
             if (location == null || !seen.add(location)) {
                 continue;
             }
-            CastDevice device = describe(location, lan);
+            CastDevice device = describe(location, packet.getAddress(), lan);
             if (device != null && !mCancelled) {
                 mMain.post(() -> {
                     if (!mCancelled) {
@@ -131,11 +131,16 @@ final class DialDiscovery {
     }
 
     /** Fetches {@code dd.xml}; the {@code Application-URL} header tells where the YouTube app lives. */
-    private static CastDevice describe(String location, Network lan) {
+    private static CastDevice describe(String location, InetAddress sourceAddress, Network lan) {
+        if (!DialProtocol.isValidLanDialUrl(location, sourceAddress)) {
+            Log.d(TAG, "Ignoring untrusted DIAL location %s from %s", location, sourceAddress);
+            return null;
+        }
         HttpURLConnection connection = null;
         try {
             URL url = new URL(location);
             connection = (HttpURLConnection) (lan != null ? lan.openConnection(url) : url.openConnection());
+            connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(HTTP_TIMEOUT_MS);
             connection.setReadTimeout(HTTP_TIMEOUT_MS);
             int status = connection.getResponseCode();
@@ -146,6 +151,10 @@ final class DialDiscovery {
                 return null;
             }
             String appUrl = DialProtocol.appUrl(applicationUrl);
+            if (!DialProtocol.isValidLanDialUrl(appUrl, sourceAddress)) {
+                Log.d(TAG, "dd.xml %s ignored (untrusted Application-URL=%s)", location, appUrl);
+                return null;
+            }
             DialProtocol.Description description = DialProtocol.parseDescription(xml);
             if (appUrl == null || description == null) {
                 Log.d(TAG, "dd.xml %s ignored (no Application-URL or device): %s", location, xml);
@@ -154,7 +163,7 @@ final class DialDiscovery {
             Log.d(TAG, "Found %s manufacturer=%s model=%s smartTube=%s appUrl=%s", description.friendlyName,
                     description.manufacturer, description.modelName, description.isSmartTube(), appUrl);
             return new CastDevice(description.friendlyName, description.udn, appUrl, description.isSmartTube());
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             Log.d(TAG, "Can't read %s: %s", location, e.getMessage());
             return null;
         } finally {

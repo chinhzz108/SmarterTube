@@ -48,6 +48,7 @@ public final class MiniPlayerBar {
     private String mPosterUrl;
     private boolean mVisible;
     private boolean mResumed;
+    private VelocityTracker mTouchVelocity;
 
     private MiniPlayerBar(Activity activity, View root) {
         mActivity = activity;
@@ -112,14 +113,13 @@ public final class MiniPlayerBar {
             private float mOriginRawX;
             private float mOriginRawY;
             private int mMode; // 0 = tap/undecided, 1 = horizontal dismiss, 2 = vertical expand
-            private VelocityTracker mVelocity;
 
             @Override
             public boolean onTouch(View v, MotionEvent e) {
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         resetVelocity();
-                        mVelocity = VelocityTracker.obtain();
+                        mTouchVelocity = VelocityTracker.obtain();
                         addRaw(e);
                         mDownRawX = e.getRawX();
                         mDownRawY = e.getRawY();
@@ -162,11 +162,11 @@ public final class MiniPlayerBar {
                     case MotionEvent.ACTION_CANCEL: {
                         float vx = 0f;
                         float vy = 0f;
-                        if (mVelocity != null) {
+                        if (mTouchVelocity != null) {
                             addRaw(e);
-                            mVelocity.computeCurrentVelocity(1000);
-                            vx = mVelocity.getXVelocity();
-                            vy = mVelocity.getYVelocity();
+                            mTouchVelocity.computeCurrentVelocity(1000);
+                            vx = mTouchVelocity.getXVelocity();
+                            vy = mTouchVelocity.getYVelocity();
                         }
                         resetVelocity();
 
@@ -225,6 +225,12 @@ public final class MiniPlayerBar {
                             mMode = 0;
                             return true;
                         }
+                        if (e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                            mRoot.animate().cancel();
+                            mRoot.setTranslationX(0f);
+                            mRoot.setTranslationY(0f);
+                            mRoot.setAlpha(1f);
+                        }
                         mMode = 0;
                         return true;
                     }
@@ -234,20 +240,20 @@ public final class MiniPlayerBar {
             }
 
             private void addRaw(MotionEvent ev) {
-                if (mVelocity == null) return;
+                if (mTouchVelocity == null) return;
                 MotionEvent copy = MotionEvent.obtain(ev);
                 copy.setLocation(ev.getRawX(), ev.getRawY());
-                mVelocity.addMovement(copy);
+                mTouchVelocity.addMovement(copy);
                 copy.recycle();
             }
-
-            private void resetVelocity() {
-                if (mVelocity != null) {
-                    mVelocity.recycle();
-                    mVelocity = null;
-                }
-            }
         });
+    }
+
+    private void resetVelocity() {
+        if (mTouchVelocity != null) {
+            mTouchVelocity.recycle();
+            mTouchVelocity = null;
+        }
     }
 
     public void onStart() {
@@ -270,6 +276,11 @@ public final class MiniPlayerBar {
     public void onStop() {
         MiniPlayerState.removeListener(mStateListener);
         mHandler.removeCallbacks(mPoll);
+        resetVelocity();
+        mRoot.animate().cancel();
+        mRoot.setTranslationX(0f);
+        mRoot.setTranslationY(0f);
+        mRoot.setAlpha(1f);
     }
 
     private void onStateChanged() {
@@ -282,7 +293,9 @@ public final class MiniPlayerBar {
 
     private void poll() {
         refresh(false);
-        mHandler.postDelayed(mPoll, POLL_MS);
+        if (mResumed && MiniPlayerState.isMinimised()) {
+            mHandler.postDelayed(mPoll, POLL_MS);
+        }
     }
 
     private void refresh(boolean instant) {

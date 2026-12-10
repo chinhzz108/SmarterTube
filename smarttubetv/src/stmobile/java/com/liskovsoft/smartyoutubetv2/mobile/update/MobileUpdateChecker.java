@@ -7,15 +7,21 @@ import androidx.annotation.Nullable;
 
 import com.liskovsoft.sharedutils.helpers.DeviceHelpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
-import com.liskovsoft.sharedutils.okhttp.OkHttpManager;
 import com.liskovsoft.smartyoutubetv2.mobile.update.SmarterTubeVersion.Channel;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
+import okhttp3.ConnectionSpec;
+import okhttp3.HttpUrl;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
 import okhttp3.Response;
 
 /**
@@ -269,13 +275,37 @@ public final class MobileUpdateChecker {
         return null;
     }
 
+    static OkHttpClient createStrictGithubClient(int readTimeoutSeconds) {
+        return new OkHttpClient.Builder()
+                .connectionSpecs(Collections.singletonList(ConnectionSpec.MODERN_TLS))
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(false)
+                .addNetworkInterceptor(chain -> {
+                    HttpUrl url = chain.request().url();
+                    if (!url.isHttps() || !UpdateInstallPolicy.isTrustedGithubUrl(url.toString())) {
+                        throw new IOException("Blocked untrusted update host: " + url.host());
+                    }
+                    return chain.proceed(chain.request());
+                })
+                .build();
+    }
+
     private static String fetch(String url) throws Exception {
-        // Reuse the app's shared OkHttp client (tuned DNS/TLS/timeouts) rather than a raw
-        // HttpURLConnection, which is a weaker path on some networks.
-        try (Response response = OkHttpManager.instance(false).doGetRequest(url)) {
-            if (response == null || !response.isSuccessful() || response.body() == null) {
-                int code = response != null ? response.code() : -1;
-                throw new IllegalStateException("HTTP " + code + " for " + url);
+        if (!UpdateInstallPolicy.isTrustedGithubUrl(url)) {
+            throw new IllegalArgumentException("Untrusted update endpoint: " + url);
+        }
+        // Dedicated strict-TLS client using the system default TrustManager (never OkHttpManager's
+        // trust-all fallback on Android <= 7) and verifying every hop against GitHub hosts.
+        OkHttpClient client = createStrictGithubClient(30);
+        Request request = new Request.Builder()
+                .url(url)
+                .header("Accept", "application/vnd.github+json")
+                .build();
+        try (Response response = client.newCall(request).execute()) {
+            if (!response.isSuccessful() || response.body() == null) {
+                throw new IllegalStateException("HTTP " + response.code() + " for " + url);
             }
             return response.body().string();
         }

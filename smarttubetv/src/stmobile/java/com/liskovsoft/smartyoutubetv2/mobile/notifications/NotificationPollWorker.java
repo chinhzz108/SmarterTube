@@ -17,6 +17,7 @@ import com.liskovsoft.mediaserviceinterfaces.data.MediaItem;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaItemMetadata;
 import com.liskovsoft.mediaserviceinterfaces.data.NotificationState;
 import com.liskovsoft.sharedutils.mylogger.Log;
+import com.liskovsoft.sharedutils.prefs.GlobalPreferences;
 import com.liskovsoft.sharedutils.rx.RxHelper;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileNotificationPrefs;
@@ -83,6 +84,7 @@ public class NotificationPollWorker extends Worker {
     @Override
     public Result doWork() {
         Context context = getApplicationContext();
+        GlobalPreferences.instance(context);
 
         if (!MobileNotificationPrefs.isEnabled(context)) {
             return Result.success();

@@ -4,13 +4,17 @@ import com.liskovsoft.sharedutils.mylogger.Log;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
+import okhttp3.Call;
 import okhttp3.FormBody;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
@@ -54,6 +58,8 @@ final class LoungeClient {
         t.setDaemon(true);
         return t;
     });
+    private final AtomicReference<Call> mActiveCall = new AtomicReference<>();
+    private volatile Thread mStreamThread;
     private volatile LoungeProtocol.Screen mScreen;
     private volatile Listener mListener;
     private volatile boolean mClosed;
@@ -104,11 +110,20 @@ final class LoungeClient {
         mClosed = false;
         Thread thread = new Thread(this::run, "CastStream");
         thread.setDaemon(true);
+        mStreamThread = thread;
         thread.start();
     }
 
     void close() {
         mClosed = true;
+        Call active = mActiveCall.getAndSet(null);
+        if (active != null) {
+            active.cancel();
+        }
+        Thread streamThread = mStreamThread;
+        if (streamThread != null) {
+            streamThread.interrupt();
+        }
         mSender.shutdownNow();
     }
 
@@ -145,7 +160,13 @@ final class LoungeClient {
     private boolean bind() throws IOException {
         HttpUrl url = url(LoungeProtocol.bindQuery(mScreen.loungeToken, mDeviceId, mDeviceName, mRid++, zx()));
         Request request = new Request.Builder().url(url).post(form(LoungeProtocol.initialBindForm())).build();
-        try (Response response = HTTP.newCall(request).execute()) {
+        Call call = HTTP.newCall(request);
+        mActiveCall.set(call);
+        if (mClosed) {
+            call.cancel();
+            return false;
+        }
+        try (Response response = call.execute()) {
             if (!response.isSuccessful() || response.body() == null) {
                 Log.d(TAG, "bind -> HTTP %s", response.code());
                 return false;
@@ -158,6 +179,8 @@ final class LoungeClient {
                 }
                 mLastEventId = Math.max(mLastEventId, event.index);
             }
+        } finally {
+            mActiveCall.compareAndSet(call, null);
         }
         Log.d(TAG, "Bound, session ids present: %s", mSid != null && mGSessionId != null);
         return mSid != null && mGSessionId != null;
@@ -169,7 +192,13 @@ final class LoungeClient {
             HttpUrl url = url(LoungeProtocol.streamQuery(mScreen.loungeToken, mDeviceId, mDeviceName, zx(), mSid, mGSessionId, mLastEventId));
             Request request = new Request.Builder().url(url).get().build();
             boolean gotData = false;
-            try (Response response = STREAM_HTTP.newCall(request).execute()) {
+            Call call = STREAM_HTTP.newCall(request);
+            mActiveCall.set(call);
+            if (mClosed) {
+                call.cancel();
+                return;
+            }
+            try (Response response = call.execute()) {
                 if (response.code() == 400 || response.code() == 404 || response.code() == 410) {
                     notifyClosed(true); // session or token no longer valid
                     return;
@@ -178,12 +207,13 @@ final class LoungeClient {
                     throw new IOException("HTTP " + response.code());
                 }
                 InputStream in = response.body().byteStream();
+                InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8);
                 LoungeProtocol.EventStreamParser parser = new LoungeProtocol.EventStreamParser();
-                byte[] chunk = new byte[4096];
+                char[] chunk = new char[4096];
                 int read;
-                while (!mClosed && (read = in.read(chunk)) > 0) {
+                while (!mClosed && (read = reader.read(chunk)) > 0) {
                     gotData = true;
-                    List<LoungeProtocol.Event> events = parser.feed(new String(chunk, 0, read, "UTF-8"));
+                    List<LoungeProtocol.Event> events = parser.feed(new String(chunk, 0, read));
                     for (LoungeProtocol.Event event : events) {
                         mLastEventId = Math.max(mLastEventId, event.index);
                         Listener listener = mListener;
@@ -197,6 +227,8 @@ final class LoungeClient {
                     return;
                 }
                 Log.d(TAG, "Stream error: %s", e.getMessage());
+            } finally {
+                mActiveCall.compareAndSet(call, null);
             }
             failures = gotData ? 0 : failures + 1;
             if (failures >= MAX_STREAM_FAILURES) {

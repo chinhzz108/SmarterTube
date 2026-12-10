@@ -51,7 +51,10 @@ public final class OfflinePlayerResponse {
             JSONObject thumb = vd.optJSONObject("thumbnail");
             JSONArray thumbs = thumb != null ? thumb.optJSONArray("thumbnails") : null;
             if (thumbs != null && thumbs.length() > 0) {
-                r.thumbnailUrl = thumbs.optJSONObject(thumbs.length() - 1).optString("url", null);
+                JSONObject lastThumb = thumbs.optJSONObject(thumbs.length() - 1);
+                if (lastThumb != null) {
+                    r.thumbnailUrl = lastThumb.optString("url", null);
+                }
             }
         }
 

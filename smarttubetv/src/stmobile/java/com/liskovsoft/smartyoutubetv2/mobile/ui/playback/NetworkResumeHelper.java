@@ -50,6 +50,7 @@ final class NetworkResumeHelper {
     private final Host mHost;
     private final NetworkResumePolicy mPolicy = new NetworkResumePolicy();
     private final Handler mHandler = new Handler(Looper.getMainLooper());
+    private Context mAppContext;
     private ConnectivityManager mManager;
     private ConnectivityManager.NetworkCallback mCallback;
     private BroadcastReceiver mReceiver; // API < 21
@@ -74,7 +75,8 @@ final class NetworkResumeHelper {
             return;
         }
         try {
-            mManager = (ConnectivityManager) context.getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            mAppContext = context.getApplicationContext();
+            mManager = (ConnectivityManager) mAppContext.getSystemService(Context.CONNECTIVITY_SERVICE);
             if (mManager == null) {
                 return;
             }
@@ -93,7 +95,7 @@ final class NetworkResumeHelper {
                         onConnectivityChanged(isOnline());
                     }
                 };
-                context.getApplicationContext().registerReceiver(mReceiver, new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION));
+                mAppContext.registerReceiver(mReceiver, new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION));
             }
             mStarted = true;
         } catch (RuntimeException e) { // missing permission / OEM quirks: feature simply stays off
@@ -104,9 +106,7 @@ final class NetworkResumeHelper {
     }
 
     void stop() {
-        mHandler.removeCallbacks(mLossRunnable);
-        mHandler.removeCallbacks(mCheckRunnable);
-        mHandler.removeCallbacks(mRepauseRunnable);
+        mHandler.removeCallbacksAndMessages(null);
         mPolicy.reset();
         mPolicy.clearPauseAfterRestart();
         if (!mStarted) {
@@ -117,9 +117,8 @@ final class NetworkResumeHelper {
             if (mCallback != null && mManager != null) {
                 mManager.unregisterNetworkCallback(mCallback);
             }
-            Context context = mHost.getContext();
-            if (mReceiver != null && context != null) {
-                context.getApplicationContext().unregisterReceiver(mReceiver);
+            if (mReceiver != null && mAppContext != null) {
+                mAppContext.unregisterReceiver(mReceiver);
             }
         } catch (RuntimeException e) {
             // already unregistered
@@ -136,7 +135,7 @@ final class NetworkResumeHelper {
     /** Any thread. */
     private void onConnectivityChanged(boolean up) {
         mHandler.post(() -> {
-            if (up == mNetworkUp) {
+            if (!mStarted || up == mNetworkUp) {
                 return;
             }
             mNetworkUp = up;

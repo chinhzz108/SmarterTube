@@ -24,6 +24,7 @@ public final class OfflineStore {
     static final String AUDIO = "audio.m4a";
     static final String AUDIO_PART = "audio.m4a.part";
     private static final Charset UTF8 = Charset.forName("UTF-8");
+    private static final Object IO_LOCK = new Object();
 
     private final File mRoot;
 
@@ -39,55 +40,102 @@ public final class OfflineStore {
     public File audioPartFile(String videoId) { return new File(dir(videoId), AUDIO_PART); }
     public File thumbFile(String videoId) { return new File(dir(videoId), THUMB); }
 
+    /** True when {@code videoId} matches the safe folder-name pattern. */
+    public static boolean isValidVideoId(String videoId) {
+        return videoId != null && videoId.matches("[A-Za-z0-9_-]{1,40}");
+    }
+
     /** Video ids are 11 chars of [A-Za-z0-9_-]; reject anything that could escape the folder. */
     static String sanitize(String videoId) {
-        if (videoId == null || !videoId.matches("[A-Za-z0-9_-]{1,40}")) {
+        if (!isValidVideoId(videoId)) {
             throw new IllegalArgumentException("bad video id");
         }
         return videoId;
     }
 
     public SavedVideo get(String videoId) {
-        File meta = new File(dir(videoId), META);
-        if (!meta.exists()) return null;
-        try {
-            return SavedVideo.fromJson(new String(readAll(meta), UTF8));
-        } catch (Exception e) {
-            return null;
+        synchronized (IO_LOCK) {
+            File meta = new File(dir(videoId), META);
+            if (!meta.exists()) return null;
+            try {
+                return SavedVideo.fromJson(new String(readAll(meta), UTF8));
+            } catch (Exception e) {
+                return null;
+            }
         }
     }
 
-    /** Atomic: write a temp file then rename. */
-    public synchronized void put(SavedVideo v) throws IOException {
+    /** Atomic: write a unique temp file then rename, synchronized across all store instances. */
+    public void put(SavedVideo v) throws IOException {
+        synchronized (IO_LOCK) {
+            writeMetaLocked(v);
+        }
+    }
+
+    /**
+     * Atomically updates {@code meta.json} ONLY if the entry still exists on disk and has not been
+     * paused by the user. Prevents background download workers from resurrecting deleted downloads
+     * or clobbering a concurrent pause.
+     */
+    public boolean putIfExistsAndNotPaused(SavedVideo v) throws IOException {
+        synchronized (IO_LOCK) {
+            SavedVideo current = get(v.videoId);
+            if (current == null || SavedVideo.PAUSED.equals(current.state)) {
+                return false;
+            }
+            writeMetaLocked(v);
+            return true;
+        }
+    }
+
+    private void writeMetaLocked(SavedVideo v) throws IOException {
         File dir = dir(v.videoId);
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("mkdirs " + dir);
-        File tmp = new File(dir, META + ".tmp");
-        FileOutputStream out = new FileOutputStream(tmp);
+        File tmp = File.createTempFile("meta.", ".tmp", dir);
         try {
-            out.write(v.toJson().getBytes(UTF8));
+            FileOutputStream out = new FileOutputStream(tmp);
+            try {
+                out.write(v.toJson().getBytes(UTF8));
+                out.flush();
+                try {
+                    out.getFD().sync();
+                } catch (Exception ignored) {
+                }
+            } finally {
+                out.close();
+            }
+            File meta = new File(dir, META);
+            if (!tmp.renameTo(meta)) {
+                //noinspection ResultOfMethodCallIgnored
+                meta.delete();
+                if (!tmp.renameTo(meta)) throw new IOException("rename meta");
+            }
         } finally {
-            out.close();
-        }
-        File meta = new File(dir, META);
-        if (!tmp.renameTo(meta)) {
-            meta.delete();
-            if (!tmp.renameTo(meta)) throw new IOException("rename meta");
+            if (tmp.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
         }
     }
 
     /** Newest first. */
     public List<SavedVideo> list() {
         List<SavedVideo> result = new ArrayList<>();
-        File[] dirs = mRoot.listFiles();
-        if (dirs != null) {
-            for (File d : dirs) {
-                if (!d.isDirectory()) continue;
-                File meta = new File(d, META);
-                if (!meta.exists()) continue;
-                try {
-                    result.add(SavedVideo.fromJson(new String(readAll(meta), UTF8)));
-                } catch (Exception ignored) {
-                    // damaged entry: skipped; "Delete all" still removes its folder
+        synchronized (IO_LOCK) {
+            File[] dirs = mRoot.listFiles();
+            if (dirs != null) {
+                for (File d : dirs) {
+                    if (!d.isDirectory()) continue;
+                    File meta = new File(d, META);
+                    if (!meta.exists()) continue;
+                    try {
+                        SavedVideo v = SavedVideo.fromJson(new String(readAll(meta), UTF8));
+                        if (v != null && isValidVideoId(v.videoId) && d.getName().equals(v.videoId)) {
+                            result.add(v);
+                        }
+                    } catch (Exception ignored) {
+                        // damaged or mismatched entry: skipped; "Delete all" still removes its folder
+                    }
                 }
             }
         }
@@ -116,13 +164,17 @@ public final class OfflineStore {
     }
 
     public void delete(String videoId) {
-        deleteRecursive(dir(videoId));
+        synchronized (IO_LOCK) {
+            deleteRecursive(dir(videoId));
+        }
     }
 
     public void deleteAll() {
-        File[] dirs = mRoot.listFiles();
-        if (dirs == null) return;
-        for (File d : dirs) deleteRecursive(d);
+        synchronized (IO_LOCK) {
+            File[] dirs = mRoot.listFiles();
+            if (dirs == null) return;
+            for (File d : dirs) deleteRecursive(d);
+        }
     }
 
     private static long size(File f) {

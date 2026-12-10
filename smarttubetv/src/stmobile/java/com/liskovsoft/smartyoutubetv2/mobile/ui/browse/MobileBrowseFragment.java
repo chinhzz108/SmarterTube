@@ -1,9 +1,11 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.browse;
 
+import android.app.Activity;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -11,9 +13,7 @@ import android.os.Parcelable;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.LayoutInflater;
-import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.HorizontalScrollView;
@@ -56,10 +56,12 @@ import com.liskovsoft.smartyoutubetv2.mobile.notifications.NotificationLiveRefre
 import com.liskovsoft.smartyoutubetv2.mobile.offline.MobileOfflineActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineSupport;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SwipeInterceptLinearLayout;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileNotificationPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileShortsPrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -100,8 +102,14 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     private final SectionPrefetcher mPrefetcher = new SectionPrefetcher(mMemoryCache);
     private final RecyclerView.RecycledViewPool mShelfCardPool = new RecyclerView.RecycledViewPool();
     private final RecyclerView.RecycledViewPool mGridCardPool = new RecyclerView.RecycledViewPool();
+    private static final Charset UTF_8 = Charset.forName("UTF-8");
     private final List<VideoGroup> mLiveShelvesForCache = new ArrayList<>();
     private List<Video> mLiveGridForCache;
+    private int mPendingShelvesCacheSectionId = -1;
+    private String mPendingShelvesCacheAccountTag;
+    private int mPendingGridCacheSectionId = -1;
+    private String mPendingGridCacheAccountTag;
+    private String mLastAccountTag;
     private final Handler mCacheHandler = new Handler(Looper.getMainLooper());
     private boolean mShowingCachedSnapshot;
     private boolean mAwaitingLiveSwrSwap;
@@ -196,6 +204,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             return true;
         });
         MediaServiceManager.instance().addAccountListener(this);
+        mLastAccountTag = accountTag();
         updateAccountIcon();
 
         int screenWidth = getResources().getDisplayMetrics().widthPixels;
@@ -260,27 +269,88 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     }
 
     @Override
-    public void onDestroy() {
-        super.onDestroy();
-        mCacheHandler.removeCallbacks(mFlushShelvesCache);
-        mCacheHandler.removeCallbacks(mFlushGridCache);
+    public void onDestroyView() {
+        super.onDestroyView();
+        mCacheHandler.removeCallbacksAndMessages(null);
         mPrefetcher.cancel();
         MediaServiceManager.instance().removeAccountListener(this);
-        if (mPresenter != null) {
+        if (mContentList != null) {
+            mContentList.clearOnScrollListeners();
+            mContentList.setAdapter(null);
+        }
+        Activity act = getActivity();
+        if (mAccountView != null && act != null && !act.isFinishing()
+                && (Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1 || !act.isDestroyed())) {
+            Glide.with(this).clear(mAccountView);
+        }
+        mContentList = null;
+        mSwipeRefresh = null;
+        mProgressBar = null;
+        mEmptyMessage = null;
+        mEmptyContainer = null;
+        mEmptyButton = null;
+        mToolbarTitle = null;
+        mAccountView = null;
+        mNotificationsBadge = null;
+        mSectionStrip = null;
+        mSectionPillsContainer = null;
+        mBottomNavBar = null;
+        mNavSlidePill = null;
+        mShelfAdapter = null;
+        mGridAdapter = null;
+        mSettingsAdapter = null;
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        mCacheHandler.removeCallbacksAndMessages(null);
+        mPrefetcher.cancel();
+        MediaServiceManager.instance().removeAccountListener(this);
+        if (mPresenter != null && mPresenter.getView() == this) {
             mPresenter.onViewDestroyed();
         }
     }
 
     @Override
     public void onAccountChanged(Account account) {
-        mMemoryCache.clearAll();
-        mPrefetcher.resetForAccountChange();
-        mPresenterSyncedSectionId = -1;
+        resetStateForAccountChange();
         updateAccountIcon();
     }
 
+    private void handleAccountTagChangeIfNeeded() {
+        String currentTag = accountTag();
+        if (mLastAccountTag != null && !mLastAccountTag.equals(currentTag)) {
+            resetStateForAccountChange();
+        }
+        mLastAccountTag = currentTag;
+    }
+
+    private void resetStateForAccountChange() {
+        mLastAccountTag = accountTag();
+        mCacheHandler.removeCallbacks(mFlushShelvesCache);
+        mCacheHandler.removeCallbacks(mFlushGridCache);
+        mLiveShelvesForCache.clear();
+        mLiveGridForCache = null;
+        mPendingShelvesCacheSectionId = -1;
+        mPendingShelvesCacheAccountTag = null;
+        mPendingGridCacheSectionId = -1;
+        mPendingGridCacheAccountTag = null;
+        mShowingCachedSnapshot = false;
+        mAwaitingLiveSwrSwap = false;
+        mCachedSnapshotSectionId = -1;
+        mCachedSnapshotFingerprint = 0L;
+        mMemoryCache.clearAll();
+        mPrefetcher.resetForAccountChange();
+        mPresenterSyncedSectionId = -1;
+        mGuestFallbackTried = false;
+    }
+
     private void updateAccountIcon() {
-        if (mAccountView == null) {
+        Activity act = getActivity();
+        if (!isAdded() || act == null || act.isFinishing()
+                || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && act.isDestroyed())
+                || mAccountView == null) {
             return;
         }
         Account current = MediaServiceManager.instance().getSelectedAccount();
@@ -385,6 +455,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     @Override
     public void removeAllSections() {
+        handleAccountTagChangeIfNeeded();
         mSections.clear();
         mSectionSelected = false;
         mCurrentSectionId = -1;
@@ -396,6 +467,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (index < 0 || index >= mSections.size()) {
             return;
         }
+        handleAccountTagChangeIfNeeded();
         BrowseSection section = mSections.get(index);
         if (section.getType() == BrowseSection.TYPE_SETTINGS_GRID && getContext() != null) {
             MobileSettingsActivity.start(getContext(), false);
@@ -410,6 +482,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             return;
         }
         long switchStartNs = System.nanoTime();
+        int prevSectionId = mCurrentSectionId;
         boolean changed = mCurrentSectionId != section.getId();
         if (changed && mCurrentSectionId != -1) {
             saveCurrentSectionState();
@@ -422,6 +495,10 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         mCachedSnapshotFingerprint = 0L;
         mLiveShelvesForCache.clear();
         mLiveGridForCache = null;
+        mPendingShelvesCacheSectionId = -1;
+        mPendingShelvesCacheAccountTag = null;
+        mPendingGridCacheSectionId = -1;
+        mPendingGridCacheAccountTag = null;
         mCacheHandler.removeCallbacks(mFlushShelvesCache);
         mCacheHandler.removeCallbacks(mFlushGridCache);
         updateBottomNavSelection(section.getId());
@@ -432,9 +509,16 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         setupContentForType(section.getType());
 
         // Tier 1 (L1 RAM): instant 0-2ms switch with preserved scroll position & zero network stall.
-        // Multi-grid sections (Channels) keep presenter focus synced so channel-column taps work.
+        // Skip L1 early-return for Multi-Grid (Channels), local dynamic sections, or when the
+        // presenter has in-flight requests or is parked on a local section (so BrowsePresenter
+        // disposes stale actions and stays pagination-capable).
         String acctTag = accountTag();
-        SectionMemoryCache.Snapshot memSnap = section.getType() != BrowseSection.TYPE_MULTI_GRID
+        boolean canUseL1FastPath = section.getType() != BrowseSection.TYPE_MULTI_GRID
+                && !isLocalDynamicSection(section.getId())
+                && !isLocalDynamicSection(prevSectionId)
+                && !isLocalDynamicSection(mPresenterSyncedSectionId)
+                && (mPresenter == null || !mPresenter.hasPendingActions());
+        SectionMemoryCache.Snapshot memSnap = canUseL1FastPath
                 ? mMemoryCache.getFresh(acctTag, section.getId(), System.currentTimeMillis())
                 : null;
         if (memSnap != null) {
@@ -445,12 +529,19 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 }
                 restored = mShelfAdapter.getItemCount() > 0;
             } else if (!memSnap.isRowSection && mGridAdapter != null && memSnap.gridVideos != null) {
-                mGridAdapter.setVideos(memSnap.gridVideos);
-                restored = mGridAdapter.getItemCount() > 0;
+                List<Video> filtered = filterVideos(memSnap.gridVideos);
+                if (filtered != null && !filtered.isEmpty()) {
+                    mGridAdapter.setVideos(filtered);
+                    restored = mGridAdapter.getItemCount() > 0;
+                }
             }
             if (restored) {
                 hideEmptyMessage();
-                showProgressBar(false);
+                mProgressShowing = false;
+                if (mProgressBar != null) {
+                    mProgressBar.setVisibility(View.GONE);
+                }
+                stopSwipeRefresh();
                 if (memSnap.layoutState != null && mContentList != null && mContentList.getLayoutManager() != null) {
                     try {
                         mContentList.getLayoutManager().onRestoreInstanceState(memSnap.layoutState);
@@ -715,31 +806,9 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         }
 
         // Swipe horizontally right across the bottom bar to cycle smoothly between main tabs.
-        final int slop = ViewConfiguration.get(root.getContext()).getScaledTouchSlop();
-        final float[] downX = new float[1];
-        final boolean[] swiped = new boolean[1];
-        mBottomNavBar.setOnTouchListener((v, e) -> {
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    downX[0] = e.getX();
-                    swiped[0] = false;
-                    return false;
-                case MotionEvent.ACTION_MOVE:
-                    if (!swiped[0] && Math.abs(e.getX() - downX[0]) > slop * 3.2f) {
-                        swiped[0] = true;
-                        stepBottomNavTab(e.getX() < downX[0] ? 1 : -1);
-                        return true;
-                    }
-                    return swiped[0];
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    boolean wasSwiped = swiped[0];
-                    swiped[0] = false;
-                    return wasSwiped;
-                default:
-                    return false;
-            }
-        });
+        if (mBottomNavBar instanceof SwipeInterceptLinearLayout) {
+            ((SwipeInterceptLinearLayout) mBottomNavBar).setOnHorizontalSwipeListener(this::stepBottomNavTab);
+        }
     }
 
     private void stepBottomNavTab(int delta) {
@@ -835,6 +904,10 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     @Override
     public void updateSection(VideoGroup group) {
         if (group == null || mContentList == null) {
+            return;
+        }
+        // Drop late payloads emitted for a previously focused section.
+        if (group.getSection() != null && group.getSection().getId() != mCurrentSectionId) {
             return;
         }
         // Drop Shorts shelves only when Hide Shorts is enabled.
@@ -942,7 +1015,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     @Override
     public void showError(ErrorFragmentData data) {
-        if (mEmptyContainer == null) {
+        if (mEmptyContainer == null || mPresenterSyncedSectionId != mCurrentSectionId) {
             return;
         }
         // Guest UX fix: when signed out on a fresh install, YouTube's personalized Home (or legacy
@@ -975,6 +1048,12 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     @Override
     public void showProgressBar(boolean show) {
+        if (mPresenterSyncedSectionId != mCurrentSectionId) {
+            if (!show && mSwipeRefreshing) {
+                stopSwipeRefresh();
+            }
+            return;
+        }
         mProgressShowing = show;
         if (mProgressBar != null) {
             // While showing instant Rust cached shelves, keep content visible without a blocking
@@ -1072,13 +1151,31 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 || sectionId == MediaGroup.TYPE_MY_VIDEOS;
     }
 
-    private String accountTag() {
-        Account acc = MediaServiceManager.instance().getSelectedAccount();
-        return acc != null && acc.getName() != null ? String.valueOf(acc.getName().hashCode()) : "guest";
+    private static boolean isLocalDynamicSection(int sectionId) {
+        return sectionId == MediaGroup.TYPE_NOTIFICATIONS
+                || sectionId == MediaGroup.TYPE_PLAYBACK_QUEUE
+                || sectionId == MediaGroup.TYPE_BLOCKED_CHANNELS;
     }
 
-    private String cacheKeyForSection(int sectionId) {
-        return "sec_" + sectionId + "_" + accountTag();
+    private String accountTag() {
+        Account acc = MediaServiceManager.instance().getSelectedAccount();
+        if (acc == null) {
+            return "guest";
+        }
+        String identity = acc.getId()
+                + "\0" + (acc.getEmail() != null ? acc.getEmail() : "")
+                + "\0" + (acc.getName() != null ? acc.getName() : "");
+        byte[] bytes = identity.getBytes(UTF_8);
+        long hash = 0xcbf29ce484222325L;
+        for (byte b : bytes) {
+            hash ^= (b & 0xffL);
+            hash *= 0x100000001b3L;
+        }
+        return "acct_" + Long.toHexString(hash);
+    }
+
+    private String cacheKeyForSection(int sectionId, String acctTag) {
+        return "sec_" + sectionId + "_" + acctTag;
     }
 
     private void scheduleIdlePrefetch() {
@@ -1094,10 +1191,18 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (getContext() == null || mShelfAdapter == null || mShelfAdapter.getItemCount() > 0) {
             return;
         }
-        final String key = cacheKeyForSection(sectionId);
+        final String expectedAcctTag = accountTag();
+        final String key = cacheKeyForSection(sectionId, expectedAcctTag);
         RustFeedCache.loadShelvesAsync(getContext(), key, (shelves, ageMs, decodeUs) -> {
             if (!isAdded() || mShelfAdapter == null || mCurrentSectionId != sectionId
+                    || !expectedAcctTag.equals(accountTag())
                     || mShelfAdapter.getItemCount() > 0 || shelves == null || shelves.isEmpty()) {
+                return;
+            }
+            for (VideoGroup g : shelves) {
+                mShelfAdapter.appendGroup(g);
+            }
+            if (mShelfAdapter.getItemCount() == 0) {
                 return;
             }
             mShowingCachedSnapshot = true;
@@ -1105,9 +1210,6 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             mCachedSnapshotSectionId = sectionId;
             mCachedSnapshotFingerprint = TubeTubeRustBridge.feedFingerprintGroups(shelves);
             hideEmptyMessage();
-            for (VideoGroup g : shelves) {
-                mShelfAdapter.appendGroup(g);
-            }
             if (mProgressBar != null) {
                 mProgressBar.setVisibility(View.GONE);
             }
@@ -1120,23 +1222,29 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (getContext() == null || mGridAdapter == null || mGridAdapter.getItemCount() > 0) {
             return;
         }
-        final String key = cacheKeyForSection(sectionId);
+        final String expectedAcctTag = accountTag();
+        final String key = cacheKeyForSection(sectionId, expectedAcctTag);
         RustFeedCache.loadGridAsync(getContext(), key, (videos, ageMs, decodeUs) -> {
             if (!isAdded() || mGridAdapter == null || mCurrentSectionId != sectionId
+                    || !expectedAcctTag.equals(accountTag())
                     || mGridAdapter.getItemCount() > 0 || videos == null || videos.isEmpty()) {
+                return;
+            }
+            List<Video> clean = filterVideos(videos);
+            if (clean == null || clean.isEmpty()) {
                 return;
             }
             mShowingCachedSnapshot = true;
             mAwaitingLiveSwrSwap = true;
             mCachedSnapshotSectionId = sectionId;
-            mCachedSnapshotFingerprint = TubeTubeRustBridge.feedFingerprintVideos(videos);
+            mCachedSnapshotFingerprint = TubeTubeRustBridge.feedFingerprintVideos(clean);
             hideEmptyMessage();
-            mGridAdapter.setVideos(videos);
+            mGridAdapter.setVideos(clean);
             if (mProgressBar != null) {
                 mProgressBar.setVisibility(View.GONE);
             }
             Log.i("TubeTubeSWR", "Instant Rust L2 GRID cache restored section=" + sectionId
-                    + " videos=" + videos.size() + " decodeUs=" + decodeUs + " ageMs=" + ageMs);
+                    + " videos=" + clean.size() + " decodeUs=" + decodeUs + " ageMs=" + ageMs);
         });
     }
 
@@ -1158,38 +1266,52 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (videos == null || videos.isEmpty()) {
             return;
         }
+        String acctTag = accountTag();
+        int sectionId = mCurrentSectionId;
         mLiveGridForCache = new ArrayList<>(videos);
         long fp = TubeTubeRustBridge.feedFingerprintVideos(mLiveGridForCache);
-        mMemoryCache.putGrid(accountTag(), mCurrentSectionId, mLiveGridForCache, fp, null, System.currentTimeMillis());
-        if (isCacheableGridSection(mCurrentSectionId)) {
+        mMemoryCache.putGrid(acctTag, sectionId, mLiveGridForCache, fp, null, System.currentTimeMillis());
+        if (isCacheableGridSection(sectionId)) {
+            mPendingGridCacheSectionId = sectionId;
+            mPendingGridCacheAccountTag = acctTag;
             mCacheHandler.removeCallbacks(mFlushGridCache);
             mCacheHandler.postDelayed(mFlushGridCache, 500);
         }
     }
 
     private void scheduleShelvesCacheFlush() {
+        mPendingShelvesCacheSectionId = mCurrentSectionId;
+        mPendingShelvesCacheAccountTag = accountTag();
         mCacheHandler.removeCallbacks(mFlushShelvesCache);
         mCacheHandler.postDelayed(mFlushShelvesCache, 600);
     }
 
     private final Runnable mFlushShelvesCache = () -> {
-        if (getContext() == null || mLiveShelvesForCache.isEmpty()) {
+        int targetSection = mPendingShelvesCacheSectionId;
+        String targetAcct = mPendingShelvesCacheAccountTag;
+        if (getContext() == null || mLiveShelvesForCache.isEmpty()
+                || targetSection != mCurrentSectionId
+                || targetAcct == null || !targetAcct.equals(accountTag())) {
             return;
         }
         List<VideoGroup> snap = new ArrayList<>(mLiveShelvesForCache);
         long fp = TubeTubeRustBridge.feedFingerprintGroups(snap);
-        mMemoryCache.putRows(accountTag(), mCurrentSectionId, snap, fp, null, System.currentTimeMillis());
-        if (isCacheableRowSection(mCurrentSectionId)) {
-            RustFeedCache.saveShelvesAsync(getContext(), cacheKeyForSection(mCurrentSectionId), snap);
+        mMemoryCache.putRows(targetAcct, targetSection, snap, fp, null, System.currentTimeMillis());
+        if (isCacheableRowSection(targetSection)) {
+            RustFeedCache.saveShelvesAsync(getContext(), cacheKeyForSection(targetSection, targetAcct), snap);
         }
     };
 
     private final Runnable mFlushGridCache = () -> {
+        int targetSection = mPendingGridCacheSectionId;
+        String targetAcct = mPendingGridCacheAccountTag;
         if (getContext() == null || mLiveGridForCache == null || mLiveGridForCache.isEmpty()
-                || !isCacheableGridSection(mCurrentSectionId)) {
+                || targetSection != mCurrentSectionId
+                || targetAcct == null || !targetAcct.equals(accountTag())
+                || !isCacheableGridSection(targetSection)) {
             return;
         }
-        RustFeedCache.saveGridAsync(getContext(), cacheKeyForSection(mCurrentSectionId),
+        RustFeedCache.saveGridAsync(getContext(), cacheKeyForSection(targetSection, targetAcct),
                 new ArrayList<>(mLiveGridForCache));
     };
 

@@ -210,7 +210,8 @@ public class ChannelTabsAdapter extends RecyclerView.Adapter<ChannelTabsAdapter.
         holder.grid.setLayoutManager(new GridLayoutManager(parent.getContext(), mSpan));
         holder.grid.setRecycledViewPool(mPool);
         if (mScrollEnd != null) {
-            holder.grid.addOnScrollListener(new VerticalScrollEndListener(holder));
+            holder.scrollEndListener = new VerticalScrollEndListener(holder);
+            holder.grid.addOnScrollListener(holder.scrollEndListener);
         }
         return holder;
     }
@@ -218,12 +219,36 @@ public class ChannelTabsAdapter extends RecyclerView.Adapter<ChannelTabsAdapter.
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         // Pages are recycled across tabs, so the column count is per bind, not per holder.
+        if (holder.scrollEndListener != null) {
+            holder.scrollEndListener.reset();
+        }
         ((GridLayoutManager) holder.grid.getLayoutManager()).setSpanCount(spanFor(mGroups.get(position)));
         holder.grid.setAdapter(mAdapters.get(position));
     }
 
+    @Override
+    public void onViewRecycled(@NonNull ViewHolder holder) {
+        super.onViewRecycled(holder);
+        if (holder.scrollEndListener != null) {
+            holder.scrollEndListener.reset();
+        }
+        holder.grid.setAdapter(null);
+    }
+
+    @Override
+    public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
+        super.onDetachedFromRecyclerView(recyclerView);
+        for (int i = 0; i < recyclerView.getChildCount(); i++) {
+            RecyclerView.ViewHolder vh = recyclerView.getChildViewHolder(recyclerView.getChildAt(i));
+            if (vh instanceof ViewHolder) {
+                ((ViewHolder) vh).grid.setAdapter(null);
+            }
+        }
+    }
+
     static class ViewHolder extends RecyclerView.ViewHolder {
         final RecyclerView grid;
+        VerticalScrollEndListener scrollEndListener;
 
         ViewHolder(View itemView) {
             super(itemView);
@@ -242,6 +267,10 @@ public class ChannelTabsAdapter extends RecyclerView.Adapter<ChannelTabsAdapter.
 
         VerticalScrollEndListener(ViewHolder holder) {
             mHolder = holder;
+        }
+
+        void reset() {
+            mLastFiredAt = -1;
         }
 
         @Override

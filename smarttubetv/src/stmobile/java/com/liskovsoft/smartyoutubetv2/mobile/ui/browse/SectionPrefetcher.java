@@ -140,6 +140,9 @@ final class SectionPrefetcher {
             mCurrentDisposable = RxHelper.execute(
                     rowObs.take(1).timeout(TIMEOUT_SEC, TimeUnit.SECONDS),
                     mediaGroups -> {
+                        if (accountTag == null || !accountTag.equals(mActiveAccountTag)) {
+                            return;
+                        }
                         if (mediaGroups != null && !mediaGroups.isEmpty()) {
                             List<VideoGroup> shelves = new ArrayList<>();
                             int idx = 0;
@@ -168,6 +171,9 @@ final class SectionPrefetcher {
             mCurrentDisposable = RxHelper.execute(
                     gridObs.take(1).timeout(TIMEOUT_SEC, TimeUnit.SECONDS),
                     mediaGroup -> {
+                        if (accountTag == null || !accountTag.equals(mActiveAccountTag)) {
+                            return;
+                        }
                         if (mediaGroup != null && !mediaGroup.isEmpty()) {
                             VideoGroup base = VideoGroup.from(section);
                             VideoGroup vg = VideoGroup.from(base, mediaGroup);

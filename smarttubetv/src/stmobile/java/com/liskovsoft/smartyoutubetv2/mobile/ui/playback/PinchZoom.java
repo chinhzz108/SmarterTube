@@ -223,4 +223,16 @@ final class PinchZoom {
         mHandler.removeCallbacks(mHideLabel);
         mHandler.postDelayed(mHideLabel, LABEL_HIDE_MS);
     }
+
+    /** Cancels active gesture state without resetting zoom (e.g. onPause). */
+    void cancelGesture() {
+        mActive = false;
+    }
+
+    /** Clears pending label hide callbacks and view refs on teardown. */
+    void destroy() {
+        mHandler.removeCallbacksAndMessages(null);
+        mActive = false;
+        mVideo = null;
+    }
 }

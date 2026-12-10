@@ -48,7 +48,7 @@ public final class SheetDragDismissHelper {
     public static SheetDragDismissHelper attachHandle(View handle, View sheet,
                                                       @Nullable View scrim, Runnable onDismiss) {
         SheetDragDismissHelper helper = new SheetDragDismissHelper(sheet, scrim, null, onDismiss);
-        handle.setOnTouchListener((v, event) -> helper.onTouchEvent(event, true));
+        handle.setOnTouchListener((v, event) -> helper.onTouchEvent(event, true, !v.isClickable()));
         return helper;
     }
 
@@ -62,6 +62,13 @@ public final class SheetDragDismissHelper {
         return mDragging;
     }
 
+    /** Cancels any active drag tracking and recycles VelocityTracker cleanly. */
+    public void cancel() {
+        mTracking = false;
+        mDragging = false;
+        resetTracker();
+    }
+
     /**
      * Feed a touch event starting on the sheet.
      *
@@ -69,6 +76,10 @@ public final class SheetDragDismissHelper {
      * @return true if this helper consumed the event as a sheet drag
      */
     public boolean onTouchEvent(MotionEvent event, boolean forceDraggable) {
+        return onTouchEvent(event, forceDraggable, false);
+    }
+
+    private boolean onTouchEvent(MotionEvent event, boolean forceDraggable, boolean consumeDown) {
         int action = event.getActionMasked();
         switch (action) {
             case MotionEvent.ACTION_DOWN:
@@ -79,7 +90,7 @@ public final class SheetDragDismissHelper {
                 mDownRawY = event.getRawY();
                 mTracking = true;
                 mDragging = false;
-                return false;
+                return consumeDown;
 
             case MotionEvent.ACTION_MOVE: {
                 if (!mTracking) {

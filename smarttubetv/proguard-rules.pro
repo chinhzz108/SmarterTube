@@ -35,4 +35,9 @@
 -dontwarn retrofit2.**
 -dontwarn org.slf4j.**
 
+# Preserve TubeTube native Rust JNI methods across any future R8/ProGuard minification
+-keep class com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge {
+    native <methods>;
+}
+
 # End Enable minification

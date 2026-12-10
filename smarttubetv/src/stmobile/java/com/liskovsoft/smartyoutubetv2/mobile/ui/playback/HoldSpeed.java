@@ -138,6 +138,16 @@ final class HoldSpeed {
         KakashiMotion.fadeOut(mIndicator, View.GONE, 140);
     }
 
+    /** Removes indicator and clears any pending long-press callbacks on fragment teardown. */
+    void destroy() {
+        release();
+        mHandler.removeCallbacksAndMessages(null);
+        mIndicator.animate().cancel();
+        if (mIndicator.getParent() instanceof ViewGroup) {
+            ((ViewGroup) mIndicator.getParent()).removeView(mIndicator);
+        }
+    }
+
     private void cancelPending() {
         mHandler.removeCallbacks(mFire);
         mPending = false;

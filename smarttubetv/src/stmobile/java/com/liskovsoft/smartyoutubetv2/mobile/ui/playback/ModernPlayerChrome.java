@@ -356,12 +356,27 @@ final class ModernPlayerChrome {
     /** Stop following (player paused / backgrounded). */
     void stop() {
         mHandler.removeCallbacks(mPoll);
+        mHandler.removeCallbacks(mHideUnlockPill);
+        mSheetDrag.cancel();
+    }
+
+    /** Full teardown when the fragment view is destroyed. */
+    void destroy() {
+        mHandler.removeCallbacksAndMessages(null);
+        mSheetDrag.cancel();
+        dismissSheetImmediate();
+        mStoryboard.init(null, 0);
+        mScreenLocked = false;
     }
 
     /** Show the chrome with smooth fade transitions when the Leanback overlay state toggles. */
     void sync() {
-        boolean show = mHost.style().isModern() && mHost.modernChromeAllowed() && mHost.isOverlayShown();
-        if (!show && mSheet.getVisibility() == View.VISIBLE && !mHost.modernChromeAllowed()) {
+        boolean allowed = mHost.modernChromeAllowed();
+        if (!allowed && mScreenLocked) {
+            setScreenLocked(false, true); // entering PiP or Shorts must never stay locked
+        }
+        boolean show = mHost.style().isModern() && allowed && mHost.isOverlayShown();
+        if (!show && mSheet.getVisibility() == View.VISIBLE && !allowed) {
             closeSheet(); // e.g. entering PIP or switching to a Short
         }
         if (!show && mPreview.getVisibility() == View.VISIBLE) {
@@ -581,6 +596,10 @@ final class ModernPlayerChrome {
     }
 
     void setScreenLocked(boolean locked) {
+        setScreenLocked(locked, false);
+    }
+
+    private void setScreenLocked(boolean locked, boolean quiet) {
         if (mLockOverlay == null) {
             mScreenLocked = false;
             return;
@@ -595,8 +614,10 @@ final class ModernPlayerChrome {
             revealUnlockPill();
         } else {
             mLockOverlay.setVisibility(View.GONE);
-            Toast.makeText(mActivity, R.string.mobile_screen_unlocked_toast, Toast.LENGTH_SHORT).show();
-            mHost.tickle();
+            if (!quiet) {
+                Toast.makeText(mActivity, R.string.mobile_screen_unlocked_toast, Toast.LENGTH_SHORT).show();
+                mHost.tickle();
+            }
         }
     }
 
@@ -1173,14 +1194,17 @@ final class ModernPlayerChrome {
         mSheetList.scrollToPosition(0);
 
         boolean alreadyOpen = mSheet.getVisibility() == View.VISIBLE;
+        mSheet.animate().cancel();
+        mSheetCard.animate().cancel();
         mSheet.setVisibility(View.VISIBLE);
         mSheet.bringToFront();
         if (!alreadyOpen) {
-            mSheet.animate().cancel();
-            mSheetCard.animate().cancel();
             mSheet.setAlpha(0f);
             mSheet.animate().alpha(1f).setDuration(180).setInterpolator(KakashiMotion.FAST_OUT_SLOW_IN).start();
             mSheetCard.post(() -> {
+                if (mSheetClosing || mSheet.getVisibility() != View.VISIBLE || mActivity.isFinishing()) {
+                    return;
+                }
                 int h = mSheetCard.getHeight() > 0 ? mSheetCard.getHeight() : dp(320);
                 mSheetCard.setTranslationY(h);
                 mSheetCard.animate()
@@ -1189,6 +1213,10 @@ final class ModernPlayerChrome {
                         .setInterpolator(KakashiMotion.SMOOTH_DECEL)
                         .start();
             });
+        } else {
+            // Re-opening or switching sub-sheet mid-close: restore full visibility immediately.
+            mSheet.setAlpha(1f);
+            mSheetCard.setTranslationY(0f);
         }
     }
 

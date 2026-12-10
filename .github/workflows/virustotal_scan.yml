@@ -9,6 +9,9 @@ on:
         description: 'Release tag to scan'
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   virustotal_scan:
     permissions:
@@ -19,19 +22,30 @@ jobs:
 
     steps:
       - name: Set tag variable
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "TAG_NAME=${{ github.event.inputs.release_tag }}" >> $GITHUB_ENV
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG_VAL="$INPUT_TAG"
           else
-            echo "TAG_NAME=${{ github.event.release.tag_name }}" >> $GITHUB_ENV
+            TAG_VAL="$RELEASE_TAG"
           fi
+          if ! [[ "$TAG_VAL" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+            echo "::error::Invalid release tag format"
+            exit 1
+          fi
+          echo "TAG_NAME=$TAG_VAL" >> "$GITHUB_ENV"
 
       - name: Set report marker variable
         run: |
-          echo -e "MARKER=\t\t\t" >> $GITHUB_ENV
+          printf 'MARKER=\t\t\t\n' >> "$GITHUB_ENV"
 
       - name: Checkout code
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
 
       - name: Download Release Assets
         env:
@@ -71,9 +85,9 @@ jobs:
             badge_url="https://badges.cssnr.com/vt/id/$sha256?start=green&end=red&n=8"
 
             echo "Purging badge cache for $filename..."
-            curl -s -X POST $badge_url
+            curl -s -X POST "$badge_url"
             
-            asset_link="https://github.com/${{ github.repository }}/releases/download/${{ env.TAG_NAME }}/$filename"
+            asset_link="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/$filename"
             
             echo "| [$filename]($asset_link) | [![]($badge_url&v=$(date +%s))]($vt_link) | [View Report]($vt_link) |" >> vt_report.txt
           done

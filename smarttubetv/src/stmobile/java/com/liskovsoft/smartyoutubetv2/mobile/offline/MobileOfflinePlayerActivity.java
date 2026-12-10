@@ -51,7 +51,7 @@ public class MobileOfflinePlayerActivity extends AppCompatActivity {
         mStore = OfflinePrefs.store(this);
 
         String videoId = getIntent().getStringExtra(EXTRA_VIDEO_ID);
-        mMeta = videoId != null ? mStore.get(videoId) : null;
+        mMeta = OfflineStore.isValidVideoId(videoId) ? mStore.get(videoId) : null;
         if (mMeta == null || (mStore.videoFile(videoId).length() == 0 && mStore.audioFile(videoId).length() == 0)) {
             Toast.makeText(this, R.string.mobile_offline_damaged, Toast.LENGTH_LONG).show();
             finish();
@@ -91,7 +91,12 @@ public class MobileOfflinePlayerActivity extends AppCompatActivity {
             ExtractorMediaSource.Factory sources = new ExtractorMediaSource.Factory(factory);
             List<MediaSource> tracks = new ArrayList<>();
             for (File f : new File[]{mStore.videoFile(mMeta.videoId), mStore.audioFile(mMeta.videoId)}) {
-                if (f.exists()) tracks.add(sources.createMediaSource(Uri.fromFile(f)));
+                if (f.exists() && f.length() > 0) tracks.add(sources.createMediaSource(Uri.fromFile(f)));
+            }
+            if (tracks.isEmpty()) {
+                Toast.makeText(this, R.string.mobile_offline_damaged, Toast.LENGTH_LONG).show();
+                finish();
+                return;
             }
             mPlayer.prepare(tracks.size() == 1 ? tracks.get(0)
                     : new MergingMediaSource(tracks.toArray(new MediaSource[0])));

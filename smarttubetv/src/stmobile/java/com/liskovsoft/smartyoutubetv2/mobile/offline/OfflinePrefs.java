@@ -29,13 +29,18 @@ public final class OfflinePrefs {
     public static int quality(Context c) { return prefs(c).getInt(KEY_QUALITY, 720); }
     public static void setQuality(Context c, int v) { prefs(c).edit().putInt(KEY_QUALITY, v).apply(); }
 
+    private static OfflineStore sStore;
+
     /** App-private storage (no permission needed, removed on uninstall). */
-    public static OfflineStore store(Context c) {
+    public static synchronized OfflineStore store(Context c) {
         Context app = c.getApplicationContext();
         File base = app.getExternalFilesDir("offline");
         if (base == null) base = new File(app.getFilesDir(), "offline");
         if (!base.exists()) base.mkdirs();
-        return new OfflineStore(base);
+        if (sStore == null || !base.equals(sStore.root())) {
+            sStore = new OfflineStore(base);
+        }
+        return sStore;
     }
 
     public static long freeBytes(Context c) {

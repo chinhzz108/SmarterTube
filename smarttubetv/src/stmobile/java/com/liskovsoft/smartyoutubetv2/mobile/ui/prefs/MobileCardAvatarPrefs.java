@@ -3,11 +3,15 @@ package com.liskovsoft.smartyoutubetv2.mobile.ui.prefs;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.Map;
+
 /** stmobile-only prefs for channel avatars on feed cards: on/off switch (default on) and the channel-id to avatar-url cache. */
 public final class MobileCardAvatarPrefs {
     private static final String PREFS_NAME = "mobile_card_avatar_prefs";
     private static final String KEY_ENABLED = "enabled";
     private static final String URL_PREFIX = "u_";
+    private static final int MAX_CACHED_ENTRIES = 600;
+    private static final int PRUNE_TARGET_REMOVALS = 150;
 
     private MobileCardAvatarPrefs() {}
 
@@ -24,7 +28,21 @@ public final class MobileCardAvatarPrefs {
     }
 
     public static void putUrl(Context context, String channelId, String url) {
-        prefs(context).edit().putString(URL_PREFIX + channelId, url).apply();
+        SharedPreferences p = prefs(context);
+        SharedPreferences.Editor editor = p.edit();
+        Map<String, ?> all = p.getAll();
+        if (all != null && all.size() >= MAX_CACHED_ENTRIES) {
+            int removed = 0;
+            for (String key : all.keySet()) {
+                if (key != null && key.startsWith(URL_PREFIX)) {
+                    editor.remove(key);
+                    if (++removed >= PRUNE_TARGET_REMOVALS) {
+                        break;
+                    }
+                }
+            }
+        }
+        editor.putString(URL_PREFIX + channelId, url).apply();
     }
 
     private static SharedPreferences prefs(Context context) {

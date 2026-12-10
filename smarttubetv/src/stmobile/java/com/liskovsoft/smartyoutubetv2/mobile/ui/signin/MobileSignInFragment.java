@@ -179,12 +179,13 @@ public class MobileSignInFragment extends Fragment implements SignInView {
 
         mAutoRetries = 0; // got a code — reset the budget for any later re-arm
         hideError();
-        mFullSignInUrl = fullSignInUrl != null
+        String candidateUrl = fullSignInUrl != null
                 ? fullSignInUrl
-                : signInUrl + "?user_code=" + userCode.replace(" ", "-");
+                : signInUrl + "?user_code=" + Uri.encode(userCode.replace(" ", "-"));
+        mFullSignInUrl = SignInReturnPolicy.isTrustedSignInUrl(candidateUrl) ? candidateUrl : null;
         mCodeView.setText(userCode);
-        mBrowserButton.setEnabled(true);
-        if (mCustomTabsSession != null) {
+        mBrowserButton.setEnabled(mFullSignInUrl != null);
+        if (mCustomTabsSession != null && mFullSignInUrl != null) {
             try {
                 mCustomTabsSession.mayLaunchUrl(Uri.parse(mFullSignInUrl), null, null);
             } catch (Exception ignored) {
@@ -391,7 +392,7 @@ public class MobileSignInFragment extends Fragment implements SignInView {
                 try {
                     client.warmup(0L);
                     mCustomTabsSession = client.newSession(null);
-                    if (mCustomTabsSession != null && mFullSignInUrl != null) {
+                    if (mCustomTabsSession != null && SignInReturnPolicy.isTrustedSignInUrl(mFullSignInUrl)) {
                         mCustomTabsSession.mayLaunchUrl(Uri.parse(mFullSignInUrl), null, null);
                     }
                 } catch (Exception ignored) {
@@ -443,7 +444,7 @@ public class MobileSignInFragment extends Fragment implements SignInView {
      */
     private void openInBrowser() {
         Activity activity = getActivity();
-        if (mFullSignInUrl == null || activity == null || activity.isFinishing()) {
+        if (!SignInReturnPolicy.isTrustedSignInUrl(mFullSignInUrl) || activity == null || activity.isFinishing()) {
             return;
         }
         mAccountsBeforeBrowser = accountCount();

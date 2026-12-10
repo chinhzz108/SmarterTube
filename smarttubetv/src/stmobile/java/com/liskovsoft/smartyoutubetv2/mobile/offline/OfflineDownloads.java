@@ -89,7 +89,7 @@ public final class OfflineDownloads {
      */
     public static void saveWithNotice(final Activity activity, final String videoId, final String title,
                                       final String author) {
-        if (videoId == null || !OfflineSupport.isSupported()) {
+        if (!OfflineStore.isValidVideoId(videoId) || !OfflineSupport.isSupported()) {
             return;
         }
         if (!OfflinePrefs.isNoticeShown(activity)) {

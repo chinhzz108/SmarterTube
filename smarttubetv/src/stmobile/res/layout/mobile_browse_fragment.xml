@@ -223,7 +223,7 @@
             android:background="@drawable/bg_kakashi_nav_pill"
             android:visibility="invisible" />
 
-        <LinearLayout
+        <com.liskovsoft.smartyoutubetv2.mobile.ui.base.SwipeInterceptLinearLayout
             android:id="@+id/kakashi_bottom_nav"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
@@ -409,6 +409,6 @@
                 android:textColor="@color/mobile_text_secondary"
                 android:textSize="11sp" />
         </LinearLayout>
-        </LinearLayout>
+        </com.liskovsoft.smartyoutubetv2.mobile.ui.base.SwipeInterceptLinearLayout>
     </FrameLayout>
 </LinearLayout>

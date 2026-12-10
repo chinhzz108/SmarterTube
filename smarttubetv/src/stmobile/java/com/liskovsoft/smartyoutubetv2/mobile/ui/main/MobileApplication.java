@@ -99,6 +99,9 @@ public class MobileApplication extends MainApplication {
         // Notifications tab shows the uploads the upload-notifications poll has picked up instead.
         // Set before super.onCreate() so it's in place before BrowsePresenter is ever created.
         BrowsePresenter.sNotificationsSource = () -> MobileNotificationPrefs.getHistory(this);
+        // Ensure GlobalPreferences singleton is initialized before any service/worker runs,
+        // since the inherited TV VideoContentProvider is stripped on phone builds.
+        GlobalPreferences.instance(this);
         // Save crashes locally for the opt-in crash reports. Installed BEFORE super.onCreate() so
         // upstream's handler (MainApplication.setupGlobalExceptionHandler) wraps this one and the
         // exceptions it deliberately swallows are never recorded as crashes.

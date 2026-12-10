@@ -1,14 +1,27 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.signin;
 
+import java.net.URI;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Pure decision rules for the phone OAuth sign-in return flow.
  * Kept Android-free so every branch is unit-tested cleanly.
  */
 final class SignInReturnPolicy {
+    private static final Set<String> TRUSTED_SIGNIN_HOSTS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "yt.be",
+            "google.com",
+            "www.google.com",
+            "accounts.google.com"
+    )));
     private static final List<String> PREFERRED_CUSTOM_TAB_PACKAGES = Collections.unmodifiableList(
             Arrays.asList(
                     "com.android.chrome",
@@ -52,5 +65,26 @@ final class SignInReturnPolicy {
             return true;
         }
         return browserLaunched && currentAccounts > accountsBeforeBrowser;
+    }
+
+    /** Only allow HTTPS Google/YouTube OAuth activation URLs (blocks phishing/intent schemes). */
+    static boolean isTrustedSignInUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            URI uri = URI.create(rawUrl.trim());
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || !"https".equalsIgnoreCase(scheme)) {
+                return false;
+            }
+            if (host == null || host.isEmpty() || uri.getRawUserInfo() != null) {
+                return false;
+            }
+            return TRUSTED_SIGNIN_HOSTS.contains(host.toLowerCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 }

@@ -64,6 +64,7 @@ public final class CastPicker {
         private ArrayAdapter<String> mAdapter;
         private ListView mList;
         private boolean mBusy;
+        private boolean mDismissed;
 
         Picker(Activity activity, String videoId, String title, long positionMs, Runnable onCasting) {
             mActivity = activity;
@@ -107,7 +108,13 @@ public final class CastPicker {
                     .setView(content)
                     .setPositiveButton(R.string.mobile_cast_enter_code, null) // wired below so it doesn't auto-dismiss
                     .setNegativeButton(R.string.mobile_cast_cancel, null)
-                    .setOnDismissListener(d -> mDiscovery.cancel())
+                    .setOnDismissListener(d -> {
+                        mDismissed = true;
+                        mDiscovery.cancel();
+                        if (mBusy) {
+                            CastController.instance(mActivity).disconnect();
+                        }
+                    })
                     .create();
             mDialog.show();
             mDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> askForCode());
@@ -167,16 +174,25 @@ public final class CastPicker {
             return new CastController.Callback() {
                 @Override
                 public void onSuccess() {
-                    mDialog.dismiss();
-                    if (!mActivity.isFinishing()) {
-                        mOnCasting.run();
-                        CastRemoteActivity.start(mActivity);
+                    mBusy = false;
+                    if (mDismissed || mActivity.isFinishing()
+                            || (android.os.Build.VERSION.SDK_INT >= 17 && mActivity.isDestroyed())) {
+                        return;
                     }
+                    if (mDialog != null && mDialog.isShowing()) {
+                        mDialog.dismiss();
+                    }
+                    mOnCasting.run();
+                    CastRemoteActivity.start(mActivity);
                 }
 
                 @Override
                 public void onFailure(String message) {
                     mBusy = false;
+                    if (mDismissed || mActivity.isFinishing()
+                            || (android.os.Build.VERSION.SDK_INT >= 17 && mActivity.isDestroyed())) {
+                        return;
+                    }
                     mList.setEnabled(true);
                     mStatus.setText(message);
                 }

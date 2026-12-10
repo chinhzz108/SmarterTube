@@ -291,6 +291,16 @@ final class SwipeGestures {
         }
     }
 
+    /** Clears pending indicator hide callbacks and drops any held gesture on view teardown. */
+    void destroy() {
+        mHandler.removeCallbacksAndMessages(null);
+        mIndicator.animate().cancel();
+        reset();
+        mAreaView = null;
+        mExitFullscreenAction = null;
+        mOnEngaged = null;
+    }
+
     private static void resetAreaTransform(@Nullable View area) {
         if (area == null) {
             return;

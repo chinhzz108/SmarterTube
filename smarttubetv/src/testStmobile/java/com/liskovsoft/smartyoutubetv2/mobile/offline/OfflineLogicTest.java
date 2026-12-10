@@ -316,4 +316,32 @@ public class OfflineLogicTest {
         assertTrue(OfflineSupport.isSupported(21));
         assertTrue(OfflineSupport.isSupported(34));
     }
+
+    @Test
+    public void putIfExistsAndNotPaused_doesNotResurrectDeletedOrOverwritePaused() throws Exception {
+        OfflineStore store = new OfflineStore(tmp.newFolder("offline_sync"));
+        SavedVideo v = video("ccccccccccc", 10);
+        v.state = SavedVideo.PAUSED;
+        store.put(v);
+
+        SavedVideo workerCopy = video("ccccccccccc", 10);
+        workerCopy.state = SavedVideo.DOWNLOADING;
+        assertFalse(store.putIfExistsAndNotPaused(workerCopy));
+        assertEquals(SavedVideo.PAUSED, store.get("ccccccccccc").state);
+
+        store.delete("ccccccccccc");
+        assertFalse(store.putIfExistsAndNotPaused(workerCopy));
+        assertNull(store.get("ccccccccccc"));
+    }
+
+    @Test
+    public void playerResponse_handlesNullThumbnailElementSafely() throws Exception {
+        String json = "{\"playabilityStatus\":{\"status\":\"OK\"},"
+                + "\"videoDetails\":{\"videoId\":\"abcdefghijk\",\"title\":\"T\",\"author\":\"A\","
+                + "\"lengthSeconds\":\"10\",\"thumbnail\":{\"thumbnails\":[null]}},"
+                + "\"streamingData\":{\"formats\":" + MUXED + "}}";
+        OfflinePlayerResponse r = OfflinePlayerResponse.parse(json);
+        assertNull(r.thumbnailUrl);
+        assertEquals(OfflinePlayerResponse.Saveability.SAVEABLE, r.saveability());
+    }
 }

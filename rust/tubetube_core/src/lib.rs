@@ -72,23 +72,23 @@ pub fn fold_vietnamese_ascii(input: &str) -> String {
     out
 }
 
-/// Checks if two ASCII lowercase tokens are within Levenshtein edit distance <= 1 (typo tolerance).
+/// Checks if two lowercase tokens are within Levenshtein edit distance <= 1 (typo tolerance).
 fn is_fuzzy_match_distance_1(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    let la = ab.len();
-    let lb = bb.len();
-    if la < 4 || lb < 4 {
-        return false;
+    if a.is_ascii() && b.is_ascii() {
+        return is_fuzzy_bytes_distance_1(a.as_bytes(), b.as_bytes());
     }
-    if la.abs_diff(lb) > 1 {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let la = ac.len();
+    let lb = bc.len();
+    if la < 4 || lb < 4 || la.abs_diff(lb) > 1 {
         return false;
     }
     let mut i = 0usize;
     let mut j = 0usize;
     let mut edits = 0u8;
     while i < la && j < lb {
-        if ab[i] == bb[j] {
+        if ac[i] == bc[j] {
             i += 1;
             j += 1;
         } else {
@@ -116,7 +116,7 @@ fn contains_or_fuzzy(haystack: &str, needle: &str) -> (bool, bool) {
     if haystack.contains(needle) {
         return (true, false);
     }
-    if needle.len() >= 4 {
+    if needle.chars().count() >= 4 {
         for token in haystack.split(|c: char| !c.is_alphanumeric()) {
             if is_fuzzy_match_distance_1(token, needle) {
                 return (true, true);
@@ -167,7 +167,8 @@ pub fn score_settings_entry(
     worst
 }
 
-/// Pure ASCII-byte substring + Levenshtein-1 token match on pre-folded flat buffers (zero alloc).
+/// Zero-alloc ASCII-byte substring + Levenshtein-1 token match on pre-folded flat buffers,
+/// falling back to Unicode `char` tokenization/edit-distance for non-ASCII scripts (Cyrillic, etc.).
 #[inline]
 fn contains_or_fuzzy_bytes(haystack: &[u8], needle: &[u8]) -> (bool, bool) {
     if needle.is_empty() {
@@ -185,18 +186,24 @@ fn contains_or_fuzzy_bytes(haystack: &[u8], needle: &[u8]) -> (bool, bool) {
             i += 1;
         }
     }
-    if needle.len() >= 4 {
-        let mut start = 0usize;
-        let hlen = haystack.len();
-        for i in 0..=hlen {
-            let is_sep = i == hlen || !haystack[i].is_ascii_alphanumeric();
-            if is_sep {
-                if i - start >= 4 && is_fuzzy_bytes_distance_1(&haystack[start..i], needle) {
-                    return (true, true);
+    if haystack.is_ascii() && needle.is_ascii() {
+        if needle.len() >= 4 {
+            let mut start = 0usize;
+            let hlen = haystack.len();
+            for i in 0..=hlen {
+                let is_sep = i == hlen || !haystack[i].is_ascii_alphanumeric();
+                if is_sep {
+                    if i - start >= 4 && is_fuzzy_bytes_distance_1(&haystack[start..i], needle) {
+                        return (true, true);
+                    }
+                    start = i + 1;
                 }
-                start = i + 1;
             }
         }
+        return (false, false);
+    }
+    if let (Ok(h_str), Ok(n_str)) = (std::str::from_utf8(haystack), std::str::from_utf8(needle)) {
+        return contains_or_fuzzy(h_str, n_str);
     }
     (false, false)
 }
@@ -243,21 +250,22 @@ pub fn build_folded_settings_index(raw_packed: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let count = u32::from_le_bytes(raw_packed[0..4].try_into().ok()?) as usize;
+    if count > (raw_packed.len() - 4) / 8 {
+        return None;
+    }
     let mut out = Vec::with_capacity(raw_packed.len());
     out.extend_from_slice(&(count as u32).to_le_bytes());
     let mut pos = 4usize;
     for _ in 0..count {
         for _ in 0..4 {
-            if pos + 2 > raw_packed.len() {
-                return None;
-            }
-            let flen = u16::from_le_bytes([raw_packed[pos], raw_packed[pos + 1]]) as usize;
-            pos += 2;
-            if pos + flen > raw_packed.len() {
-                return None;
-            }
-            let raw_str = std::str::from_utf8(&raw_packed[pos..pos + flen]).unwrap_or("");
-            pos += flen;
+            let len_end = pos.checked_add(2)?;
+            let len_slice = raw_packed.get(pos..len_end)?;
+            let flen = u16::from_le_bytes([len_slice[0], len_slice[1]]) as usize;
+            pos = len_end;
+            let field_end = pos.checked_add(flen)?;
+            let field_bytes = raw_packed.get(pos..field_end)?;
+            pos = field_end;
+            let raw_str = std::str::from_utf8(field_bytes).unwrap_or("");
             let folded = fold_vietnamese_ascii(raw_str);
             let fb = folded.as_bytes();
             let clamped = fb.len().min(u16::MAX as usize);
@@ -274,6 +282,9 @@ pub fn score_settings_flat(folded_packed: &[u8], query: &str) -> Option<Vec<i32>
         return None;
     }
     let count = u32::from_le_bytes(folded_packed[0..4].try_into().ok()?) as usize;
+    if count > (folded_packed.len() - 4) / 8 {
+        return None;
+    }
     let folded_query = fold_vietnamese_ascii(query.trim());
     let words: Vec<&[u8]> = folded_query
         .split_whitespace()
@@ -282,21 +293,18 @@ pub fn score_settings_flat(folded_packed: &[u8], query: &str) -> Option<Vec<i32>
     if words.is_empty() {
         return Some(vec![-1; count]);
     }
-    let mut scores = Vec::with_capacity(count);
+    let mut scores = Vec::with_capacity(count.min(4096));
     let mut pos = 4usize;
     for _ in 0..count {
         let mut fields: [&[u8]; 4] = [&[]; 4];
         for f in &mut fields {
-            if pos + 2 > folded_packed.len() {
-                return None;
-            }
-            let flen = u16::from_le_bytes([folded_packed[pos], folded_packed[pos + 1]]) as usize;
-            pos += 2;
-            if pos + flen > folded_packed.len() {
-                return None;
-            }
-            *f = &folded_packed[pos..pos + flen];
-            pos += flen;
+            let len_end = pos.checked_add(2)?;
+            let len_slice = folded_packed.get(pos..len_end)?;
+            let flen = u16::from_le_bytes([len_slice[0], len_slice[1]]) as usize;
+            pos = len_end;
+            let field_end = pos.checked_add(flen)?;
+            *f = folded_packed.get(pos..field_end)?;
+            pos = field_end;
         }
         let mut worst = 0i32;
         let mut matched = true;
@@ -374,7 +382,7 @@ pub fn filter_dedup_flat(packed_ids: &[u8], shorts: &[bool], hide_shorts: bool) 
     let mut idx = 0usize;
     let mut start = 0usize;
     let len = packed_ids.len();
-    while idx < n && start <= len {
+    while idx < n && start < len {
         let mut end = start;
         while end < len && packed_ids[end] != b'\n' {
             end += 1;
@@ -534,18 +542,20 @@ pub fn scan_rich_links_batch(packed: &[u8], include_timestamps: bool) -> Option<
         return None;
     }
     let count = u32::from_le_bytes(packed[0..4].try_into().ok()?) as usize;
-    let mut out = Vec::with_capacity(count * 8);
+    if count > (packed.len() - 4) / 4 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count.min(1024).saturating_mul(8));
     let mut pos = 4usize;
     for idx in 0..count {
-        if pos + 4 > packed.len() {
-            return None;
-        }
-        let blen = u32::from_le_bytes(packed[pos..pos + 4].try_into().ok()?) as usize;
-        pos += 4;
-        if pos + blen > packed.len() {
-            return None;
-        }
-        if let Ok(text) = std::str::from_utf8(&packed[pos..pos + blen]) {
+        let len_end = pos.checked_add(4)?;
+        let len_slice = packed.get(pos..len_end)?;
+        let blen = u32::from_le_bytes(len_slice.try_into().ok()?) as usize;
+        pos = len_end;
+        let text_end = pos.checked_add(blen)?;
+        let text_bytes = packed.get(pos..text_end)?;
+        pos = text_end;
+        if let Ok(text) = std::str::from_utf8(text_bytes) {
             let quads = scan_rich_links(text, include_timestamps);
             for chunk in quads.chunks_exact(4) {
                 out.push(idx as i32);
@@ -555,7 +565,6 @@ pub fn scan_rich_links_batch(packed: &[u8], include_timestamps: bool) -> Option<
                 out.push(chunk[3]);
             }
         }
-        pos += blen;
     }
     Some(out)
 }
@@ -702,7 +711,14 @@ fn emit_literals(out: &mut Vec<u8>, mut slice: &[u8]) {
 }
 
 pub fn lz_decompress(input: &[u8], expected_len: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(expected_len);
+    // Each 3-byte backref emits at most 131 bytes (~43.7x); reject impossible expansion ratios early.
+    if expected_len > input.len().saturating_mul(44) {
+        return None;
+    }
+    let initial_cap = expected_len
+        .min(input.len().saturating_mul(8))
+        .min(1024 * 1024);
+    let mut out = Vec::with_capacity(initial_cap);
     let mut i = 0usize;
     let n = input.len();
     while i < n {
@@ -710,19 +726,23 @@ pub fn lz_decompress(input: &[u8], expected_len: usize) -> Option<Vec<u8>> {
         i += 1;
         if (token & 0x80) == 0 {
             let lit_len = token as usize;
-            if lit_len == 0 || i + lit_len > n || out.len() + lit_len > expected_len {
+            let lit_end = i.checked_add(lit_len)?;
+            let out_end = out.len().checked_add(lit_len)?;
+            if lit_len == 0 || lit_end > n || out_end > expected_len {
                 return None;
             }
-            out.extend_from_slice(&input[i..i + lit_len]);
-            i += lit_len;
+            out.extend_from_slice(&input[i..lit_end]);
+            i = lit_end;
         } else {
             let mlen = ((token & 0x7F) as usize) + 4;
-            if i + 2 > n {
+            let dist_end = i.checked_add(2)?;
+            if dist_end > n {
                 return None;
             }
             let dist = u16::from_le_bytes([input[i], input[i + 1]]) as usize;
-            i += 2;
-            if dist == 0 || dist > out.len() || out.len() + mlen > expected_len {
+            i = dist_end;
+            let out_end = out.len().checked_add(mlen)?;
+            if dist == 0 || dist > out.len() || out_end > expected_len {
                 return None;
             }
             let start = out.len() - dist;
@@ -767,6 +787,9 @@ pub fn unpack_feed_blob(blob: &[u8]) -> Option<(i64, Vec<u8>)> {
         return None;
     }
     let flags = blob[5];
+    if (flags & !TTFC_FLAG_COMPRESSED) != 0 {
+        return None;
+    }
     let saved_at_ms = i64::from_le_bytes(blob[6..14].try_into().ok()?);
     let raw_len = u32::from_le_bytes(blob[14..18].try_into().ok()?) as usize;
     let expected_crc = u32::from_le_bytes(blob[18..22].try_into().ok()?);
@@ -892,13 +915,17 @@ pub fn rubber_band(offset: f32, max_range: f32) -> f32 {
 
 #[no_mangle]
 pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeVersion(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
-        env.new_string(CORE_VERSION)
-            .map(|s| s.into_raw())
-            .unwrap_or(std::ptr::null_mut())
+        match env.new_string(CORE_VERSION) {
+            Ok(s) => s.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -912,12 +939,19 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let s: String = match env.get_string(&input) {
             Ok(v) => v.into(),
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         let folded = fold_vietnamese_ascii(&s);
-        env.new_string(folded)
-            .map(|out| out.into_raw())
-            .unwrap_or(std::ptr::null_mut())
+        match env.new_string(folded) {
+            Ok(out) => out.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -945,21 +979,29 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let raw_query: String = match env.get_string(&query) {
             Ok(v) => v.into(),
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         let folded_query = fold_vietnamese_ascii(raw_query.trim());
         let words: Vec<&str> = folded_query.split_whitespace().collect();
         let len = match env.get_array_length(&titles) {
             Ok(n) if n >= 0 => n as usize,
-            _ => return std::ptr::null_mut(),
+            _ => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
+        let contexts_len = array_len_or_zero(&mut env, &contexts);
+        let summaries_len = array_len_or_zero(&mut env, &summaries);
+        let extras_len = array_len_or_zero(&mut env, &extras);
         let mut scores: Vec<jint> = Vec::with_capacity(len);
         for i in 0..len {
-            let idx = i as jint;
-            let t = get_jstring_at(&mut env, &titles, idx);
-            let c = get_jstring_at(&mut env, &contexts, idx);
-            let s = get_jstring_at(&mut env, &summaries, idx);
-            let e = get_jstring_at(&mut env, &extras, idx);
+            let t = get_jstring_at(&mut env, &titles, len, i);
+            let c = get_jstring_at(&mut env, &contexts, contexts_len, i);
+            let s = get_jstring_at(&mut env, &summaries, summaries_len, i);
+            let e = get_jstring_at(&mut env, &extras, extras_len, i);
             scores.push(score_settings_entry(&t, &c, &s, &e, &words));
         }
         to_jint_array(&mut env, &scores)
@@ -976,20 +1018,33 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     hide_shorts: jboolean,
 ) -> jintArray {
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
-        let len = match env.get_array_length(&video_ids) {
+        let ids_len = match env.get_array_length(&video_ids) {
             Ok(n) if n >= 0 => n as usize,
-            _ => return std::ptr::null_mut(),
+            _ => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
+        let shorts_len = match env.get_array_length(&is_shorts) {
+            Ok(n) if n >= 0 => n as usize,
+            _ => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        let len = ids_len.min(shorts_len);
         let mut shorts_buf = vec![0u8; len];
-        if env
-            .get_boolean_array_region(&is_shorts, 0, &mut shorts_buf)
-            .is_err()
+        if len > 0
+            && env
+                .get_boolean_array_region(&is_shorts, 0, &mut shorts_buf)
+                .is_err()
         {
+            clear_pending_exception(&mut env);
             return std::ptr::null_mut();
         }
         let mut id_strings: Vec<String> = Vec::with_capacity(len);
         for i in 0..len {
-            id_strings.push(get_jstring_at(&mut env, &video_ids, i as jint));
+            id_strings.push(get_jstring_at(&mut env, &video_ids, ids_len, i));
         }
         let id_refs: Vec<&str> = id_strings.iter().map(|s| s.as_str()).collect();
         let shorts_bool: Vec<bool> = shorts_buf.iter().map(|&b| b != 0).collect();
@@ -1009,7 +1064,10 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let text: String = match env.get_string(&input) {
             Ok(v) => v.into(),
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         let matches = scan_rich_links(&text, include_timestamps != 0);
         to_jint_array(&mut env, &matches)
@@ -1018,8 +1076,30 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeScanRichLinksUtf8(
+    mut env: JNIEnv,
+    _class: JClass,
+    utf8_bytes: JByteArray,
+    include_timestamps: jboolean,
+) -> jintArray {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let bytes = match env.convert_byte_array(&utf8_bytes) {
+            Ok(v) => v,
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let matches = scan_rich_links(&text, include_timestamps != 0);
+        to_jint_array(&mut env, &matches)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativePackFeedBlob(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     saved_at_ms: jlong,
     payload: JByteArray,
@@ -1027,19 +1107,26 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let bytes = match env.convert_byte_array(&payload) {
             Ok(v) => v,
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         let packed = pack_feed_blob(saved_at_ms, &bytes);
-        env.byte_array_from_slice(&packed)
-            .map(|a| a.into_raw())
-            .unwrap_or(std::ptr::null_mut())
+        match env.byte_array_from_slice(&packed) {
+            Ok(a) => a.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
     }))
     .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
 pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeUnpackFeedBlob(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     blob: JByteArray,
     out_saved_at_ms: JLongArray,
@@ -1047,18 +1134,34 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let bytes = match env.convert_byte_array(&blob) {
             Ok(v) => v,
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         let (saved_at_ms, payload) = match unpack_feed_blob(&bytes) {
             Some(v) => v,
             None => return std::ptr::null_mut(),
         };
         if !out_saved_at_ms.is_null() {
-            let _ = env.set_long_array_region(&out_saved_at_ms, 0, &[saved_at_ms]);
+            let out_len = match env.get_array_length(&out_saved_at_ms) {
+                Ok(n) => n,
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    0
+                }
+            };
+            if out_len >= 1 && env.set_long_array_region(&out_saved_at_ms, 0, &[saved_at_ms]).is_err() {
+                clear_pending_exception(&mut env);
+            }
         }
-        env.byte_array_from_slice(&payload)
-            .map(|a| a.into_raw())
-            .unwrap_or(std::ptr::null_mut())
+        match env.byte_array_from_slice(&payload) {
+            Ok(a) => a.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -1072,12 +1175,19 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let id: String = match env.get_string(&video_id) {
             Ok(v) => v.into(),
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         let encoded = encode_create_comment_params(&id);
-        env.new_string(encoded)
-            .map(|s| s.into_raw())
-            .unwrap_or(std::ptr::null_mut())
+        match env.new_string(encoded) {
+            Ok(s) => s.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -1092,36 +1202,52 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let vid: String = match env.get_string(&video_id) {
             Ok(v) => v.into(),
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         let cid: String = match env.get_string(&parent_comment_id) {
             Ok(v) => v.into(),
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         let encoded = encode_create_reply_params(&vid, &cid);
-        env.new_string(encoded)
-            .map(|s| s.into_raw())
-            .unwrap_or(std::ptr::null_mut())
+        match env.new_string(encoded) {
+            Ok(s) => s.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
     }))
     .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
 pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeBuildFoldedSettingsIndex(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     raw_packed: JByteArray,
 ) -> jbyteArray {
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let bytes = match env.convert_byte_array(&raw_packed) {
             Ok(v) => v,
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         match build_folded_settings_index(&bytes) {
-            Some(folded) => env
-                .byte_array_from_slice(&folded)
-                .map(|a| a.into_raw())
-                .unwrap_or(std::ptr::null_mut()),
+            Some(folded) => match env.byte_array_from_slice(&folded) {
+                Ok(a) => a.into_raw(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    std::ptr::null_mut()
+                }
+            },
             None => std::ptr::null_mut(),
         }
     }))
@@ -1138,11 +1264,17 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let bytes = match env.convert_byte_array(&folded_packed) {
             Ok(v) => v,
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         let raw_query: String = match env.get_string(&query) {
             Ok(v) => v.into(),
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         match score_settings_flat(&bytes, &raw_query) {
             Some(scores) => to_jint_array(&mut env, &scores),
@@ -1154,14 +1286,17 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
 
 #[no_mangle]
 pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeFeedFingerprint(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     packed_ids: JByteArray,
 ) -> jlong {
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let bytes = match env.convert_byte_array(&packed_ids) {
             Ok(v) => v,
-            Err(_) => return 0,
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
         };
         feed_fingerprint(&bytes)
     }))
@@ -1179,17 +1314,25 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let bytes = match env.convert_byte_array(&packed_ids) {
             Ok(v) => v,
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         let len = match env.get_array_length(&is_shorts) {
             Ok(n) if n >= 0 => n as usize,
-            _ => return std::ptr::null_mut(),
+            _ => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         let mut shorts_buf = vec![0u8; len];
-        if env
-            .get_boolean_array_region(&is_shorts, 0, &mut shorts_buf)
-            .is_err()
+        if len > 0
+            && env
+                .get_boolean_array_region(&is_shorts, 0, &mut shorts_buf)
+                .is_err()
         {
+            clear_pending_exception(&mut env);
             return std::ptr::null_mut();
         }
         let shorts_bool: Vec<bool> = shorts_buf.iter().map(|&b| b != 0).collect();
@@ -1209,7 +1352,10 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let bytes = match env.convert_byte_array(&packed_texts) {
             Ok(v) => v,
-            Err(_) => return std::ptr::null_mut(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         match scan_rich_links_batch(&bytes, include_timestamps != 0) {
             Some(matches) => to_jint_array(&mut env, &matches),
@@ -1219,29 +1365,64 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     .unwrap_or(std::ptr::null_mut())
 }
 
+fn clear_pending_exception(env: &mut JNIEnv) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
+fn array_len_or_zero(env: &mut JNIEnv, arr: &JObjectArray) -> usize {
+    if arr.is_null() {
+        return 0;
+    }
+    match env.get_array_length(arr) {
+        Ok(n) if n >= 0 => n as usize,
+        _ => {
+            clear_pending_exception(env);
+            0
+        }
+    }
+}
+
 fn to_jint_array(env: &mut JNIEnv, values: &[jint]) -> jintArray {
     match env.new_int_array(values.len() as jint) {
         Ok(arr) => {
             if env.set_int_array_region(&arr, 0, values).is_ok() {
                 arr.into_raw()
             } else {
+                clear_pending_exception(env);
                 std::ptr::null_mut()
             }
         }
-        Err(_) => std::ptr::null_mut(),
+        Err(_) => {
+            clear_pending_exception(env);
+            std::ptr::null_mut()
+        }
     }
 }
 
-fn get_jstring_at(env: &mut JNIEnv, arr: &JObjectArray, idx: jint) -> String {
-    match env.get_object_array_element(arr, idx) {
-        Ok(obj) if !obj.is_null() => {
-            let jstr = JString::from(obj);
-            let res = env.get_string(&jstr).map(String::from).unwrap_or_default();
-            let _ = env.delete_local_ref(jstr);
-            res
-        }
-        _ => String::new(),
+fn get_jstring_at(env: &mut JNIEnv, arr: &JObjectArray, arr_len: usize, idx: usize) -> String {
+    if idx >= arr_len {
+        return String::new();
     }
+    let res = env.with_local_frame(8, |env| -> jni::errors::Result<String> {
+        let obj = env.get_object_array_element(arr, idx as jint)?;
+        if obj.is_null() {
+            return Ok(String::new());
+        }
+        let jstr = JString::from(obj);
+        match env.get_string(&jstr) {
+            Ok(v) => Ok(String::from(v)),
+            Err(_) => {
+                clear_pending_exception(env);
+                Ok(String::new())
+            }
+        }
+    });
+    if res.is_err() {
+        clear_pending_exception(env);
+    }
+    res.unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1414,6 +1595,62 @@ mod tests {
         assert_eq!(out[15], 1);
         assert_eq!(out[16], LINK_TYPE_TIMESTAMP);
         assert_eq!(out[19], 3909);
+    }
+
+    #[test]
+    fn malformed_packed_headers_and_32bit_overflow_return_none_safely() {
+        // Huge count header must be rejected before allocating memory.
+        let huge_count = 0xFFFF_FFFFu32.to_le_bytes();
+        assert!(score_settings_flat(&huge_count, "test").is_none());
+        assert!(score_settings_flat(&huge_count, "").is_none());
+        assert!(build_folded_settings_index(&huge_count).is_none());
+        assert!(scan_rich_links_batch(&huge_count, true).is_none());
+
+        // Huge blen in scan_rich_links_batch that would wrap pos + blen on 32-bit targets.
+        let mut wrap_batch = Vec::new();
+        wrap_batch.extend_from_slice(&1u32.to_le_bytes());
+        wrap_batch.extend_from_slice(&0xFFFF_FFF8u32.to_le_bytes());
+        assert!(scan_rich_links_batch(&wrap_batch, true).is_none());
+    }
+
+    #[test]
+    fn flat_settings_supports_non_ascii_fuzzy_and_combining_only_queries() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        for field in ["Субтитры", "Плеер", "", ""] {
+            let b = field.as_bytes();
+            raw.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            raw.extend_from_slice(b);
+        }
+        let folded = build_folded_settings_index(&raw).expect("fold cyrillic");
+        // 1-char substitution in Cyrillic ("субтитра" vs "субтитры") must fuzzy-match as rank 4.
+        assert_eq!(score_settings_flat(&folded, "субтитра"), Some(vec![4]));
+        // Combining marks only must fold to empty and score -1.
+        assert_eq!(score_settings_flat(&folded, "\u{0301} \u{0301}"), Some(vec![-1]));
+    }
+
+    #[test]
+    fn filter_dedup_flat_does_not_emit_phantom_index_on_trailing_newline_or_empty() {
+        assert_eq!(filter_dedup_flat(b"", &[false, false], false), Vec::<i32>::new());
+        assert_eq!(filter_dedup_flat(b"a\nb\n", &[false, false, false], false), vec![0, 1]);
+    }
+
+    #[test]
+    fn ttfc_rejects_unknown_flags_and_impossible_expansion_ratios() {
+        let mut blob = pack_feed_blob(123456, b"hello world hello world hello world hello world");
+        blob[5] = 0x02; // unknown flag bit
+        assert!(unpack_feed_blob(&blob).is_none());
+
+        // Tiny compressed body claiming 10 MB output -> rejected immediately
+        let mut bomb = Vec::new();
+        bomb.extend_from_slice(TTFC_MAGIC);
+        bomb.push(TTFC_VERSION);
+        bomb.push(TTFC_FLAG_COMPRESSED);
+        bomb.extend_from_slice(&123i64.to_le_bytes());
+        bomb.extend_from_slice(&(10u32 * 1024 * 1024).to_le_bytes());
+        bomb.extend_from_slice(&0u32.to_le_bytes());
+        bomb.extend_from_slice(&[1, b'a']);
+        assert!(unpack_feed_blob(&bomb).is_none());
     }
 
     #[test]

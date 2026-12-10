@@ -27,6 +27,8 @@
 
     <!-- Network-return auto-resume (NetworkResumeHelper) -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 14+ typed foreground service permission for offline download worker -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!-- Make the app installable on non-TV (phone/tablet) devices -->
     <uses-feature
@@ -215,11 +217,36 @@
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.SmarterTube.Mobile" />
 
+        <!-- Strip inherited TV/backup exported components that phones do not use -->
+        <activity
+            android:name="com.liskovsoft.smartyoutubetv2.common.misc.BackupReceiverActivity"
+            tools:node="remove" />
+        <receiver
+            android:name="com.liskovsoft.smartyoutubetv2.common.misc.RemoteControlReceiver"
+            tools:node="remove" />
+        <provider
+            android:name="com.liskovsoft.leanbackassistant.search.VideoContentProvider"
+            android:authorities="org.smarttube"
+            tools:node="remove" />
+        <activity
+            android:name="com.liskovsoft.leanbackassistant.search.SearchableActivity"
+            tools:node="remove" />
+        <receiver
+            android:name="com.liskovsoft.leanbackassistant.channels.UpdateChannelsReceiver"
+            tools:node="remove" />
+
         <!-- Media notification for the player's MediaSession (shade, lockscreen, media
              carousel); also keeps background audio alive. -->
         <service
             android:name="com.liskovsoft.smartyoutubetv2.mobile.notifications.MediaNotificationService"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- WorkManager foreground download worker requires an explicit FGS type on Android 14+. -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
     </application>
 

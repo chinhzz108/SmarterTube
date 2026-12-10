@@ -3,6 +3,9 @@ name: Build Debug APK
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -15,6 +18,7 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
@@ -32,12 +36,32 @@ jobs:
 
       - name: Configure Build Signing
         if: ${{ env.HAS_SIGNING_KEY == 'true' }}
+        env:
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          echo "storePassword=${{ secrets.KEY_STORE_PASSWORD }}" > keystore.properties
-          echo "keyAlias=${{ secrets.ALIAS }}" >> keystore.properties
-          echo "keyPassword=${{ secrets.KEY_PASSWORD }}" >> keystore.properties
-          echo "storeFile=${{ github.workspace }}/key.jks" >> keystore.properties
-          echo "${{ secrets.SIGNING_KEY }}" | base64 --decode > ${{ github.workspace }}/key.jks
+          umask 077
+          printf '%s' "$SIGNING_KEY" | base64 --decode > "${GITHUB_WORKSPACE}/key.jks"
+          python3 - <<'PYEOF'
+          import os
+          from pathlib import Path
+
+          def escape_prop(val: str) -> str:
+              val = val.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+              if val.startswith(" "):
+                  val = "\\" + val
+              return val
+
+          lines = [
+              f"storePassword={escape_prop(os.environ['KEY_STORE_PASSWORD'])}",
+              f"keyAlias={escape_prop(os.environ['ALIAS'])}",
+              f"keyPassword={escape_prop(os.environ['KEY_PASSWORD'])}",
+              f"storeFile={escape_prop(os.environ['GITHUB_WORKSPACE'] + '/key.jks')}",
+          ]
+          Path("keystore.properties").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PYEOF
     
       - name: Grant Gradle permissions
         run: chmod +x gradlew
@@ -52,9 +76,14 @@ jobs:
           name: lint-report
           path: '**/build/reports/lint-results-*.html'
           if-no-files-found: warn
+          overwrite: true
 
       - name: Build with Gradle
         run: ./gradlew clean assembleStbetaRelease
+
+      - name: Clean up signing material
+        if: always()
+        run: rm -f keystore.properties "${GITHUB_WORKSPACE}/key.jks"
 
       - name: VirusTotal Scan
         if: ${{ env.HAS_VT_KEY == 'true' }}
@@ -93,6 +122,7 @@ jobs:
           name: SmartTube_${{ steps.get_version.outputs.VERSION_NAME }}_arm64
           path: ./smarttubetv/build/outputs/apk/stbeta/release/*_arm64-v8a.apk
           if-no-files-found: error
+          overwrite: true
 
       - name: Upload ARMv7 APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -100,6 +130,7 @@ jobs:
           name: SmartTube_${{ steps.get_version.outputs.VERSION_NAME }}_armeabi-v7a
           path: ./smarttubetv/build/outputs/apk/stbeta/release/*_armeabi-v7a.apk
           if-no-files-found: error
+          overwrite: true
 
       - name: Upload Universal APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -107,6 +138,7 @@ jobs:
           name: SmartTube_${{ steps.get_version.outputs.VERSION_NAME }}_universal
           path: ./smarttubetv/build/outputs/apk/stbeta/release/*_universal.apk
           if-no-files-found: error
+          overwrite: true
 
       - name: Upload x86 APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -114,3 +146,4 @@ jobs:
           name: SmartTube_${{ steps.get_version.outputs.VERSION_NAME }}_x86
           path: ./smarttubetv/build/outputs/apk/stbeta/release/*_x86.apk
           if-no-files-found: error
+          overwrite: true
