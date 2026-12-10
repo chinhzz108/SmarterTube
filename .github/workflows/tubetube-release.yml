@@ -1,0 +1,161 @@
+name: TubeTube Release
+
+# Automatically builds, tests, signs, and publishes signed TubeTube Release APKs to GitHub Releases
+# whenever a version tag matching TubeTube's in-app updater scheme (v<semver>+st<upstream>) is pushed.
+#
+# Required repository secrets:
+#   TUBETUBE_KEYSTORE_BASE64  - base64-encoded PKCS12 release keystore (.jks)
+#   TUBETUBE_STORE_PASSWORD   - keystore store password
+#   TUBETUBE_KEY_ALIAS        - signing key alias
+#   TUBETUBE_KEY_PASSWORD     - signing key password
+
+on:
+  push:
+    tags:
+      - 'v*+st*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag matching versionName in smarttubetv/build.gradle (e.g. v1.0.1+st32.93)'
+        required: true
+        type: string
+      whats_new:
+        description: 'Optional bullet list for "## What''s new" shown in the in-app updater'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Resolve release tag & verify versionName
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          IS_PRERELEASE="false"
+          if echo "$TAG" | grep -qE -- '-(alpha|beta|rc)\.'; then
+            IS_PRERELEASE="true"
+          fi
+          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+          GRADLE_VER=$(grep -E 'versionName\s+"v[^"]+\+st[^"]+"' smarttubetv/build.gradle | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "Tag: $TAG | smarttubetv/build.gradle versionName: $GRADLE_VER"
+          if [ "$TAG" != "$GRADLE_VER" ]; then
+            echo "::error::Tag ($TAG) does not match versionName ($GRADLE_VER) in smarttubetv/build.gradle"
+            exit 1
+          fi
+
+      - name: Decode release signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.TUBETUBE_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.TUBETUBE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TUBETUBE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.TUBETUBE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing TUBETUBE_* signing secrets in repository settings"
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > tubetube-release.jks
+          cat > keystore.properties <<EOF
+          storeFile=../tubetube-release.jks
+          storePassword=${STORE_PASS}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASS}
+          EOF
+
+      - name: Run unit tests & build signed Release APKs
+        run: |
+          chmod +x gradlew
+          ./gradlew :smarttubetv:testStmobileDebugUnitTest :smarttubetv:assembleStmobileRelease --no-daemon
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd smarttubetv/build/outputs/apk/stmobile/release
+          sha256sum TubeTube-*.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Build in-app compatible release notes
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          WHATS_NEW: ${{ inputs.whats_new }}
+        run: |
+          DISPLAY_VER="${TAG%%+*}"
+          if [ -n "$WHATS_NEW" ]; then
+            BULLETS="$WHATS_NEW"
+          else
+            PREV_TAG=$(git tag --list 'v*+st*' --sort=-creatordate | grep -v "^${TAG}$" | head -n1 || true)
+            if [ -n "$PREV_TAG" ]; then
+              BULLETS=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" --no-merges | head -n 20)
+            else
+              BULLETS=$(git log -n 10 --pretty=format:"- %s" --no-merges)
+            fi
+          fi
+          cat > release_notes.md <<EOF
+          ## What's new
+
+          ${BULLETS}
+
+          ## Downloads (${DISPLAY_VER})
+
+          - **Most Android phones (64-bit, recommended):** \`TubeTube-*-arm64-v8a.apk\`
+          - **Universal (all devices & emulators):** \`TubeTube-*-universal.apk\`
+          - **Older 32-bit Android phones:** \`TubeTube-*-armeabi-v7a.apk\`
+          - **x86 emulators:** \`TubeTube-*-x86.apk\`
+
+          Updates can also be checked and downloaded directly inside the app via **Settings → About TubeTube → Check for updates**.
+          EOF
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          DISPLAY_VER="${TAG%%+*}"
+          EXTRA_FLAGS=""
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            EXTRA_FLAGS="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              smarttubetv/build/outputs/apk/stmobile/release/TubeTube-*.apk \
+              smarttubetv/build/outputs/apk/stmobile/release/SHA256SUMS.txt \
+              --clobber
+            gh release edit "$TAG" --notes-file release_notes.md
+          else
+            gh release create "$TAG" \
+              --title "TubeTube ${DISPLAY_VER} (Kakashi Edition)" \
+              --notes-file release_notes.md \
+              $EXTRA_FLAGS \
+              smarttubetv/build/outputs/apk/stmobile/release/TubeTube-*.apk \
+              smarttubetv/build/outputs/apk/stmobile/release/SHA256SUMS.txt
+          fi
+
+      - name: Clean up signing material
+        if: always()
+        run: rm -f tubetube-release.jks keystore.properties

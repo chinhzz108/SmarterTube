@@ -49,6 +49,8 @@ android.keystore
 android-upd2.keystore
 # Phone-port release signing — kept local-only; if lost no future release can sign as the same identity
 smartertube-release.jks
+tubetube-release.jks
+*.jks
 keystore.properties
 
 # F-Droid self-hosted repo — committed: config.yml, metadata/, icon.png, README.md.
