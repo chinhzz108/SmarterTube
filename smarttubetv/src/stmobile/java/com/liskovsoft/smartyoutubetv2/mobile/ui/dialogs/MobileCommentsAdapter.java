@@ -143,7 +143,8 @@ public class MobileCommentsAdapter extends RecyclerView.Adapter<MobileCommentsAd
         if (targets.isEmpty()) {
             return;
         }
-        int[] batch = TubeTubeRustBridge.scanRichLinksBatch(texts, includeTs);
+        int[] batch = TubeTubeRustBridge.scanRichLinksBatch(
+                TubeTubeRustBridge.packTextsForBatch(texts), includeTs);
         int cursor = 0;
         for (int idx = 0; idx < targets.size(); idx++) {
             int startCursor = cursor;
