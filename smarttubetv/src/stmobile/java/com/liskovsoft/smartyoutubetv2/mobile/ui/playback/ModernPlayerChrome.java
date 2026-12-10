@@ -1151,8 +1151,8 @@ final class ModernPlayerChrome {
                 if (action instanceof SleepTimerAction) {
                     SleepTimerAction st = (SleepTimerAction) action;
                     PlaybackView player = PlaybackPresenter.instance(mActivity).getPlayer();
-                    Video v = player != null ? player.getVideo() : null;
-                    SleepTimerController.setTimer(mActivity, st.minutesOrMode, v != null ? v.videoId : null);
+                    Video video = player != null ? player.getVideo() : null;
+                    SleepTimerController.setTimer(mActivity, st.minutesOrMode, video != null ? video.videoId : null);
                     closeSheet();
                     Toast.makeText(mActivity,
                             mActivity.getString(R.string.mobile_sleep_timer_set, st.displayLabel),
