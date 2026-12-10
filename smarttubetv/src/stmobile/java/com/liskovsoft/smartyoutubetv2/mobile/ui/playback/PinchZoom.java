@@ -211,6 +211,11 @@ final class PinchZoom {
         return mOrigin;
     }
 
+    /** Show a brief zoom/fill HUD label (shared by pinch and the Fit/Fill chrome toggle). */
+    void showStatus(String text) {
+        showLabel(text);
+    }
+
     private void showLabel(String text) {
         mLabel.setText(text);
         mLabel.setVisibility(View.VISIBLE);

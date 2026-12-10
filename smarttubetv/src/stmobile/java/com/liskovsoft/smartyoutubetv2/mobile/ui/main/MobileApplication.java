@@ -179,6 +179,7 @@ public class MobileApplication extends MainApplication {
         // Must run before the *Once() defaults below: it tells a fresh install from an existing
         // one by whether those one-time flags have been written yet.
         choosePlayerStyleOnce();
+        MobilePlayerStylePrefs.ensurePhoneDefaultsOnce(this);
         keepSystemBarsVisibleOnPhone();
         enableTextureViewForSmoothMotionOnce();
         hideScreenDimmingButtonOnce();
@@ -262,7 +263,7 @@ public class MobileApplication extends MainApplication {
         SharedPreferences prefs = getSharedPreferences("mobile_player_prefs", MODE_PRIVATE);
         boolean existingInstall = prefs.contains("background_sound_defaulted")
                 || prefs.contains("screen_dimming_hidden");
-        MobilePlayerStylePrefs.setStyle(this, existingInstall
+        MobilePlayerStylePrefs.setDefaultStyle(this, existingInstall
                 ? MobilePlayerStylePrefs.Style.CLASSIC
                 : MobilePlayerStylePrefs.Style.MODERN);
     }

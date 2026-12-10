@@ -68,6 +68,9 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        // Clear MotherActivity's FitSystemWindows default so landscape/upright fullscreen renders
+        // truly edge-to-edge without an extra status/cutout letterbox band.
+        getWindow().getDecorView().setFitsSystemWindows(false);
 
         Fragment fragment =
                 getSupportFragmentManager().findFragmentByTag(getString(R.string.playback_tag));
@@ -77,6 +80,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
         applyOrientationForCurrentVideo();
         watchSystemBars();
+        reapplyFullscreen();
         registerBackCallback();
         if (Build.VERSION.SDK_INT >= 34) {
             overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0);
@@ -795,6 +799,15 @@ public class MobilePlaybackActivity extends PlaybackActivity {
                 decor.removeCallbacks(mReassertFullscreen);
                 decor.postDelayed(mReassertFullscreen, REHIDE_DELAY_MS);
             }
+        });
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(decor, (v, insets) -> {
+            if (isFullscreenPlayer() && hasWindowFocus()
+                    && (insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+                    || insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.navigationBars()))) {
+                v.removeCallbacks(mReassertFullscreen);
+                v.postDelayed(mReassertFullscreen, REHIDE_DELAY_MS);
+            }
+            return androidx.core.view.ViewCompat.onApplyWindowInsets(v, insets);
         });
     }
 

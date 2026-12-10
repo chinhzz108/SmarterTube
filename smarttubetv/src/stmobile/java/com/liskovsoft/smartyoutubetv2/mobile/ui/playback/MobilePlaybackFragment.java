@@ -236,8 +236,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private boolean mSwipeEnabled;
     private boolean mHoldSpeedEnabled = true;
     private HoldSpeed mHoldSpeed;
-    // Pinch to zoom in the landscape player (#85): fit <-> fill via the player's resize mode.
+    // Pinch / Fill to zoom in the fullscreen player (#85): fit <-> zoom fill / free pinch.
     private PinchZoom mPinch;
+    private boolean mFillScreen;
     // Set once a pinch changed the resize mode, so leaving the landscape player puts the saved one back.
     // Set while SwipeGestures replays a held touch through the normal path, so it isn't re-captured.
     private boolean mReplayingTouch;
@@ -1101,11 +1102,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
         // Portrait strip: interactive vertical drag — drag down to smoothly minimize into the
         // Mini-Player (following the thumb 1:1), drag up (Modern styles) to enter fullscreen.
-        if (mLayoutState == 1 && handleStripVerticalDrag(event, playerView)) {
+        if (mLayoutState == 1 && !mReplayingTouch && handleStripVerticalDrag(event, playerView)) {
             return true;
         }
 
-        // Pinch to zoom (#85): watches every touch in the landscape player; at the second finger the
+        // Pinch to zoom (#85): watches every touch in the fullscreen player; at the second finger the
         // pinch takes the gesture over and whatever the first finger started is cancelled.
         if (mPinch != null && !mReplayingTouch) {
             if (mPinch.isActive()) {
@@ -1117,19 +1118,32 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             }
         }
 
-        // Landscape swipe gestures (#48 + horizontal seek + center swipe-down to exit fullscreen).
+        // Touch swipe gestures (#48): brightness (left), volume (right), seek (horizontal), exit FS (center).
         if (mSwipe != null && !mReplayingTouch) {
             if (mSwipe.isActive()) {
                 return mSwipe.handle(event, this::replayTouch);
             }
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN && swipeCanStart(event, playerView)) {
-                boolean brightnessAllowed = mSwipeEnabled
+                boolean fullscreen = mLayoutState == 0;
+                boolean volumeAllowed = fullscreen && mSwipeEnabled;
+                boolean brightnessAllowed = fullscreen && mSwipeEnabled
                         && MobilePlayerStylePrefs.isBrightnessSwipeEnabled(requireContext());
                 Activity host = getActivity();
-                Runnable exitFs = host instanceof MobilePlaybackActivity
+                Runnable exitFs = fullscreen && host instanceof MobilePlaybackActivity
                         ? ((MobilePlaybackActivity) host)::toggleFullscreen
                         : null;
-                return mSwipe.start(event, playerView, mSwipeEnabled, brightnessAllowed, exitFs);
+                Runnable onEngaged = () -> {
+                    if (mHoldSpeed != null) {
+                        mHoldSpeed.release();
+                    }
+                    if (isOverlayShown()) {
+                        mForceHideControls = true;
+                        hideControlsOverlay(false);
+                        mForceHideControls = false;
+                    }
+                };
+                return mSwipe.start(event, playerView, volumeAllowed, brightnessAllowed,
+                        true, exitFs, onEngaged);
             }
         }
 
@@ -1248,7 +1262,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 if (!mStripDragging) {
                     // Forgiving human-thumb hysteresis: only abort if clearly horizontal, never on
                     // minor diagonal jitter at the start of a downward thumb sweep!
-                    if (Math.abs(dx) > Math.max(slop * 1.8f, Math.abs(dy) * 1.6f)) {
+                    if (Math.abs(dx) > Math.max(slop * 1.4f, Math.abs(dy) * 1.3f)) {
                         mStripDownInVideo = false;
                         return false;
                     }
@@ -1258,6 +1272,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                         mStripOriginY = event.getRawY();
                         if (mHoldSpeed != null) {
                             mHoldSpeed.release();
+                        }
+                        if (mSwipe != null) {
+                            mSwipe.cancel();
                         }
                         if (isOverlayShown()) {
                             hideControlsOverlay(false);
@@ -1272,6 +1289,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                         mStripOriginY = event.getRawY();
                         if (mHoldSpeed != null) {
                             mHoldSpeed.release();
+                        }
+                        if (mSwipe != null) {
+                            mSwipe.cancel();
                         }
                         dispatchCancelToTree(event);
                     } else {
@@ -1374,15 +1394,28 @@ public class MobilePlaybackFragment extends PlaybackFragment {
      * smoothly across the whole screen (brightness vertical swipe is gated inside SwipeGestures).
      */
     private boolean swipeCanStart(MotionEvent down, View playerView) {
-        if (mLayoutState != 0 || isInPipMode() || isOverlayShown()
-                || getResources().getConfiguration().orientation != Configuration.ORIENTATION_LANDSCAPE) {
+        if ((mLayoutState != 0 && mLayoutState != 1) || isInPipMode()) {
+            return false;
+        }
+        Activity activity = getActivity();
+        if (activity == null) {
             return false;
         }
         float density = getResources().getDisplayMetrics().density;
-        float edgeX = 28 * density;
-        float edgeY = 40 * density;
-        return down.getX() > edgeX && down.getX() < playerView.getWidth() - edgeX
-                && down.getY() > edgeY && down.getY() < playerView.getHeight() - edgeY;
+        float edgeX = 16 * density;
+        float edgeY = 20 * density;
+        int[] loc = new int[2];
+        playerView.getLocationOnScreen(loc);
+        float rx = down.getRawX();
+        float ry = down.getRawY();
+        boolean inBounds = rx > loc[0] + edgeX && rx < loc[0] + playerView.getWidth() - edgeX
+                && ry > loc[1] + edgeY && ry < loc[1] + playerView.getHeight() - edgeY;
+        boolean hitsControl = isOverlayShown() && hitsPlayerControl(
+                activity.getWindow().getDecorView(),
+                rx,
+                ry,
+                Math.max(1, playerView.getWidth() * playerView.getHeight() / 2));
+        return SwipeGesturePolicy.canStartSwipe(mLayoutState == 2, isInPipMode(), inBounds, hitsControl);
     }
 
     private final SwipeGestures.SeekHost mSwipeSeekHost = new SwipeGestures.SeekHost() {
@@ -1393,10 +1426,37 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         }
     };
 
-    /** Pinch to zoom works in the landscape full-screen player, controls showing or not. */
+    /** Pinch to zoom works in the fullscreen player (landscape & upright), controls showing or not. */
     private boolean pinchCanWatch() {
-        return mLayoutState == 0 && !isInPipMode()
-                && getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        return mLayoutState == 0 && !isInPipMode();
+    }
+
+    boolean isFillScreen() {
+        return mFillScreen;
+    }
+
+    void toggleFillScreen() {
+        mFillScreen = !mFillScreen;
+        applyFillResizeMode();
+        if (mPinch != null) {
+            mPinch.showStatus(getString(mFillScreen ? R.string.mobile_zoom_fill : R.string.mobile_zoom_fit));
+        }
+    }
+
+    private void resetFillScreen() {
+        if (mFillScreen) {
+            mFillScreen = false;
+            applyFillResizeMode();
+        }
+    }
+
+    private void applyFillResizeMode() {
+        if (mPinch != null) {
+            mPinch.reset(false);
+        }
+        setResize(mFillScreen
+                ? com.google.android.exoplayer2.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                : com.google.android.exoplayer2.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
     }
 
     /**
@@ -1775,9 +1835,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         // Keyed on the 3-value state (not just the boolean) so a regular<->Shorts switch — both of
         // which are "strip" — still re-applies the new dimension ratio.
         int layoutState = !strip ? 0 : (isShorts ? 2 : 1);
-        // A pinch zoom (#85) belongs to the landscape player only; PIP and the strips show the whole picture.
+        // A pinch / fill zoom (#85) belongs to fullscreen only; PIP and portrait strips show the full frame.
         if (layoutState != 0 || inPip) {
             resetPinchZoom();
+            resetFillScreen();
         }
         // #30: on a portrait screen wider than ~10:16 (tablets, foldables) a full-width 9:16 strip
         // is taller than the screen and the Short gets cropped. Fit it instead: size the strip from
@@ -1869,6 +1930,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             set.setVisibility(R.id.mobile_shorts_nav_bar, View.GONE);
         }
         set.applyTo(mRoot);
+        applyCutoutPadding();
 
         // Non-Shorts: make sure the Leanback control row is visible (a prior Shorts auto-hide
         // may have left it INVISIBLE). In Shorts, setShortsChrome owns the control row.

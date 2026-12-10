@@ -80,6 +80,7 @@ final class ModernPlayerChrome {
     private final ImageButton mCc;
     private final ImageButton mPlayPause;
     private final TextView mTime;
+    private final ImageButton mFill;
     private final ImageButton mFullscreen;
     private final ModernSeekBar mSeek;
     private final View mTopBar;
@@ -134,6 +135,7 @@ final class ModernPlayerChrome {
         mCc = mRoot.findViewById(R.id.modern_cc);
         mPlayPause = mRoot.findViewById(R.id.modern_play_pause);
         mTime = mRoot.findViewById(R.id.modern_time);
+        mFill = mRoot.findViewById(R.id.modern_fill);
         mFullscreen = mRoot.findViewById(R.id.modern_fullscreen);
         mSeek = mRoot.findViewById(R.id.modern_seek);
         mTopBar = mRoot.findViewById(R.id.modern_top_bar);
@@ -183,6 +185,13 @@ final class ModernPlayerChrome {
             }
             update();
         });
+        if (mFill != null) {
+            mFill.setOnClickListener(v -> {
+                mHost.toggleFillScreen();
+                updateFillButton();
+                mHost.tickle();
+            });
+        }
         mFullscreen.setOnClickListener(v -> {
             if (mActivity instanceof MobilePlaybackActivity) {
                 ((MobilePlaybackActivity) mActivity).toggleFullscreen();
@@ -350,12 +359,17 @@ final class ModernPlayerChrome {
         }
     }
 
-    /** Portrait strip vs landscape full screen. */
+    /** Portrait strip vs landscape / upright full screen. */
     void applyOrientation(boolean landscape) {
         mLandscape = landscape;
-        // Portrait keeps the title block's space (it pushes CC/settings to the right) but not its text.
-        mTitleBlock.setVisibility(landscape ? View.VISIBLE : View.INVISIBLE);
-        mActions.setVisibility(landscape ? View.VISIBLE : View.GONE);
+        boolean fullscreen = landscape || mHost.isUprightFullscreen();
+        // Portrait strip keeps the title block's space (it pushes CC/settings to the right) but not its text.
+        mTitleBlock.setVisibility(fullscreen ? View.VISIBLE : View.INVISIBLE);
+        mActions.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
+        if (mFill != null) {
+            mFill.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
+            updateFillButton();
+        }
         int previewWidth = dp(landscape ? PREVIEW_WIDTH_LANDSCAPE_DP : PREVIEW_WIDTH_DP);
         ViewGroup.LayoutParams imageLp = mPreviewImage.getLayoutParams();
         imageLp.width = previewWidth;
@@ -365,7 +379,7 @@ final class ModernPlayerChrome {
         chapterLp.width = previewWidth;
         mPreviewChapter.setLayoutParams(chapterLp);
         applySidePadding();
-        mFullscreen.setImageResource(landscape ? R.drawable.ic_modern_fullscreen_exit : R.drawable.ic_modern_fullscreen);
+        mFullscreen.setImageResource(fullscreen ? R.drawable.ic_modern_fullscreen_exit : R.drawable.ic_modern_fullscreen);
         if (mSheet.getVisibility() == View.VISIBLE) {
             closeSheet();
         }
@@ -378,10 +392,22 @@ final class ModernPlayerChrome {
     }
 
     private void applySidePadding() {
-        // Landscape runs edge to edge, so keep the controls off the edges, and off a notch band there.
-        int left = mLandscape ? Math.max(dp(24), mCutoutBands.left) : 0;
-        int right = mLandscape ? Math.max(dp(24), mCutoutBands.right) : 0;
-        mRoot.setPadding(left, 0, right, 0);
+        // Edge-to-edge fullscreen (landscape or upright): keep controls clear of notches & edge swipes.
+        boolean fullscreen = mLandscape || mHost.isUprightFullscreen();
+        int left = mLandscape ? Math.max(dp(20), mCutoutBands.left) : 0;
+        int right = mLandscape ? Math.max(dp(20), mCutoutBands.right) : 0;
+        int top = fullscreen ? Math.max(dp(mLandscape ? 8 : 28), mCutoutBands.top) : 0;
+        int bottom = fullscreen ? Math.max(dp(mLandscape ? 6 : 16), mCutoutBands.bottom) : 0;
+        mRoot.setPadding(left, top, right, bottom);
+    }
+
+    private void updateFillButton() {
+        if (mFill == null) {
+            return;
+        }
+        boolean filled = mHost.isFillScreen();
+        mFill.setImageResource(filled ? R.drawable.ic_modern_fit : R.drawable.ic_modern_fill);
+        tint(mFill, filled);
     }
 
     void bindVideo(Video video) {
@@ -407,6 +433,7 @@ final class ModernPlayerChrome {
         mCc.setAlpha(isOn(R.id.lb_control_closed_captioning) ? 1f : 0.6f);
         tint(mLike, isOn(R.id.action_thumbs_up));
         tint(mDislike, isOn(R.id.action_thumbs_down));
+        updateFillButton();
     }
 
     // ---- Sheet ---------------------------------------------------------------------------------

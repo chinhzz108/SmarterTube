@@ -1,7 +1,9 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.playback;
 
 import android.app.Activity;
+import android.content.ContentResolver;
 import android.content.Context;
+import android.content.res.Resources;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
@@ -23,13 +25,11 @@ import com.liskovsoft.smartyoutubetv2.tv.R;
 import java.util.Locale;
 
 /**
- * Enhanced Kakashi swipe gestures in the landscape player (#48):
- * - Vertical swipe on the right half: media volume with smooth percentage HUD
- * - Vertical swipe on the left half: window brightness with smooth percentage HUD
- * - Horizontal swipe anywhere (controls hidden): smooth scrub-to-seek with live delta + timestamp HUD
- *
- * Uses zero-jump drag origin (subtracts touch slop on engage), smooth fade/scale HUD transitions,
- * and subtle haptics at 0% / 100% limits or seek commit.
+ * Kakashi touch gesture controller for the phone video player:
+ * - Vertical swipe on the left half (fullscreen): smooth screen brightness with 12-bit OEM scaling
+ * - Vertical swipe on the right half (fullscreen): smooth media volume with percentage HUD
+ * - Horizontal swipe anywhere (portrait or fullscreen): smooth scrub-to-seek with delta + time HUD
+ * - Center downward swipe (fullscreen): exit back cleanly
  */
 final class SwipeGestures {
     /** Re-dispatches an event through the player's normal (non-swipe) touch handling. */
@@ -37,7 +37,7 @@ final class SwipeGestures {
         boolean route(MotionEvent event);
     }
 
-    /** Optional playback seek bridge for horizontal swipe-to-seek in landscape. */
+    /** Playback seek bridge for horizontal swipe-to-seek. */
     interface SeekHost {
         long getPositionMs();
         long getDurationMs();
@@ -50,16 +50,10 @@ final class SwipeGestures {
     private static final int SWIPING_SEEK = 3;
     private static final int SWIPING_EXIT_FS = 4;
 
-    private static final int ZONE_LEFT = 0;
-    private static final int ZONE_CENTER = 1;
-    private static final int ZONE_RIGHT = 2;
-
-    private static final float FULL_RANGE_FRACTION = 0.72f; // 0 -> 100% across 72% of viewport height
+    private static final float FULL_RANGE_FRACTION = 0.56f; // 0 -> 100% across comfortable thumb drag
     private static final float MIN_BRIGHTNESS = 0.01f;
-    private static final int INDICATOR_HIDE_MS = 750;
-    private static final long MAX_HORIZONTAL_SEEK_SPAN_MS = 90_000L;
-    private static final long MIN_HORIZONTAL_SEEK_SPAN_MS = 30_000L;
-    private static final float EXIT_FS_TRIGGER_DP = 56f;
+    private static final int INDICATOR_HIDE_MS = 850;
+    private static final float EXIT_FS_TRIGGER_DP = 52f;
 
     private final Activity mActivity;
     private final AudioManager mAudio;
@@ -73,17 +67,21 @@ final class SwipeGestures {
     private final int mSlop;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mHideIndicator;
+    private final int[] mAreaLoc = new int[2];
 
     private int mState = IDLE;
     private MotionEvent mDown;
-    private int mZone = ZONE_CENTER;
+    private int mZone = SwipeGesturePolicy.ZONE_CENTER;
     private boolean mVolume;
     private boolean mVolumeAllowed = true;
     private boolean mBrightnessAllowed = true;
+    private boolean mHorizontalSeekAllowed = true;
     @Nullable
     private View mAreaView;
     @Nullable
     private Runnable mExitFullscreenAction;
+    @Nullable
+    private Runnable mOnEngaged;
     private float mStartLevel;
     private float mOriginX;
     private float mOriginY;
@@ -108,7 +106,7 @@ final class SwipeGestures {
         mIndicatorLevel = indicator.findViewById(R.id.mobile_swipe_indicator_level);
         mIndicatorValue = indicator.findViewById(R.id.mobile_swipe_indicator_value);
         mSeekHost = seekHost;
-        mSlop = Math.round(ViewConfiguration.get(activity).getScaledTouchSlop() * 1.15f);
+        mSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
         mHideIndicator = () -> KakashiMotion.fadeOut(mIndicator, View.GONE, 200);
     }
 
@@ -117,28 +115,29 @@ final class SwipeGestures {
         return mState != IDLE;
     }
 
-    /** A DOWN in the swipe area: hold it until the gesture shows what it is. */
-    boolean start(MotionEvent down, View area, boolean volumeAllowed, boolean brightnessAllowed,
-                  @Nullable Runnable exitFullscreenAction) {
+    /** A DOWN in the swipe area: hold it briefly until the thumb reveals tap vs swipe direction. */
+    boolean start(MotionEvent down,
+                  View area,
+                  boolean volumeAllowed,
+                  boolean brightnessAllowed,
+                  boolean horizontalSeekAllowed,
+                  @Nullable Runnable exitFullscreenAction,
+                  @Nullable Runnable onEngaged) {
         reset();
         mDown = MotionEvent.obtain(down);
         mAreaView = area;
         mAreaWidth = Math.max(area.getWidth(), 1);
         mAreaHeight = Math.max(area.getHeight(), 1);
-        float xFrac = down.getX() / (float) mAreaWidth;
-        if (xFrac < 0.30f) {
-            mZone = ZONE_LEFT;
-            mVolume = false;
-        } else if (xFrac > 0.70f) {
-            mZone = ZONE_RIGHT;
-            mVolume = true;
-        } else {
-            mZone = ZONE_CENTER;
-            mVolume = false;
-        }
+        area.getLocationOnScreen(mAreaLoc);
+        float localX = down.getRawX() - mAreaLoc[0];
+        float xFrac = Math.max(0f, Math.min(1f, localX / (float) mAreaWidth));
+        mZone = SwipeGesturePolicy.resolveZone(xFrac, exitFullscreenAction != null);
+        mVolume = mZone == SwipeGesturePolicy.ZONE_RIGHT;
         mVolumeAllowed = volumeAllowed;
         mBrightnessAllowed = brightnessAllowed;
+        mHorizontalSeekAllowed = horizontalSeekAllowed;
         mExitFullscreenAction = exitFullscreenAction;
+        mOnEngaged = onEngaged;
         mState = PENDING;
         mHitBoundary = false;
         return true;
@@ -149,16 +148,16 @@ final class SwipeGestures {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_MOVE: {
                 if (mState == SWIPING_LEVEL) {
-                    float delta = (mOriginY - event.getY()) / (mAreaHeight * FULL_RANGE_FRACTION);
+                    float delta = (mOriginY - event.getRawY()) / (mAreaHeight * FULL_RANGE_FRACTION);
                     applyLevel(mStartLevel + delta);
                     return true;
                 }
                 if (mState == SWIPING_SEEK) {
-                    applyHorizontalSeek(event.getX() - mOriginX);
+                    applyHorizontalSeek(event.getRawX() - mOriginX);
                     return true;
                 }
                 if (mState == SWIPING_EXIT_FS) {
-                    float dragY = Math.max(0f, event.getY() - mOriginY);
+                    float dragY = Math.max(0f, event.getRawY() - mOriginY);
                     if (mAreaView != null) {
                         float density = mActivity.getResources().getDisplayMetrics().density;
                         float p = Math.min(1f, dragY / (140f * density));
@@ -173,34 +172,43 @@ final class SwipeGestures {
                 if (mDown == null) {
                     return false;
                 }
-                float dx = Math.abs(event.getX() - mDown.getX());
-                float dy = Math.abs(event.getY() - mDown.getY());
+                float dx = Math.abs(event.getRawX() - mDown.getRawX());
+                float dy = Math.abs(event.getRawY() - mDown.getRawY());
                 if (dy > mSlop && dy > dx * 1.15f) {
-                    boolean downward = event.getY() > mDown.getY();
-                    if (mZone == ZONE_CENTER) {
+                    boolean downward = event.getRawY() > mDown.getRawY();
+                    if (mZone == SwipeGesturePolicy.ZONE_CENTER) {
                         if (downward && mExitFullscreenAction != null) {
+                            engage();
                             mState = SWIPING_EXIT_FS;
-                            mOriginY = event.getY();
+                            mOriginY = event.getRawY();
                             return true;
+                        }
+                        if (mVolumeAllowed || mBrightnessAllowed) {
+                            // Even slight vertical drag near dead center when exit isn't triggered falls
+                            // gracefully to the closer half instead of dropping dead.
+                            float localX = mDown.getRawX() - mAreaLoc[0];
+                            mVolume = localX >= mAreaWidth * 0.5f;
+                            if ((mVolume && mVolumeAllowed) || (!mVolume && mBrightnessAllowed)) {
+                                engageLevel(event);
+                                return true;
+                            }
                         }
                         return replay(event, router);
                     }
-                    if (mZone == ZONE_RIGHT && !mVolumeAllowed) {
+                    if (mZone == SwipeGesturePolicy.ZONE_RIGHT && !mVolumeAllowed) {
                         return replay(event, router);
                     }
-                    if (mZone == ZONE_LEFT && !mBrightnessAllowed) {
+                    if (mZone == SwipeGesturePolicy.ZONE_LEFT && !mBrightnessAllowed) {
                         return replay(event, router);
                     }
-                    mState = SWIPING_LEVEL;
-                    mOriginY = event.getY();
-                    mStartLevel = currentLevel();
-                    showLevelIndicator(mStartLevel);
+                    engageLevel(event);
                     return true;
                 }
-                if (dx > mSlop && dx > dy * 1.25f) {
-                    if (mSeekHost != null && mSeekHost.getDurationMs() > 0) {
+                if (dx > mSlop && dx > dy * 1.15f) {
+                    if (mHorizontalSeekAllowed && mSeekHost != null && mSeekHost.getDurationMs() > 0) {
+                        engage();
                         mState = SWIPING_SEEK;
-                        mOriginX = event.getX();
+                        mOriginX = event.getRawX();
                         mSeekStartMs = mSeekHost.getPositionMs();
                         mSeekDurationMs = mSeekHost.getDurationMs();
                         mSeekTargetMs = mSeekStartMs;
@@ -221,7 +229,7 @@ final class SwipeGestures {
                     long target = mSeekTargetMs;
                     long start = mSeekStartMs;
                     reset();
-                    if (mSeekHost != null && Math.abs(target - start) >= 500L) {
+                    if (mSeekHost != null && Math.abs(target - start) >= 400L) {
                         KakashiMotion.hapticTick(mIndicator);
                         mSeekHost.seekTo(target);
                     }
@@ -229,7 +237,7 @@ final class SwipeGestures {
                     return true;
                 }
                 if (mState == SWIPING_EXIT_FS) {
-                    float dragY = event.getY() - mOriginY;
+                    float dragY = event.getRawY() - mOriginY;
                     float density = mActivity.getResources().getDisplayMetrics().density;
                     Runnable action = mExitFullscreenAction;
                     View area = mAreaView;
@@ -257,7 +265,21 @@ final class SwipeGestures {
         }
     }
 
-    /** Drop a held or swiping gesture without replaying it (e.g. a pinch or 2x hold took over). */
+    private void engage() {
+        if (mOnEngaged != null) {
+            mOnEngaged.run();
+        }
+    }
+
+    private void engageLevel(MotionEvent event) {
+        engage();
+        mState = SWIPING_LEVEL;
+        mOriginY = event.getRawY();
+        mStartLevel = currentLevel();
+        showLevelIndicator(mStartLevel);
+    }
+
+    /** Drop a held or swiping gesture without replaying it (e.g. pinch, 2x hold, or portrait drag took over). */
     void cancel() {
         boolean swiping = mState == SWIPING_LEVEL || mState == SWIPING_SEEK;
         if (mState == SWIPING_EXIT_FS) {
@@ -309,14 +331,29 @@ final class SwipeGestures {
     private float currentLevel() {
         if (mVolume) {
             int max = mAudio != null ? mAudio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) : 0;
-            return max > 0 ? (float) mAudio.getStreamVolume(AudioManager.STREAM_MUSIC) / max : 0f;
+            return max > 0 ? Math.max(0f, Math.min(1f, (float) mAudio.getStreamVolume(AudioManager.STREAM_MUSIC) / max)) : 0f;
         }
         float window = mActivity.getWindow().getAttributes().screenBrightness;
-        if (window >= 0) {
+        if (window >= 0f && window <= 1f) {
             return window;
         }
-        int system = Settings.System.getInt(mActivity.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128);
-        return system / 255f;
+        ContentResolver resolver = mActivity.getContentResolver();
+        float floatSetting = Settings.System.getFloat(resolver, "screen_brightness_float", -1f);
+        int intSetting = Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 128);
+        int maxConfig = readSystemBrightnessMax();
+        return SwipeGesturePolicy.normalizeSystemBrightness(floatSetting, intSetting, maxConfig);
+    }
+
+    private static int readSystemBrightnessMax() {
+        try {
+            Resources sys = Resources.getSystem();
+            int id = sys.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android");
+            if (id != 0) {
+                return sys.getInteger(id);
+            }
+        } catch (Resources.NotFoundException ignored) {
+        }
+        return 255;
     }
 
     private void applyLevel(float level) {
@@ -336,7 +373,6 @@ final class SwipeGestures {
                 if (index != mAudio.getStreamVolume(AudioManager.STREAM_MUSIC)) {
                     mAudio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0);
                 }
-                clamped = max > 0 ? (float) index / max : clamped;
             }
         } else {
             WindowManager.LayoutParams attrs = mActivity.getWindow().getAttributes();
@@ -347,9 +383,8 @@ final class SwipeGestures {
     }
 
     private void applyHorizontalSeek(float dx) {
-        long span = Math.max(MIN_HORIZONTAL_SEEK_SPAN_MS,
-                Math.min(MAX_HORIZONTAL_SEEK_SPAN_MS, mSeekDurationMs / 2L));
-        long deltaMs = Math.round((dx / (float) mAreaWidth) * span);
+        long span = SwipeGesturePolicy.computeSeekSpanMs(mSeekDurationMs);
+        long deltaMs = span > 0 ? Math.round((dx / (float) mAreaWidth) * span) : 0L;
         mSeekTargetMs = Math.max(0L, Math.min(mSeekDurationMs, mSeekStartMs + deltaMs));
         long appliedDeltaSec = (mSeekTargetMs - mSeekStartMs) / 1000L;
 
@@ -359,10 +394,10 @@ final class SwipeGestures {
         mIndicatorLevel.setProgress(mSeekDurationMs > 0
                 ? (int) (100L * mSeekTargetMs / mSeekDurationMs) : 0);
         if (mIndicatorValue != null) {
-            String sign = appliedDeltaSec >= 0 ? "+" : "-";
+            String arrow = appliedDeltaSec >= 0 ? "⏩ +" : "⏪ -";
             long absSec = Math.abs(appliedDeltaSec);
-            String deltaLabel = sign + formatTime(absSec * 1000L);
-            mIndicatorValue.setText(deltaLabel + "  •  " + formatTime(mSeekTargetMs));
+            String deltaLabel = arrow + formatTime(absSec * 1000L);
+            mIndicatorValue.setText(deltaLabel + "  •  " + formatTime(mSeekTargetMs) + " / " + formatTime(mSeekDurationMs));
             mIndicatorValue.setVisibility(View.VISIBLE);
         }
         revealIndicator();
@@ -370,7 +405,7 @@ final class SwipeGestures {
 
     private void showLevelIndicator(float level) {
         mHandler.removeCallbacks(mHideIndicator);
-        int pct = Math.round(level * 100);
+        int pct = Math.round(Math.max(0f, Math.min(1f, level)) * 100);
         mIndicatorIcon.setVisibility(View.VISIBLE);
         mIndicatorIcon.setImageResource(mVolume ? R.drawable.ic_swipe_volume : R.drawable.ic_swipe_brightness);
         mIndicatorLevel.setVisibility(View.VISIBLE);

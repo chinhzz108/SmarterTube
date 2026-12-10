@@ -19,6 +19,8 @@ import android.content.SharedPreferences;
 public final class MobilePlayerStylePrefs {
     private static final String PREFS_NAME = "mobile_player_style_prefs";
     private static final String KEY_STYLE = "style";
+    private static final String KEY_STYLE_USER_CHOSEN = "style_user_chosen";
+    private static final String KEY_MODERN_MIGRATED = "kakashi_modern_migrated_v1";
     private static final String KEY_SWIPE_GESTURES = "swipe_gestures";
     private static final String KEY_SWIPE_BRIGHTNESS = "swipe_brightness";
     private static final String KEY_MINI_PLAYER = "mini_player";
@@ -55,7 +57,40 @@ public final class MobilePlayerStylePrefs {
     }
 
     public static void setStyle(Context context, Style style) {
-        prefs(context).edit().putString(KEY_STYLE, style.name()).apply();
+        prefs(context).edit()
+                .putString(KEY_STYLE, style.name())
+                .putBoolean(KEY_STYLE_USER_CHOSEN, true)
+                .apply();
+    }
+
+    /** Persist initial install default without marking it as an explicit Settings choice. */
+    public static void setDefaultStyle(Context context, Style style) {
+        prefs(context).edit()
+                .putString(KEY_STYLE, style.name())
+                .apply();
+    }
+
+    /**
+     * One-time upgrade so installs that inherited TV Classic (or disabled swipes before Kakashi
+     * Edition) get phone-native Modern controls and touch swipe gestures by default, without
+     * overriding anyone who explicitly picked Classic inside Settings.
+     */
+    public static void ensurePhoneDefaultsOnce(Context context) {
+        SharedPreferences prefs = prefs(context);
+        if (prefs.getBoolean(KEY_MODERN_MIGRATED, false)) {
+            return;
+        }
+        SharedPreferences.Editor editor = prefs.edit().putBoolean(KEY_MODERN_MIGRATED, true);
+        if (!prefs.getBoolean(KEY_STYLE_USER_CHOSEN, false)) {
+            editor.putString(KEY_STYLE, Style.MODERN.name());
+            if (!prefs.contains(KEY_SWIPE_GESTURES)) {
+                editor.putBoolean(KEY_SWIPE_GESTURES, true);
+            }
+            if (!prefs.contains(KEY_SWIPE_BRIGHTNESS)) {
+                editor.putBoolean(KEY_SWIPE_BRIGHTNESS, true);
+            }
+        }
+        editor.apply();
     }
 
     /**
