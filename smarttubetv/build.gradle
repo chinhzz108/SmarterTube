@@ -311,8 +311,9 @@ android {
             // 23759 = v1.0.2+st32.93 (Updated phone-first UI copy and documentation across About, Search,
             //         and README cleanly describing TubeTube as an Android phone video player).
             // 23760 = v1.0.3+st32.93 (Auto-return directly to TubeTube Home after completing browser OAuth sign-in).
-            versionCode 23760
-            versionName "v1.0.3+st32.93"
+            // 23761 = v1.0.4+st32.93 (Automated GitHub Actions release)
+            versionCode 23761
+            versionName "v1.0.4+st32.93"
             def noShortsFlag = rootProject.hasProperty('noShorts') && rootProject.property('noShorts').toString().toBoolean()
             buildConfigField "boolean", "TUBETUBE_NO_SHORTS", noShortsFlag ? "true" : "false"
             // Reproducible builds: override defaultConfig's System.currentTimeMillis() stamp.
