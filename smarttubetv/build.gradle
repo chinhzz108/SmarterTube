@@ -318,8 +318,9 @@ android {
             // 23765 = v1.0.8+st32.93 (Automated GitHub Actions release)
             // 23766 = v1.0.9+st32.93 (Automated GitHub Actions release)
             // 23767 = v1.0.10+st32.93 (Automated GitHub Actions release)
-            versionCode 23767
-            versionName "v1.0.10+st32.93"
+            // 23768 = v1.0.11+st32.93 (Automated GitHub Actions release)
+            versionCode 23768
+            versionName "v1.0.11+st32.93"
             def noShortsFlag = rootProject.hasProperty('noShorts') && rootProject.property('noShorts').toString().toBoolean()
             buildConfigField "boolean", "TUBETUBE_NO_SHORTS", noShortsFlag ? "true" : "false"
             // Reproducible builds: override defaultConfig's System.currentTimeMillis() stamp.
