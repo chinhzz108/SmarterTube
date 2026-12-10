@@ -120,7 +120,7 @@ jobs:
 
           ${BULLETS}
 
-          ## Downloads (${DISPLAY_VER})
+          ## TubeTube (${DISPLAY_VER}) — Android Phone Video Player
 
           - **Most Android phones (64-bit, recommended):** \`TubeTube-*-arm64-v8a.apk\`
           - **Universal (all devices & emulators):** \`TubeTube-*-universal.apk\`
