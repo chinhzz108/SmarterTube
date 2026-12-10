@@ -7,12 +7,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SystemBarInsets;
-import com.liskovsoft.smartyoutubetv2.mobile.update.ApkDownloader;
 import com.liskovsoft.smartyoutubetv2.mobile.update.MobileUpdateChecker;
+import com.liskovsoft.smartyoutubetv2.mobile.update.MobileUpdateFlow;
 import com.liskovsoft.smartyoutubetv2.tv.BuildConfig;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
@@ -82,40 +81,7 @@ public class MobileAboutActivity extends AppCompatActivity {
     }
 
     private void showResult(MobileUpdateChecker.Result result) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-
-        switch (result.status) {
-            case UPDATE_AVAILABLE:
-                builder.setMessage(getString(R.string.mobile_about_update_available, result.latestTag))
-                        .setPositiveButton(R.string.mobile_about_download, (d, w) -> ApkDownloader.download(this, result.assetUrl))
-                        .setNeutralButton(R.string.mobile_about_open_releases,
-                                (d, w) -> openUrl(releaseOrFallback(result.releaseUrl)))
-                        .setNegativeButton(android.R.string.cancel, null);
-                break;
-            case NO_COMPATIBLE_ASSET:
-                builder.setMessage(getString(R.string.mobile_about_no_asset))
-                        .setPositiveButton(R.string.mobile_about_open_releases,
-                                (d, w) -> openUrl(releaseOrFallback(result.releaseUrl)))
-                        .setNegativeButton(android.R.string.cancel, null);
-                break;
-            case ERROR:
-                builder.setMessage(R.string.mobile_about_check_failed)
-                        .setPositiveButton(R.string.mobile_about_open_releases,
-                                (d, w) -> openUrl(getString(R.string.mobile_about_url_releases)))
-                        .setNegativeButton(android.R.string.cancel, null);
-                break;
-            case UP_TO_DATE:
-            default:
-                builder.setMessage(getString(R.string.mobile_about_up_to_date, BuildConfig.VERSION_NAME))
-                        .setPositiveButton(android.R.string.ok, null);
-                break;
-        }
-        builder.show();
-    }
-
-    /** Fall back to the fork releases page when a release has no notes URL. */
-    private String releaseOrFallback(@Nullable String releaseUrl) {
-        return releaseUrl != null ? releaseUrl : getString(R.string.mobile_about_url_releases);
+        MobileUpdateFlow.showResult(this, result);
     }
 
     private void openUrl(String url) {

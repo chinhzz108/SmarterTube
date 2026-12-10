@@ -37,7 +37,7 @@ public final class LaunchUpdateNotices {
     private static final String PREFS_NAME = "mobile_update_notice_prefs";
     private static final String KEY_LAST_SEEN_VERSION = "last_seen_version";
     private static final String KEY_LAST_CHECK_MS = "last_check_ms";
-    private static final long CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000L;
+    private static final long CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000L;
     private static final int SNACKBAR_DURATION_MS = 15_000;
 
     private static boolean sRanThisProcess;
@@ -147,7 +147,8 @@ public final class LaunchUpdateNotices {
                 .setNegativeButton(R.string.mobile_update_later, null);
         if (result.assetUrl != null) {
             // Two buttons only: a third stacks them vertically on phones. About links the releases page.
-            builder.setPositiveButton(R.string.mobile_about_download, (d, w) -> ApkDownloader.download(activity, result.assetUrl));
+            builder.setPositiveButton(R.string.mobile_about_download,
+                    (d, w) -> ApkDownloader.downloadAndInstall(activity, result.assetUrl, result.latestTag));
         } else {
             builder.setPositiveButton(R.string.mobile_about_open_releases, (d, w) -> openUrl(activity, releaseUrl));
         }

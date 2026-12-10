@@ -239,6 +239,15 @@ jobs:
         if: always()
         run: bash .github/scripts/decode-keystore.sh cleanup
 
+      - name: Upload personal noShorts arm64 APK (fast download)
+        uses: actions/upload-artifact@v7
+        with:
+          name: tubetube-personal-noshorts-arm64-${{ github.run_id }}
+          retention-days: 90
+          path: |
+            smarttubetv/build/outputs/apk/stmobile/release/TubeTube-*-arm64-v8a.apk
+          if-no-files-found: error
+
       - name: Upload personal noShorts APKs artifact
         uses: actions/upload-artifact@v7
         with:

@@ -1,33 +1,353 @@
 package com.liskovsoft.smartyoutubetv2.mobile.update;
 
+import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.view.WindowManager;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
+import androidx.core.content.FileProvider;
+
 import com.liskovsoft.sharedutils.mylogger.Log;
+import com.liskovsoft.sharedutils.okhttp.OkHttpManager;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import okhttp3.Call;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
 /**
- * Downloads the update APK with the system {@link DownloadManager} instead of handing the URL to
- * a browser. Browser Custom Tabs (e.g. Brave) can leave the file as a hidden ".pending" download
- * stuck at 100% so the APK never appears. The system downloader always finalises the file and
- * shows a notification that opens the installer when tapped. Needs no extra permission.
- *
- * <p>If the download can't be enqueued, falls back to the old behaviour (open the URL).
+ * 1-tap in-app APK updater:
+ * 1. Streams the ABI-matched release APK directly into the app's private cache directory while
+ *    showing a live progress dialog (percentage + MB/MB + Cancel).
+ * 2. Validates the downloaded APK (complete byte count + ZIP/APK header magic).
+ * 3. Immediately launches Android's native PackageInstaller via FileProvider so the user can tap
+ *    "Update" without hunting in Downloads or notifications.
+ * 4. On Android 8+, guides the user to the per-app "Install unknown apps" toggle if not granted yet
+ *    and keeps a ready "Install now" prompt waiting so no re-download is needed.
  */
 public final class ApkDownloader {
     private static final String TAG = ApkDownloader.class.getSimpleName();
+    private static final String UPDATE_DIR = "updates";
+    private static final int BUFFER_SIZE = 16 * 1024;
+    private static final long PROGRESS_THROTTLE_MS = 120L;
+
+    private static final AtomicBoolean sDownloading = new AtomicBoolean(false);
 
     private ApkDownloader() {
     }
 
+    /** Backwards-compatible entry point. */
     public static void download(Context context, String url) {
-        if (url == null) {
+        downloadAndInstall(context, url, null);
+    }
+
+    /** Downloads {@code url} with in-app progress UI and automatically opens the Android installer. */
+    public static void downloadAndInstall(Context context, String url, @Nullable String versionTag) {
+        if (context == null || url == null || url.trim().isEmpty()) {
             return;
         }
+        if (!(context instanceof Activity)) {
+            fallbackSystemDownload(context, url);
+            return;
+        }
+        Activity activity = (Activity) context;
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            fallbackSystemDownload(context.getApplicationContext(), url);
+            return;
+        }
+        if (!sDownloading.compareAndSet(false, true)) {
+            Toast.makeText(activity, R.string.mobile_update_already_downloading, Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        final Context appCtx = activity.getApplicationContext();
+        final Handler main = new Handler(Looper.getMainLooper());
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicReference<Call> callRef = new AtomicReference<>();
+
+        float density = activity.getResources().getDisplayMetrics().density;
+        int pad = Math.round(22f * density);
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, Math.round(16f * density), pad, Math.round(8f * density));
+
+        ProgressBar progressBar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setIndeterminate(true);
+        progressBar.setMax(100);
+        box.addView(progressBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        TextView statusView = new TextView(activity);
+        statusView.setPadding(0, Math.round(12f * density), 0, 0);
+        statusView.setText(R.string.mobile_update_connecting);
+        box.addView(statusView);
+
+        String title = versionTag != null && !versionTag.isEmpty()
+                ? activity.getString(R.string.mobile_update_downloading_title_ver, ReleaseNotes.displayTag(versionTag))
+                : activity.getString(R.string.mobile_update_downloading_title);
+
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle(title)
+                .setView(box)
+                .setCancelable(false)
+                .setNegativeButton(android.R.string.cancel, (d, w) -> {
+                    cancelled.set(true);
+                    Call activeCall = callRef.get();
+                    if (activeCall != null) {
+                        activeCall.cancel();
+                    }
+                })
+                .create();
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+
+        new Thread(() -> {
+            File targetFile = null;
+            File partFile = null;
+            Exception failure = null;
+            try {
+                File dir = new File(appCtx.getCacheDir(), UPDATE_DIR);
+                if (!dir.exists() && !dir.mkdirs()) {
+                    throw new IOException("Could not create updates cache dir");
+                }
+                cleanupOldFiles(dir);
+
+                String fileName = UpdateInstallPolicy.safeApkFilename(versionTag);
+                targetFile = new File(dir, fileName);
+                partFile = new File(dir, fileName + ".part");
+
+                OkHttpClient client = OkHttpManager.instance(false)
+                        .getClient()
+                        .newBuilder()
+                        .readTimeout(120, TimeUnit.SECONDS)
+                        .followRedirects(true)
+                        .followSslRedirects(true)
+                        .build();
+
+                Request request = new Request.Builder()
+                        .url(url)
+                        .header("Accept", "application/octet-stream")
+                        .build();
+                Call call = client.newCall(request);
+                callRef.set(call);
+
+                try (Response response = call.execute()) {
+                    if (!response.isSuccessful() || response.body() == null) {
+                        throw new IOException("HTTP " + response.code());
+                    }
+                    ResponseBody body = response.body();
+                    long totalBytes = body.contentLength();
+                    byte[] header = new byte[4];
+                    int headerRead = 0;
+                    long bytesWritten = 0L;
+                    long lastUiUpdate = 0L;
+
+                    try (InputStream in = body.byteStream();
+                         FileOutputStream out = new FileOutputStream(partFile)) {
+                        byte[] buf = new byte[BUFFER_SIZE];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            if (cancelled.get()) {
+                                throw new IOException("Cancelled");
+                            }
+                            if (headerRead < 4) {
+                                int copy = Math.min(4 - headerRead, n);
+                                System.arraycopy(buf, 0, header, headerRead, copy);
+                                headerRead += copy;
+                            }
+                            out.write(buf, 0, n);
+                            bytesWritten += n;
+
+                            long now = System.currentTimeMillis();
+                            if (now - lastUiUpdate >= PROGRESS_THROTTLE_MS
+                                    || (totalBytes > 0 && bytesWritten >= totalBytes)) {
+                                lastUiUpdate = now;
+                                final long writtenSnap = bytesWritten;
+                                final long totalSnap = totalBytes;
+                                main.post(() -> {
+                                    if (!dialog.isShowing()) {
+                                        return;
+                                    }
+                                    int pct = UpdateInstallPolicy.computePercent(writtenSnap, totalSnap);
+                                    if (pct >= 0) {
+                                        progressBar.setIndeterminate(false);
+                                        progressBar.setProgress(pct);
+                                    } else {
+                                        progressBar.setIndeterminate(true);
+                                    }
+                                    statusView.setText(UpdateInstallPolicy.formatProgress(writtenSnap, totalSnap));
+                                });
+                            }
+                        }
+                        out.flush();
+                    }
+
+                    if (!UpdateInstallPolicy.isCompleteDownload(bytesWritten, totalBytes)) {
+                        throw new IOException("Incomplete download: " + bytesWritten + " / " + totalBytes);
+                    }
+                    if (!UpdateInstallPolicy.isValidApkMagic(header, headerRead)) {
+                        throw new IOException("Downloaded file is not a valid APK");
+                    }
+                    if (targetFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        targetFile.delete();
+                    }
+                    if (!partFile.renameTo(targetFile)) {
+                        throw new IOException("Failed to finalize downloaded APK");
+                    }
+                }
+            } catch (Exception e) {
+                failure = e;
+                if (partFile != null && partFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                }
+            } finally {
+                sDownloading.set(false);
+            }
+
+            final File readyApk = targetFile;
+            final Exception err = failure;
+            main.post(() -> {
+                safeDismiss(dialog);
+                if (cancelled.get()) {
+                    return;
+                }
+                if (err != null || readyApk == null || !readyApk.exists()) {
+                    Log.e(TAG, "In-app APK download failed: %s", err != null ? err.getMessage() : "missing file");
+                    showDownloadFailedDialog(activity, url, versionTag);
+                    return;
+                }
+                promptOrLaunchInstaller(activity, readyApk, versionTag);
+            });
+        }, "TubeTubeApkUpdater").start();
+    }
+
+    /** Launches Android's APK installer immediately, or guides unknown-sources permission on API 26+. */
+    static void promptOrLaunchInstaller(Activity activity, File apkFile, @Nullable String versionTag) {
+        Context appCtx = activity.getApplicationContext();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !appCtx.getPackageManager().canRequestPackageInstalls()) {
+            if (activity.isFinishing() || activity.isDestroyed()) {
+                return;
+            }
+            new AlertDialog.Builder(activity)
+                    .setTitle(R.string.mobile_update_permission_title)
+                    .setMessage(R.string.mobile_update_permission_message)
+                    .setPositiveButton(R.string.mobile_update_open_permission, (d, w) -> {
+                        try {
+                            Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + appCtx.getPackageName()));
+                            activity.startActivity(perm);
+                        } catch (Exception e) {
+                            Log.e(TAG, "Could not open unknown sources settings: %s", e.getMessage());
+                        }
+                        showInstallReadyDialog(activity, apkFile, versionTag);
+                    })
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
+            return;
+        }
+        launchInstaller(activity, apkFile);
+    }
+
+    /** Keeps a 1-tap Install prompt waiting once the user returns from Unknown Sources Settings. */
+    private static void showInstallReadyDialog(Activity activity, File apkFile, @Nullable String versionTag) {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        String label = versionTag != null && !versionTag.isEmpty()
+                ? ReleaseNotes.displayTag(versionTag) : "";
+        new AlertDialog.Builder(activity)
+                .setTitle(R.string.mobile_update_ready_title)
+                .setMessage(activity.getString(R.string.mobile_update_ready_message, label))
+                .setPositiveButton(R.string.mobile_update_install_now,
+                        (d, w) -> promptOrLaunchInstaller(activity, apkFile, versionTag))
+                .setNegativeButton(R.string.mobile_update_later, null)
+                .show();
+    }
+
+    private static void launchInstaller(Context context, File apkFile) {
+        try {
+            Context appCtx = context.getApplicationContext();
+            Uri contentUri = FileProvider.getUriForFile(
+                    appCtx,
+                    UpdateInstallPolicy.fileProviderAuthority(appCtx.getPackageName()),
+                    apkFile);
+            Intent install = new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(contentUri, "application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(install);
+        } catch (Exception e) {
+            Log.e(TAG, "PackageInstaller launch failed: %s", e.getMessage());
+            Toast.makeText(context, R.string.mobile_update_install_failed, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static void showDownloadFailedDialog(Activity activity, String url, @Nullable String versionTag) {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        new AlertDialog.Builder(activity)
+                .setTitle(R.string.mobile_update_download_failed_title)
+                .setMessage(R.string.mobile_update_download_failed_message)
+                .setPositiveButton(R.string.mobile_update_retry,
+                        (d, w) -> downloadAndInstall(activity, url, versionTag))
+                .setNeutralButton(R.string.mobile_about_download_external,
+                        (d, w) -> fallbackSystemDownload(activity, url))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private static void cleanupOldFiles(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File f : files) {
+            if (f != null && f.isFile()) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
+    }
+
+    private static void safeDismiss(AlertDialog dialog) {
+        try {
+            if (dialog.isShowing()) {
+                dialog.dismiss();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Fallback to Android DownloadManager / browser if direct in-app stream fails or has no Activity. */
+    private static void fallbackSystemDownload(Context context, String url) {
         try {
             DownloadManager dm = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
             if (dm == null) {

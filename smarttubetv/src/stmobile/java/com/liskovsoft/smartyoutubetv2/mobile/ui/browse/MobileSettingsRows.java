@@ -22,6 +22,9 @@ import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileNotificationPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobilePlayerStylePrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileShortsPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileThemePrefs;
+import com.liskovsoft.smartyoutubetv2.mobile.update.MobileUpdateFlow;
+import com.liskovsoft.smartyoutubetv2.mobile.update.ReleaseNotes;
+import com.liskovsoft.smartyoutubetv2.tv.BuildConfig;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import java.util.ArrayList;
@@ -118,6 +121,11 @@ final class MobileSettingsRows {
                         () -> context.startActivity(new Intent(context, MobileOfflineActivity.class)),
                         R.drawable.ic_modern_save));
             }
+            items.add(new SettingsItem(
+                    context.getString(R.string.mobile_settings_check_updates,
+                            ReleaseNotes.displayTag(BuildConfig.VERSION_NAME)),
+                    () -> MobileUpdateFlow.checkInteractive(context, null),
+                    R.drawable.ic_modern_save));
             items.add(new SettingsItem(
                     context.getString(R.string.mobile_about_drawer_entry),
                     () -> context.startActivity(new Intent(context, MobileAboutActivity.class)),
