@@ -274,7 +274,7 @@ public final class MobileCommentComposer {
         }
     }
 
-    /** Fast zero-regex JSON string-field extractor (handles \uXXXX & skips non-string values). */
+    /** Fast zero-regex JSON string-field extractor (handles unicode escapes and skips non-string values). */
     static String extractJsonStringField(@Nullable String json, @NonNull String key) {
         if (json == null || json.isEmpty()) {
             return null;
