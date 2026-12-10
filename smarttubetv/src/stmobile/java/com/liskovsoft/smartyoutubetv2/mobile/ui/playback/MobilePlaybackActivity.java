@@ -3,6 +3,9 @@ package com.liskovsoft.smartyoutubetv2.mobile.ui.playback;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Log;
@@ -54,8 +57,17 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     private final Runnable mReassertFullscreen = this::reassertFullscreen;
 
     @Override
+    protected void initTheme() {
+        super.initTheme();
+        // Last setTheme in the super.onCreate chain so PlaybackActivity's opaque player theme
+        // does not clobber our transparent windowBackground (needed for live Home reveal on drag).
+        setTheme(R.style.Theme_TubeTube_Player);
+    }
+
+    @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
 
         Fragment fragment =
                 getSupportFragmentManager().findFragmentByTag(getString(R.string.playback_tag));
@@ -66,6 +78,9 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         applyOrientationForCurrentVideo();
         watchSystemBars();
         registerBackCallback();
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0);
+        }
     }
 
     @Override
@@ -201,14 +216,17 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     private void minimiseWithVelocity(float velocityY) {
         if (mSlidingDown) {
-            return; // a second Back during the slide
+            return; // a second Back or release during the glide
         }
+        // Reveal live Home behind us (API 30+) and show the Mini-Player bar immediately on Home
+        // BEFORE the video finishes gliding down onto it — zero black screen, zero double jump!
+        beginInteractiveMinimize();
         MiniPlayerState.setMinimised(true);
         if (mMobileFragment != null) {
             mMobileFragment.blockEngine(true);
         }
         getViewManager().removeTop(this);
-        slideDownWithVelocity(velocityY, () -> {
+        glideMinimizeToMiniPlayer(velocityY, () -> {
             boolean moved = MiniPlayerTasks.bringBrowseForward(this);
             Log.d(TAG_MINI, "minimise(): fragment=" + (mMobileFragment != null) + " browseTaskMoved=" + moved
                     + (moved ? "" : " -> starting Home"));
@@ -219,91 +237,302 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         });
     }
 
-    private static final long SLIDE_MS = 230;
+    private static final long MINIMIZE_GLIDE_MS = 165;
     private boolean mSlidingDown;
     private boolean mSlideUpPending;
+    private boolean mTranslucentActive;
 
-    /**
-     * Content container used for slide-down/slide-up player transitions. Animating android.R.id.content
-     * instead of DecorView keeps Android system bars rock-solid during drag and prevents Android 14/15
-     * from dropping ViewPropertyAnimator frames when resuming a parked task from Mini-Player.
-     */
+    /** Enables dynamic translucency on API 30+ so the live Home screen shows behind the dragging video. */
+    private void setWindowTranslucent(boolean translucent) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || mTranslucentActive == translucent) {
+            return;
+        }
+        try {
+            boolean ok = setTranslucent(translucent);
+            mTranslucentActive = translucent && ok;
+            Log.d(TAG_MINI, "setTranslucent(" + translucent + ") -> " + ok);
+        } catch (RuntimeException ignored) {
+            mTranslucentActive = false;
+        }
+    }
+
+    /** Content container fallback used for slide helpers. */
     public View getSlideTarget() {
         View content = findViewById(android.R.id.content);
         return content != null ? content : getWindow().getDecorView();
     }
 
+    private View getVideoSurfaceContainer() {
+        if (mMobileFragment != null && mMobileFragment.getView() != null) {
+            return mMobileFragment.getView();
+        }
+        return findViewById(R.id.playback_controls_fragment);
+    }
+
+    /** Called the instant a downward drag engages on the portrait video or title header. */
+    public void beginInteractiveMinimize() {
+        setWindowTranslucent(true);
+        View video = getVideoSurfaceContainer();
+        View panel = findViewById(R.id.mobile_below_video_panel);
+        View nav = findViewById(R.id.mobile_shorts_nav_bar);
+        View chrome = findViewById(R.id.mobile_modern_chrome);
+        if (video != null) video.animate().cancel();
+        if (panel != null) panel.animate().cancel();
+        if (nav != null) nav.animate().cancel();
+        if (chrome != null) chrome.animate().cancel();
+    }
+
     /**
-     * Slides the player smoothly off screen from its current translationY (supports both Back press
-     * from 0 and interactive swipe-down continuation), then runs {@code then}.
+     * Live 1:1 finger-tracking YouTube-style morph:
+     * - Below-video details & player bottom bar melt away rapidly so live Home shines through
+     * - Root dark backdrop fades cleanly to transparent
+     * - GPU TextureView video shrinks smoothly toward the bottom-left Mini-Player dock
      */
-    private void slideDownWithVelocity(float velocityY, Runnable then) {
-        View target = getSlideTarget();
-        int height = target.getHeight();
-        if (height <= 0 || mSlidingDown) {
+    public void updateInteractiveMinimize(float dragY) {
+        View root = findViewById(R.id.mobile_playback_root);
+        View video = getVideoSurfaceContainer();
+        if (root == null || video == null) {
+            return;
+        }
+        float density = getResources().getDisplayMetrics().density;
+        float h = Math.max(root.getHeight(), 1);
+        float clamped = Math.max(0f, dragY);
+        float progress = Math.min(1f, clamped / (h * 0.48f));
+
+        // 1. Fade dark backdrop smoothly so Home appears live behind the dragging video.
+        int bgAlpha = Math.round(255f * (float) Math.pow(1f - progress, 1.45f));
+        root.setBackgroundColor(Color.argb(Math.max(0, Math.min(255, bgAlpha)), 11, 15, 21));
+
+        // 2. Melt below-video panel, nav bar, and modern controls away early in the drag.
+        float panelAlpha = Math.max(0f, 1f - progress * 2.4f);
+        View panel = findViewById(R.id.mobile_below_video_panel);
+        if (panel != null) {
+            panel.setAlpha(panelAlpha);
+            panel.setTranslationY(clamped * 0.28f);
+        }
+        View nav = findViewById(R.id.mobile_shorts_nav_bar);
+        if (nav != null) {
+            nav.setAlpha(panelAlpha);
+            nav.setTranslationY(clamped * 0.28f);
+        }
+        View chrome = findViewById(R.id.mobile_modern_chrome);
+        if (chrome != null) {
+            chrome.setAlpha(panelAlpha);
+        }
+
+        // 3. Shrink & glide the live TextureView video smoothly toward the bottom Mini-Player slot.
+        float scale = 1f - 0.36f * progress;
+        video.setPivotX(video.getWidth() * 0.20f);
+        video.setPivotY(0f);
+        video.setScaleX(scale);
+        video.setScaleY(scale);
+        video.setTranslationY(clamped * 0.88f);
+        video.setAlpha(1f);
+        if (progress > 0.03f) {
+            KakashiMotion.clipRounded(video, 12f * progress);
+        }
+    }
+
+    /** Springs back smoothly to full portrait playback if the user cancels the downward drag. */
+    public void cancelInteractiveMinimize() {
+        View root = findViewById(R.id.mobile_playback_root);
+        View video = getVideoSurfaceContainer();
+        View panel = findViewById(R.id.mobile_below_video_panel);
+        View nav = findViewById(R.id.mobile_shorts_nav_bar);
+        View chrome = findViewById(R.id.mobile_modern_chrome);
+        if (root != null) {
+            root.setBackgroundColor(Color.BLACK);
+        }
+        if (panel != null) {
+            panel.animate().alpha(1f).translationY(0f).setDuration(165)
+                    .setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
+        }
+        if (nav != null) {
+            nav.animate().alpha(1f).translationY(0f).setDuration(165)
+                    .setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
+        }
+        if (chrome != null) {
+            chrome.animate().alpha(1f).setDuration(140).start();
+        }
+        if (video != null) {
+            video.animate()
+                    .translationY(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(175)
+                    .setInterpolator(KakashiMotion.SMOOTH_DECEL)
+                    .withEndAction(() -> {
+                        KakashiMotion.clipRounded(video, 0f);
+                        setWindowTranslucent(false);
+                    })
+                    .start();
+        } else {
+            setWindowTranslucent(false);
+        }
+    }
+
+    /**
+     * Completes the single-stage glide straight onto the already-visible Mini-Player bar on Home
+     * (used for both swipe-down release and Back button minimize).
+     */
+    private void glideMinimizeToMiniPlayer(float velocityY, Runnable then) {
+        View root = findViewById(R.id.mobile_playback_root);
+        View video = getVideoSurfaceContainer();
+        if (root == null || video == null || root.getHeight() <= 0 || mSlidingDown) {
             then.run();
             return;
         }
         mSlidingDown = true;
-        float currentY = target.getTranslationY();
-        long dur = velocityY > 200f
-                ? KakashiMotion.computeFlingDurationMs(Math.max(0f, height - currentY), velocityY, 120, 230)
-                : SLIDE_MS;
-        target.animate().cancel();
-        target.animate()
-                .translationY(height)
-                .alpha(0.6f)
+        float density = getResources().getDisplayMetrics().density;
+        float rootH = root.getHeight();
+        // Target right over the docked Mini-Player bar (just above the 60dp Home bottom nav).
+        float targetY = Math.max(0f, rootH - (132f * density) - video.getTop());
+        float currentY = video.getTranslationY();
+        float remaining = Math.max(0f, targetY - currentY);
+        long dur = velocityY > 250f
+                ? KakashiMotion.computeFlingDurationMs(remaining, velocityY, 95, 155)
+                : MINIMIZE_GLIDE_MS;
+
+        // Clear backdrop immediately so Home + live Mini-Player bar sit directly underneath.
+        root.setBackgroundColor(Color.TRANSPARENT);
+        View panel = findViewById(R.id.mobile_below_video_panel);
+        if (panel != null) {
+            panel.animate().alpha(0f).translationY(panel.getTranslationY() + 36f * density)
+                    .setDuration(Math.min(110, dur)).start();
+        }
+        View nav = findViewById(R.id.mobile_shorts_nav_bar);
+        if (nav != null) {
+            nav.animate().alpha(0f).setDuration(Math.min(100, dur)).start();
+        }
+        View chrome = findViewById(R.id.mobile_modern_chrome);
+        if (chrome != null) {
+            chrome.animate().alpha(0f).setDuration(80).start();
+        }
+
+        video.setPivotX(video.getWidth() * 0.18f);
+        video.setPivotY(0f);
+        video.animate().cancel();
+        video.animate()
+                .translationY(targetY)
+                .scaleX(0.42f)
+                .scaleY(0.42f)
+                .alpha(0f)
                 .setDuration(dur)
                 .setInterpolator(KakashiMotion.DECEL_QUINT)
                 .withEndAction(() -> {
                     mSlidingDown = false;
-                    target.setAlpha(1f);
                     then.run();
-                }).start();
+                })
+                .start();
     }
 
-    /** Play the entry slide-up once, when the bar asked to expand (see onNewIntent / onResume). */
+    /** Fallback close glide when Mini-Player is disabled or player hasn't initialized yet. */
+    private void slideDownWithVelocity(float velocityY, Runnable then) {
+        beginInteractiveMinimize();
+        glideMinimizeToMiniPlayer(velocityY, then);
+    }
+
+    /** Play the smooth translucent rise-up once, when expanding back from the Mini-Player bar. */
     private void slideUpIfRequested() {
+        resetVisualStateOnly();
+        if (!mSlideUpPending) {
+            setWindowTranslucent(false);
+            return;
+        }
+        mSlideUpPending = false;
+        View root = findViewById(R.id.mobile_playback_root);
+        View video = getVideoSurfaceContainer();
+        View panel = findViewById(R.id.mobile_below_video_panel);
+        View nav = findViewById(R.id.mobile_shorts_nav_bar);
+        if (root == null || video == null) {
+            setWindowTranslucent(false);
+            return;
+        }
+        setWindowTranslucent(true);
+        root.post(() -> {
+            int h = root.getHeight();
+            if (h <= 0) {
+                resetVisualStateOnly();
+                setWindowTranslucent(false);
+                return;
+            }
+            root.setBackgroundColor(Color.argb(180, 11, 15, 21));
+            video.setPivotX(video.getWidth() * 0.25f);
+            video.setPivotY(0f);
+            video.setTranslationY(h * 0.26f);
+            video.setScaleX(0.86f);
+            video.setScaleY(0.86f);
+            video.setAlpha(0.75f);
+            if (panel != null) {
+                panel.setAlpha(0f);
+                panel.setTranslationY(h * 0.10f);
+                panel.animate().alpha(1f).translationY(0f).setDuration(190)
+                        .setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
+            }
+            if (nav != null) {
+                nav.setAlpha(0f);
+                nav.animate().alpha(1f).setDuration(190).start();
+            }
+            video.animate()
+                    .translationY(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(190)
+                    .setInterpolator(KakashiMotion.SMOOTH_DECEL)
+                    .withEndAction(() -> {
+                        resetVisualStateOnly();
+                        setWindowTranslucent(false);
+                    })
+                    .start();
+        });
+    }
+
+    private void resetVisualStateOnly() {
         View target = getSlideTarget();
-        target.animate().cancel();
-        target.setAlpha(1f);
-        target.setScaleX(1f);
-        target.setScaleY(1f);
-        if (mSlideUpPending) {
-            mSlideUpPending = false;
+        if (target != null) {
+            target.animate().cancel();
             target.setTranslationY(0f);
-            target.post(() -> {
-                int h = target.getHeight();
-                if (h <= 0) {
-                    target.setTranslationY(0f);
-                    target.setAlpha(1f);
-                    return;
-                }
-                target.setTranslationY(h * 0.28f);
-                target.setAlpha(0.85f);
-                target.animate()
-                        .translationY(0f)
-                        .alpha(1f)
-                        .setDuration(220)
-                        .setInterpolator(KakashiMotion.SMOOTH_DECEL)
-                        .withEndAction(() -> {
-                            target.setTranslationY(0f);
-                            target.setAlpha(1f);
-                        })
-                        .start();
-            });
-        } else {
-            target.setTranslationY(0f);
+            target.setScaleX(1f);
+            target.setScaleY(1f);
+            target.setAlpha(1f);
+        }
+        View root = findViewById(R.id.mobile_playback_root);
+        if (root != null) {
+            root.setBackgroundColor(Color.BLACK);
+        }
+        View video = getVideoSurfaceContainer();
+        if (video != null) {
+            video.animate().cancel();
+            video.setTranslationY(0f);
+            video.setScaleX(1f);
+            video.setScaleY(1f);
+            video.setAlpha(1f);
+            KakashiMotion.clipRounded(video, 0f);
+        }
+        View panel = findViewById(R.id.mobile_below_video_panel);
+        if (panel != null) {
+            panel.animate().cancel();
+            panel.setTranslationY(0f);
+            panel.setAlpha(1f);
+        }
+        View nav = findViewById(R.id.mobile_shorts_nav_bar);
+        if (nav != null) {
+            nav.animate().cancel();
+            nav.setTranslationY(0f);
+            nav.setAlpha(1f);
+        }
+        View chrome = findViewById(R.id.mobile_modern_chrome);
+        if (chrome != null) {
+            chrome.animate().cancel();
+            chrome.setAlpha(1f);
         }
     }
 
     private void resetSlide() {
-        View target = getSlideTarget();
-        target.animate().cancel();
-        target.setTranslationY(0f);
-        target.setScaleX(1f);
-        target.setScaleY(1f);
-        target.setAlpha(1f);
+        resetVisualStateOnly();
+        setWindowTranslucent(false);
         mSlidingDown = false;
     }
 
@@ -610,6 +839,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        mSlidingDown = false;
         MiniPlayerState.setMinimised(false); // expanded (bar tap, notification, new video)
         slideUpIfRequested();
         reapplyFullscreen();

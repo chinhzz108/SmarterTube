@@ -22,10 +22,11 @@ public final class SwipePhysicsPolicy {
     private static final float PAGE_FLING_VELOCITY_DP = 520f;
     private static final float PAGE_FLING_MIN_DRAG_DP = 18f;
 
-    private static final float VIDEO_FULLSCREEN_MAX_DP = 72f;
-    private static final float VIDEO_MINIMIZE_MAX_DP = 88f;
-    private static final float VIDEO_FLING_VELOCITY_DP = 580f;
-    private static final float VIDEO_FLING_MIN_DRAG_DP = 22f;
+    private static final float VIDEO_FULLSCREEN_MAX_DP = 68f;
+    private static final float VIDEO_MINIMIZE_MAX_DP = 56f;
+    private static final float VIDEO_FLING_VELOCITY_DP = 380f;
+    private static final float VIDEO_FLING_MIN_DRAG_DP = 14f;
+    private static final float VIDEO_CANCEL_UP_FLING_DP = 650f;
 
     private static final float SHEET_DISMISS_MAX_DP = 96f;
     private static final float SHEET_FLING_VELOCITY_DP = 620f;
@@ -79,15 +80,19 @@ public final class SwipePhysicsPolicy {
         if (videoHeight <= 0 || density <= 0f) {
             return VIDEO_DRAG_NONE;
         }
-        float upThresh = Math.min(videoHeight * 0.24f, VIDEO_FULLSCREEN_MAX_DP * density);
-        float downThresh = Math.min(videoHeight * 0.30f, VIDEO_MINIMIZE_MAX_DP * density);
+        float upThresh = Math.min(videoHeight * 0.22f, VIDEO_FULLSCREEN_MAX_DP * density);
+        float downThresh = Math.min(videoHeight * 0.22f, VIDEO_MINIMIZE_MAX_DP * density);
         float velThresh = VIDEO_FLING_VELOCITY_DP * density;
         float minFlingDrag = VIDEO_FLING_MIN_DRAG_DP * density;
+        float cancelUpFling = VIDEO_CANCEL_UP_FLING_DP * density;
 
         if (-dragDy > upThresh || (velocityY < -velThresh && -dragDy > minFlingDrag)) {
             return VIDEO_DRAG_FULLSCREEN;
         }
-        if (dragDy > downThresh || (velocityY > velThresh && dragDy > minFlingDrag)) {
+        // Commit minimize on any deliberate downward drag past threshold (ignoring minor upward
+        // thumb-lift wobble unless the user explicitly flicked strongly back upward) or quick flick.
+        if ((dragDy > downThresh && velocityY > -cancelUpFling)
+                || (velocityY > velThresh && dragDy > minFlingDrag)) {
             return VIDEO_DRAG_MINIMIZE;
         }
         return VIDEO_DRAG_NONE;

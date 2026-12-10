@@ -1151,15 +1151,54 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private float mStripDownY;
     private float mStripOriginY;
     private boolean mStripDownInVideo;
+    private boolean mStripAllowUp;
     private boolean mStripDragging;
     private int mStripDragDir; // +1 = down (minimize), -1 = up (fullscreen)
     private VelocityTracker mStripVelocity;
 
+    /** True only when the touch starts directly on a seek bar (horizontal scrubbing). */
+    private boolean hitsSeekBar(View root, float rawX, float rawY) {
+        if (root == null || root.getVisibility() != View.VISIBLE || root.getAlpha() == 0f
+                || !viewContainsRaw(root, rawX, rawY)) {
+            return false;
+        }
+        if (root instanceof ModernSeekBar || root instanceof android.widget.SeekBar) {
+            return true;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (hitsSeekBar(g.getChildAt(i), rawX, rawY)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** True if the touch starts on the video header (title / info / channel row) right below video. */
+    private boolean hitsPortraitHeader(Activity activity, float rawX, float rawY) {
+        int[] headerIds = {
+                R.id.mobile_video_title_row,
+                R.id.mobile_video_info,
+                R.id.mobile_video_channel_row
+        };
+        for (int id : headerIds) {
+            View v = activity.findViewById(id);
+            if (v != null && v.getVisibility() == View.VISIBLE && viewContainsRaw(v, rawX, rawY)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
-     * Interactive portrait video drag:
-     * - Drag DOWN on the 16:9 video -> whole player follows thumb with soft scale/fade -> releases smoothly into Mini-Player
-     * - Drag UP on the 16:9 video (Modern styles) -> subtle lift -> releases smoothly into Fullscreen
-     * Never steals taps, double-taps, seek bar scrubs, or button presses.
+     * Zero-miss YouTube-style interactive portrait drag:
+     * - Drag DOWN starting anywhere on the 16:9 video (even over Play/Pause!) OR on the title/channel
+     *   header -> immediately reveals live Home behind the shrinking TextureView video -> releases
+     *   cleanly into the docked Kakashi Mini-Player with zero double-transition stutter!
+     * - Drag UP on the 16:9 video (Modern styles) -> subtle lift -> enters Fullscreen.
+     * Only the seek bar blocks drag-down so horizontal scrubbing stays crisp; normal taps still click.
      */
     private boolean handleStripVerticalDrag(MotionEvent event, View playerView) {
         Activity activity = getActivity();
@@ -1167,6 +1206,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             return false;
         }
         float density = getResources().getDisplayMetrics().density;
+        int slop = mDragThresholdPx > 0
+                ? mDragThresholdPx
+                : ViewConfiguration.get(activity).getScaledTouchSlop();
+
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
                 if (mStripVelocity != null) {
@@ -1177,13 +1220,14 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 mStripDownY = event.getRawY();
                 mStripDragging = false;
                 mStripDragDir = 0;
-                boolean inVideo = !isInPipMode() && event.getY() <= playerView.getBottom();
-                // Don't hijack drag gestures starting directly on visible buttons or the seek bar.
-                boolean onControl = inVideo && isOverlayShown()
-                        && hitsPlayerControl(activity.getWindow().getDecorView(),
-                                event.getRawX(), event.getRawY(),
-                                playerView.getWidth() * playerView.getHeight() / 2);
-                mStripDownInVideo = inVideo && !onControl;
+
+                boolean inVideo = !isInPipMode() && viewContainsRaw(playerView, mStripDownX, mStripDownY);
+                boolean onSeekBar = inVideo && isOverlayShown()
+                        && hitsSeekBar(activity.findViewById(R.id.mobile_modern_chrome), mStripDownX, mStripDownY);
+                boolean inHeader = !isInPipMode() && !inVideo && hitsPortraitHeader(activity, mStripDownX, mStripDownY);
+
+                mStripDownInVideo = (inVideo && !onSeekBar) || inHeader;
+                mStripAllowUp = inVideo && !onSeekBar && mStyle.isModern();
                 if (mStripDownInVideo) {
                     mStripVelocity = VelocityTracker.obtain();
                     addRawVelocity(mStripVelocity, event);
@@ -1201,23 +1245,33 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 float dx = event.getRawX() - mStripDownX;
                 float dy = event.getRawY() - mStripDownY;
                 if (!mStripDragging) {
-                    if (Math.abs(dy) < mDragThresholdPx && Math.abs(dx) < mDragThresholdPx) {
-                        return false;
-                    }
-                    if (Math.abs(dx) > Math.abs(dy) * 0.85f) {
-                        // Horizontal motion (e.g. accidental scrub) — abort vertical drag watch.
+                    // Forgiving human-thumb hysteresis: only abort if clearly horizontal, never on
+                    // minor diagonal jitter at the start of a downward thumb sweep!
+                    if (Math.abs(dx) > Math.max(slop * 1.8f, Math.abs(dy) * 1.6f)) {
                         mStripDownInVideo = false;
                         return false;
                     }
-                    if (dy > mDragThresholdPx) {
+                    if (dy > slop && dy > Math.abs(dx) * 0.75f) {
                         mStripDragging = true;
                         mStripDragDir = 1;
                         mStripOriginY = event.getRawY();
+                        if (mHoldSpeed != null) {
+                            mHoldSpeed.release();
+                        }
+                        if (isOverlayShown()) {
+                            hideControlsOverlay(false);
+                        }
                         dispatchCancelToTree(event);
-                    } else if (-dy > mDragThresholdPx && mStyle.isModern()) {
+                        if (activity instanceof MobilePlaybackActivity) {
+                            ((MobilePlaybackActivity) activity).beginInteractiveMinimize();
+                        }
+                    } else if (mStripAllowUp && -dy > slop && -dy > Math.abs(dx) * 1.15f) {
                         mStripDragging = true;
                         mStripDragDir = -1;
                         mStripOriginY = event.getRawY();
+                        if (mHoldSpeed != null) {
+                            mHoldSpeed.release();
+                        }
                         dispatchCancelToTree(event);
                     } else {
                         return false;
@@ -1225,21 +1279,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 }
                 if (mStripDragging) {
                     float dragY = event.getRawY() - mStripOriginY;
-                    View target = activity instanceof MobilePlaybackActivity
-                            ? ((MobilePlaybackActivity) activity).getSlideTarget()
-                            : activity.getWindow().getDecorView();
                     if (mStripDragDir > 0) {
-                        float visualY = dragY >= 0f
-                                ? dragY
-                                : KakashiMotion.applyRubberBand(dragY, 32f * density);
-                        int h = Math.max(target.getHeight(), 1);
-                        float progress = Math.max(0f, Math.min(1f, visualY / (h * 0.65f)));
-                        target.animate().cancel();
-                        target.setTranslationY(visualY);
-                        float scale = 1f - 0.06f * progress;
-                        target.setScaleX(scale);
-                        target.setScaleY(scale);
-                        target.setAlpha(1f - 0.25f * progress);
+                        if (activity instanceof MobilePlaybackActivity) {
+                            ((MobilePlaybackActivity) activity).updateInteractiveMinimize(dragY);
+                        }
                     } else {
                         // Upward pull toward fullscreen: subtle tactile zoom lift on video strip.
                         float pull = dragY < 0f
@@ -1255,6 +1298,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 return false;
             }
 
+            case MotionEvent.ACTION_POINTER_DOWN:
+                return mStripDragging;
+
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL: {
                 boolean wasDragging = mStripDragging;
@@ -1269,15 +1315,13 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                     mStripVelocity = null;
                 }
                 mStripDownInVideo = false;
+                mStripAllowUp = false;
                 mStripDragging = false;
                 mStripDragDir = 0;
 
                 if (!wasDragging) {
                     return false;
                 }
-                View target = activity instanceof MobilePlaybackActivity
-                        ? ((MobilePlaybackActivity) activity).getSlideTarget()
-                        : activity.getWindow().getDecorView();
                 int action = event.getActionMasked() == MotionEvent.ACTION_UP
                         ? SwipePhysicsPolicy.decidePortraitVideoDrag(dragY, vy, Math.max(playerView.getHeight(), 1), density)
                         : SwipePhysicsPolicy.VIDEO_DRAG_NONE;
@@ -1292,12 +1336,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                             .setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
                     KakashiMotion.hapticTick(playerView);
                     ((MobilePlaybackActivity) activity).toggleFullscreen();
+                } else if (dir > 0 && activity instanceof MobilePlaybackActivity) {
+                    ((MobilePlaybackActivity) activity).cancelInteractiveMinimize();
                 } else {
-                    // Spring smoothly back to resting layout.
-                    target.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
-                            .setDuration(210).setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
                     playerView.animate().scaleX(1f).scaleY(1f)
-                            .setDuration(180).setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
+                            .setDuration(170).setInterpolator(KakashiMotion.SMOOTH_DECEL).start();
                 }
                 return true;
             }

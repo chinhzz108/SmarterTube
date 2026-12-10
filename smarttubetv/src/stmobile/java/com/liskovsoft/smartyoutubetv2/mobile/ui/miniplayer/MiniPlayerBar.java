@@ -44,8 +44,10 @@ public final class MiniPlayerBar {
     private final ImageButton mPlayPause;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mPoll = this::poll;
+    private final Runnable mStateListener = this::onStateChanged;
     private String mPosterUrl;
     private boolean mVisible;
+    private boolean mResumed;
 
     private MiniPlayerBar(Activity activity, View root) {
         mActivity = activity;
@@ -246,21 +248,42 @@ public final class MiniPlayerBar {
         });
     }
 
+    public void onStart() {
+        MiniPlayerState.addListener(mStateListener);
+        refresh(true);
+    }
+
     public void onResume() {
+        mResumed = true;
+        MiniPlayerState.addListener(mStateListener);
         mHandler.removeCallbacks(mPoll);
         poll();
     }
 
     public void onPause() {
+        mResumed = false;
         mHandler.removeCallbacks(mPoll);
     }
 
+    public void onStop() {
+        MiniPlayerState.removeListener(mStateListener);
+        mHandler.removeCallbacks(mPoll);
+    }
+
+    private void onStateChanged() {
+        refresh(true);
+        if (mResumed && MiniPlayerState.isMinimised()) {
+            mHandler.removeCallbacks(mPoll);
+            mHandler.postDelayed(mPoll, POLL_MS);
+        }
+    }
+
     private void poll() {
-        refresh();
+        refresh(false);
         mHandler.postDelayed(mPoll, POLL_MS);
     }
 
-    private void refresh() {
+    private void refresh(boolean instant) {
         PlaybackPresenter presenter = PlaybackPresenter.instance(mActivity);
         PlaybackView view = presenter.getView();
         Video video = presenter.getVideo();
@@ -281,15 +304,9 @@ public final class MiniPlayerBar {
             mVisible = true;
             mRoot.animate().cancel();
             mRoot.setTranslationX(0f);
-            mRoot.setAlpha(0f);
-            mRoot.setTranslationY(24f * mActivity.getResources().getDisplayMetrics().density);
+            mRoot.setTranslationY(0f);
+            mRoot.setAlpha(1f);
             mRoot.setVisibility(View.VISIBLE);
-            mRoot.animate()
-                    .translationY(0f)
-                    .alpha(1f)
-                    .setDuration(220)
-                    .setInterpolator(KakashiMotion.SMOOTH_DECEL)
-                    .start();
         } else {
             mRoot.setVisibility(View.VISIBLE);
         }
@@ -319,7 +336,7 @@ public final class MiniPlayerBar {
         PlaybackView view = PlaybackPresenter.instance(mActivity).getView();
         if (view != null) {
             view.setPlayWhenReady(!view.getPlayWhenReady());
-            refresh();
+            refresh(true);
         }
     }
 

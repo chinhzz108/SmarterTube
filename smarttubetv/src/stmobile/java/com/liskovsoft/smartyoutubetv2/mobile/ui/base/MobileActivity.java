@@ -183,6 +183,14 @@ public abstract class MobileActivity extends MotherActivity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (mMiniPlayerBar != null) {
+            mMiniPlayerBar.onStart();
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         restoreRealDensity();
@@ -205,6 +213,14 @@ public abstract class MobileActivity extends MotherActivity {
             mMiniPlayerBar.onPause();
         }
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        if (mMiniPlayerBar != null) {
+            mMiniPlayerBar.onStop();
+        }
+        super.onStop();
     }
 
     @Override

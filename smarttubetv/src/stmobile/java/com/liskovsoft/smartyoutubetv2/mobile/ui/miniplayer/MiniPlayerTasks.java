@@ -1,10 +1,12 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer;
 
 import android.app.ActivityManager;
+import android.app.ActivityOptions;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.Bundle;
 
 import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.MobileBrowseActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.playback.MobilePlaybackActivity;
@@ -51,10 +53,15 @@ public final class MiniPlayerTasks {
     /** Extra on the expand intent: the player slides up into view (see MobilePlaybackActivity). */
     public static final String EXTRA_EXPAND = "mini_player_expand";
 
-    /** Expand: bring the (parked) player to the front; it animates itself in. */
+    /** Expand: bring the (parked) player to the front; it animates itself in without system double-transition. */
     public static void expandPlayer(Context context) {
         Intent intent = new Intent(context, MobilePlaybackActivity.class).putExtra(EXTRA_EXPAND, true);
-        context.startActivity(intent);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+            Bundle opts = ActivityOptions.makeCustomAnimation(context, 0, 0).toBundle();
+            context.startActivity(intent, opts);
+        } else {
+            context.startActivity(intent);
+        }
     }
 
     /** Bring the browse task to the front as it was left. False when there is none. */

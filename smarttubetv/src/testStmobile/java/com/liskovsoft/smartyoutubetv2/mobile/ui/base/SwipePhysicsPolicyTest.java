@@ -49,6 +49,26 @@ public class SwipePhysicsPolicyTest {
     }
 
     @Test
+    public void portraitVideoSlowDragWithThumbLiftWobbleStillMinimizes() {
+        // User drags down to bottom bar and lifts thumb with tiny negative wobble (-150 px/s).
+        int res = SwipePhysicsPolicy.decidePortraitVideoDrag(520f, -150f, 600, DENSITY);
+        assertEquals(SwipePhysicsPolicy.VIDEO_DRAG_MINIMIZE, res);
+    }
+
+    @Test
+    public void portraitVideoStrongUpwardPushCancelsMinimize() {
+        // User started dragging down, changed mind, and flicked back up rapidly.
+        int res = SwipePhysicsPolicy.decidePortraitVideoDrag(200f, -2400f, 600, DENSITY);
+        assertEquals(SwipePhysicsPolicy.VIDEO_DRAG_NONE, res);
+    }
+
+    @Test
+    public void portraitVideoCasualQuickFlickDownMinimizes() {
+        int res = SwipePhysicsPolicy.decidePortraitVideoDrag(60f, 1300f, 600, DENSITY);
+        assertEquals(SwipePhysicsPolicy.VIDEO_DRAG_MINIMIZE, res);
+    }
+
+    @Test
     public void portraitVideoQuickFlickUpEntersFullscreen() {
         int res = SwipePhysicsPolicy.decidePortraitVideoDrag(-90f, -2100f, 600, DENSITY);
         assertEquals(SwipePhysicsPolicy.VIDEO_DRAG_FULLSCREEN, res);

@@ -177,6 +177,7 @@ public class MobileApplication extends MainApplication {
         // one by whether those one-time flags have been written yet.
         choosePlayerStyleOnce();
         keepSystemBarsVisibleOnPhone();
+        enableTextureViewForSmoothMotionOnce();
         hideScreenDimmingButtonOnce();
         keepVideoSizeUnderDialogsOnce();
         defaultBackgroundPlaybackOnce();
@@ -197,6 +198,20 @@ public class MobileApplication extends MainApplication {
         GeneralData general = GeneralData.instance(this);
         if (general.isFullscreenModeEnabled()) {
             general.setFullscreenModeEnabled(false);
+        }
+    }
+
+    /**
+     * Smooth phone drag/pinch animations: SurfaceView punches a separate SurfaceFlinger layer that
+     * lags and tears during translation/scale/alpha transitions. Enabling TextureView once on phones
+     * composites the live video inside Android's GPU RenderThread (like YouTube) for buttery 60/120fps
+     * drag-to-minimize and pinch-to-zoom. Done once so users who prefer SurfaceView can still toggle it.
+     */
+    private void enableTextureViewForSmoothMotionOnce() {
+        SharedPreferences prefs = getSharedPreferences("mobile_player_prefs", MODE_PRIVATE);
+        if (!prefs.getBoolean("texture_view_defaulted", false)) {
+            PlayerTweaksData.instance(this).setTextureViewEnabled(true);
+            prefs.edit().putBoolean("texture_view_defaulted", true).apply();
         }
     }
 
