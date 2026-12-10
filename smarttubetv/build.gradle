@@ -142,7 +142,7 @@ android {
                 // The updater's ApkAssetSelector matches the <arch> token; '+' is not filename-safe
                 // so the "+st" metadata separator becomes "-st".
                 def assetVersion = version.replace("+", "-")
-                def noShortsBuild = project.hasProperty('noShorts') && project.property('noShorts').toString().toBoolean()
+                def noShortsBuild = rootProject.hasProperty('noShorts') && rootProject.property('noShorts').toString().toBoolean()
                 def suffix = noShortsBuild ? "-noShorts" : ""
                 newApkName = sprintf("TubeTube-%s%s-%s.apk", [assetVersion, suffix, arch])
             } else {
