@@ -34,11 +34,11 @@
         <item name="android:windowBackground">@android:color/transparent</item>
     </style>
 
-    <!-- Phone player theme: transparent window background so API 30+ Activity.setTranslucent(true)
-         can reveal the live Home screen directly behind the shrinking video during drag-to-minimize
-         (keeping windowIsTranslucent=false at rest so orientation & power efficiency stay optimal). -->
+    <!-- Phone player theme: opaque black at rest & during rotation so Home never bleeds through
+         edges; MobilePlaybackActivity switches windowBackground to transparent only while
+         API 30+ Activity.setTranslucent(true) is actively dragging down to Mini-Player. -->
     <style name="Theme.TubeTube.Player" parent="App.Theme.Leanback.Player">
-        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowBackground">@android:color/black</item>
         <item name="android:colorBackgroundCacheHint">@null</item>
         <item name="android:fitsSystemWindows">false</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>

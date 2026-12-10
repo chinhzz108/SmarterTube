@@ -15,6 +15,7 @@ import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerBar;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerTasks;
 
 import com.liskovsoft.smartyoutubetv2.common.misc.MotherActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileThemePrefs;
@@ -204,6 +205,8 @@ public abstract class MobileActivity extends MotherActivity {
         // startParentView() can't see a phone screen as its caller and falls back to Home.
         if (registersInViewStack()) {
             getViewManager().addTop(this);
+            // Keep Recents showing only this browse task while browsing (hides parked player task).
+            MiniPlayerTasks.syncRecentsVisibility(this, false);
         }
     }
 

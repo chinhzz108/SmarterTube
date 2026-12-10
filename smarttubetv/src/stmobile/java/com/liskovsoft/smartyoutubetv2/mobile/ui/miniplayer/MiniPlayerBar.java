@@ -349,6 +349,7 @@ public final class MiniPlayerBar {
             view.blockEngine(false);
             view.finishReally();
         }
+        MiniPlayerTasks.syncRecentsVisibility(mActivity, false);
         ViewManager.instance(mActivity).addTop(mActivity);
     }
 }

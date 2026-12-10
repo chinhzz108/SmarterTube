@@ -88,7 +88,9 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         super.onCreate(savedInstanceState);
         mCurrentOrientation = getResources().getConfiguration().orientation;
         syncDisplayMetricsToWindow(null);
-        getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        // Keep window background opaque black at rest/during rotation so Home never bleeds through
+        // corners; setWindowTranslucent(true) flips it transparent only during drag-to-minimize.
+        getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
         // Clear MotherActivity's FitSystemWindows default so landscape/upright fullscreen renders
         // truly edge-to-edge without an extra status/cutout letterbox band.
         getWindow().getDecorView().setFitsSystemWindows(false);
@@ -102,6 +104,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         applyOrientationForCurrentVideo();
         watchSystemBars();
         reapplyFullscreen();
+        MiniPlayerTasks.syncRecentsVisibility(this, true);
         registerBackCallback();
         if (Build.VERSION.SDK_INT >= 34) {
             overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0);
@@ -269,6 +272,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     /** Enables dynamic translucency on API 30+ so the live Home screen shows behind the dragging video. */
     private void setWindowTranslucent(boolean translucent) {
+        getWindow().setBackgroundDrawable(new ColorDrawable(translucent ? Color.TRANSPARENT : Color.BLACK));
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || mTranslucentActive == translucent) {
             return;
         }
@@ -622,6 +626,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         super.finishReally();
         if (mFinishingForReal) {
             MiniPlayerTasks.bringBrowseForward(this);
+            MiniPlayerTasks.finishPlayerTasks(this);
         }
     }
 
@@ -942,6 +947,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         syncDisplayMetricsToWindow(null);
         mSlidingDown = false;
         MiniPlayerState.setMinimised(false); // expanded (bar tap, notification, new video)
+        MiniPlayerTasks.syncRecentsVisibility(this, true);
         slideUpIfRequested();
         reapplyFullscreen();
         if (mForcedOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {

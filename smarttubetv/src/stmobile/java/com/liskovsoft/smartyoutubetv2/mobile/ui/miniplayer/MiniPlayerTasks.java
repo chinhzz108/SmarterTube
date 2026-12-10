@@ -15,10 +15,95 @@ import java.util.List;
 
 /**
  * The player lives in its own task (taskAffinity in the manifest) so it can stay parked while the
- * browse screens are used (#96). These helpers find the other (browse) task and bring it forward.
+ * browse screens are used (#96). These helpers find the other (browse) task, bring it forward, and
+ * keep Android Recents showing at most ONE TubeTube entry at all times (never splitting into two
+ * duplicate app cards in portrait, fullscreen, or mini-player mode).
  */
 public final class MiniPlayerTasks {
     private MiniPlayerTasks() {}
+
+    /** Pure decision: whether a given task should be hidden from Android Recents. */
+    static boolean shouldExcludeTaskFromRecents(boolean isPlayerTask,
+                                                boolean playerInForeground,
+                                                boolean hasBrowseTask,
+                                                boolean hasPlayerTask) {
+        if (!hasBrowseTask || !hasPlayerTask) {
+            // Only one task exists (e.g. normal browse or opened directly from an external link):
+            // never hide the lone task from Recents.
+            return false;
+        }
+        // Both browse and player tasks exist: show ONLY the active foreground one so Android
+        // Recents (Đa nhiệm) never displays two duplicate TubeTube app cards.
+        return playerInForeground ? !isPlayerTask : isPlayerTask;
+    }
+
+    private static boolean isPlayerTask(ActivityManager.AppTask task) {
+        try {
+            ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+            Intent base = info != null ? info.baseIntent : null;
+            ComponentName root = base != null ? base.getComponent() : null;
+            return root != null && MobilePlaybackActivity.class.getName().equals(root.getClassName());
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Ensures Android Recents displays only a single TubeTube card:
+     * - While watching a video (portrait or fullscreen): shows the player task, hides the browse task.
+     * - While browsing (including with Mini-Player parked): shows the browse task, hides the player task.
+     */
+    public static void syncRecentsVisibility(Context context, boolean playerInForeground) {
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return;
+        }
+        try {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            List<ActivityManager.AppTask> tasks = am != null ? am.getAppTasks() : null;
+            if (tasks == null || tasks.isEmpty()) {
+                return;
+            }
+            boolean hasBrowse = false;
+            boolean hasPlayer = false;
+            for (ActivityManager.AppTask task : tasks) {
+                if (isPlayerTask(task)) {
+                    hasPlayer = true;
+                } else {
+                    hasBrowse = true;
+                }
+            }
+            for (ActivityManager.AppTask task : tasks) {
+                boolean exclude = shouldExcludeTaskFromRecents(
+                        isPlayerTask(task), playerInForeground, hasBrowse, hasPlayer);
+                task.setExcludeFromRecents(exclude);
+            }
+        } catch (RuntimeException ignored) {
+            // Best-effort OEM compatibility guard.
+        }
+    }
+
+    /** Removes any lingering player task snapshot from Recents once playback finishes for real. */
+    public static void finishPlayerTasks(Context context) {
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return;
+        }
+        try {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            List<ActivityManager.AppTask> tasks = am != null ? am.getAppTasks() : null;
+            if (tasks == null) {
+                return;
+            }
+            for (ActivityManager.AppTask task : tasks) {
+                if (isPlayerTask(task)) {
+                    task.setExcludeFromRecents(true);
+                    task.finishAndRemoveTask();
+                } else {
+                    task.setExcludeFromRecents(false);
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+    }
 
     /** The app's browse task (any task whose root is not the player), or null when there is none. */
     private static ActivityManager.AppTask findBrowseTask(Context context) {
@@ -31,12 +116,8 @@ public final class MiniPlayerTasks {
             if (tasks == null) {
                 return null;
             }
-            String player = MobilePlaybackActivity.class.getName();
             for (ActivityManager.AppTask task : tasks) {
-                ActivityManager.RecentTaskInfo info = task.getTaskInfo();
-                Intent base = info != null ? info.baseIntent : null;
-                ComponentName root = base != null ? base.getComponent() : null;
-                if (root != null && !player.equals(root.getClassName())) {
+                if (!isPlayerTask(task)) {
                     return task;
                 }
             }
@@ -66,6 +147,7 @@ public final class MiniPlayerTasks {
 
     /** Bring the browse task to the front as it was left. False when there is none. */
     public static boolean bringBrowseForward(Context context) {
+        syncRecentsVisibility(context, false);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
             // No task list on Android 4.4: Home is singleTask, so starting it brings its task forward.
             context.startActivity(new Intent(context, MobileBrowseActivity.class)
