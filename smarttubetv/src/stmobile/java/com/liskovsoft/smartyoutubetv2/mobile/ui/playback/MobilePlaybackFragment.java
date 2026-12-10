@@ -64,6 +64,7 @@ import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SwipePhysicsPolicy;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.TextLinks;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.MobileSettingsActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobilePlayerStylePrefs;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileShortsPrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.PlaybackFragment;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.other.VideoPlayerGlue;
@@ -2998,8 +2999,19 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             mShortsNavBar.bringToFront();
             mShortsNavBar.findViewById(R.id.shorts_nav_home).setOnClickListener(v ->
                     navigateToSection(MediaGroup.TYPE_HOME));
+            boolean hideShorts = MobileShortsPrefs.isHidden(activity);
+            ImageView shortsNavIcon = mShortsNavBar.findViewById(R.id.shorts_nav_shorts_icon);
+            TextView shortsNavLabel = mShortsNavBar.findViewById(R.id.shorts_nav_shorts_label);
+            if (shortsNavIcon != null) {
+                shortsNavIcon.setImageResource(hideShorts
+                        ? R.drawable.ic_nav_explore : R.drawable.ic_shorts_nav_shorts);
+            }
+            if (shortsNavLabel != null) {
+                shortsNavLabel.setText(hideShorts
+                        ? R.string.mobile_nav_explore : R.string.header_shorts);
+            }
             mShortsNavBar.findViewById(R.id.shorts_nav_shorts).setOnClickListener(v ->
-                    navigateToSection(MediaGroup.TYPE_MUSIC));
+                    navigateToSection(hideShorts ? MediaGroup.TYPE_MUSIC : MediaGroup.TYPE_SHORTS));
             mShortsNavBar.findViewById(R.id.shorts_nav_subscriptions).setOnClickListener(v ->
                     navigateToSection(MediaGroup.TYPE_SUBSCRIPTIONS));
             mShortsNavBar.findViewById(R.id.shorts_nav_playlists).setOnClickListener(v -> {

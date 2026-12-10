@@ -5,6 +5,9 @@
     <string name="app_name" translatable="false">TubeTube</string>
     <string name="mobile_nav_explore">Explore</string>
     <string name="mobile_nav_library">Library</string>
+    <string name="mobile_hide_shorts_title">Hide Shorts</string>
+    <string name="mobile_hide_shorts_on">On: remove Shorts from Home, navigation, Search and Channels</string>
+    <string name="mobile_hide_shorts_off">Off: show Shorts normally</string>
     <string name="mobile_signin_instructions">Tap Continue below. A browser opens inside the app — sign in to your Google account, check the code matches, and tap Allow. Then come back here; this screen will close once Google confirms.</string>
     <string name="mobile_signin_code_label">Your sign-in code</string>
     <string name="mobile_signin_continue">Continue in browser</string>
@@ -26,7 +29,7 @@
     <string name="mobile_about_drawer_entry">About TubeTube</string>
     <string name="mobile_about_tagline">Kakashi Edition • Smooth Android YouTube client</string>
     <string name="mobile_about_version">Version %1$s</string>
-    <string name="mobile_about_body">TubeTube (Kakashi Edition) is a touch-optimized, distraction-free Android phone YouTube client built on the SmartTube / SmarterTube engine — featuring smooth swipe physics, zero Shorts clutter, and full native playback.\n\nLicensed under MIT.</string>
+    <string name="mobile_about_body">TubeTube (Kakashi Edition) is a touch-optimized Android phone YouTube client built on the SmartTube / SmarterTube engine — featuring smooth swipe physics, bottom navigation, and full native playback.\n\nLicensed under MIT.</string>
     <string name="mobile_about_link_upstream">Upstream: github.com/yuliskov/SmartTube</string>
     <string name="mobile_about_link_star">Star on GitHub</string>
     <string name="mobile_about_link_share">Share TubeTube</string>

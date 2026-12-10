@@ -578,11 +578,19 @@
             android:orientation="vertical"
             android:gravity="center"
             android:background="?android:attr/selectableItemBackground">
-            <ImageView android:layout_width="22dp" android:layout_height="22dp"
-                android:src="@drawable/ic_nav_explore"/>
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            <ImageView
+                android:id="@+id/shorts_nav_shorts_icon"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@drawable/ic_shorts_nav_shorts"/>
+            <TextView
+                android:id="@+id/shorts_nav_shorts_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:paddingTop="3dp"
-                android:textSize="11sp" android:text="@string/mobile_nav_explore" android:textColor="#FFE8EEF5"/>
+                android:textSize="11sp"
+                android:text="@string/header_shorts"
+                android:textColor="#FFE8EEF5"/>
         </LinearLayout>
 
         <LinearLayout

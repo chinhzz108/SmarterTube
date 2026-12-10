@@ -20,6 +20,7 @@ import com.liskovsoft.smartyoutubetv2.mobile.ui.about.MobileAboutActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileCardAvatarPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileNotificationPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobilePlayerStylePrefs;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileShortsPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileThemePrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
@@ -86,6 +87,10 @@ final class MobileSettingsRows {
                     context.getString(R.string.mobile_card_avatars_title),
                     () -> showCardAvatarsToggle(context),
                     R.drawable.settings_player_style));
+            items.add(new SettingsItem(
+                    context.getString(R.string.mobile_hide_shorts_title),
+                    () -> showHideShortsToggle(context),
+                    R.drawable.ic_shorts_nav_shorts));
             if (StatsReporter.isConfigured(context)) {
                 items.add(new SettingsItem(
                         context.getString(R.string.mobile_stats_title),
@@ -291,6 +296,25 @@ final class MobileSettingsRows {
                 .setSingleChoiceItems(labels, checked, (dialog, which) -> {
                     MobileCardAvatarPrefs.setEnabled(context, which == 1);
                     dialog.dismiss();
+                })
+                .show();
+    }
+
+    private static void showHideShortsToggle(Activity context) {
+        String[] labels = {
+                context.getString(R.string.mobile_hide_shorts_off),
+                context.getString(R.string.mobile_hide_shorts_on),
+        };
+        boolean current = MobileShortsPrefs.isHidden(context);
+        new AlertDialog.Builder(context)
+                .setTitle(R.string.mobile_hide_shorts_title)
+                .setSingleChoiceItems(labels, current ? 1 : 0, (dialog, which) -> {
+                    boolean hide = which == 1;
+                    dialog.dismiss();
+                    if (hide != current) {
+                        MobileShortsPrefs.setHidden(context, hide);
+                        sThemeChanged = true; // recreate Home on return so bottom nav & feeds refresh
+                    }
                 })
                 .show();
     }

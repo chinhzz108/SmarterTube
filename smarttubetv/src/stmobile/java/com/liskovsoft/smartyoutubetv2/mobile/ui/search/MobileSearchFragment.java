@@ -37,6 +37,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.models.search.vineyard.Tag;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.SearchPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.SearchView;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.VideoCardAdapter;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileShortsPrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import java.util.ArrayList;
@@ -368,10 +369,11 @@ public class MobileSearchFragment extends Fragment implements SearchView {
     }
 
     private void rebuildResults() {
+        boolean hideShorts = MobileShortsPrefs.isHidden(getContext());
         List<Video> flat = new ArrayList<>();
         for (List<Video> videos : mGroups.values()) {
             for (Video v : videos) {
-                if (v != null && !v.isShorts) {
+                if (v != null && (!hideShorts || !v.isShorts)) {
                     flat.add(v);
                 }
             }

@@ -34,6 +34,7 @@ import com.liskovsoft.smartyoutubetv2.mobile.stats.StatsReporter;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.playback.MobilePlaybackActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileNotificationPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobilePlayerStylePrefs;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileShortsPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileThemePrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.search.MobileSearchActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.signin.MobileSignInActivity;
@@ -66,7 +67,7 @@ public class MobileApplication extends MainApplication {
         sidebar.enableSection(MediaGroup.TYPE_NOTIFICATIONS, true);
         sidebar.enableSection(MediaGroup.TYPE_MUSIC, true);
         sidebar.enableSection(MediaGroup.TYPE_GAMING, true);
-        sidebar.enableSection(MediaGroup.TYPE_SHORTS, false);
+        sidebar.enableSection(MediaGroup.TYPE_SHORTS, !MobileShortsPrefs.isHidden(this));
         // Account switched: forget the previous account's seen uploads so the new account
         // seeds fresh (no cross-account false alerts) and re-evaluate the poll schedule.
         MobileNotificationPrefs.clearSeenIds(this);
@@ -160,12 +161,14 @@ public class MobileApplication extends MainApplication {
             return a;
         });
 
-        // Configure default phone sections: keep public Music/Gaming feeds & Notifications, disable Shorts.
+        // Configure default phone sections: keep public Music/Gaming feeds & Notifications;
+        // Shorts visibility follows MobileShortsPrefs (enabled on GitHub builds, hidden on -PnoShorts=true).
+        boolean hideShorts = MobileShortsPrefs.initAndGet(this);
         SidebarService sidebar = SidebarService.instance(this);
         sidebar.enableSection(MediaGroup.TYPE_NOTIFICATIONS, true);
         sidebar.enableSection(MediaGroup.TYPE_MUSIC, true);
         sidebar.enableSection(MediaGroup.TYPE_GAMING, true);
-        sidebar.enableSection(MediaGroup.TYPE_SHORTS, false);
+        sidebar.enableSection(MediaGroup.TYPE_SHORTS, !hideShorts);
         AppPrefs.instance(this).addListener(mEnableNotificationsSection);
 
         // Start (or, if the toggle is off, ensure-cancelled) the upload-notifications poll.

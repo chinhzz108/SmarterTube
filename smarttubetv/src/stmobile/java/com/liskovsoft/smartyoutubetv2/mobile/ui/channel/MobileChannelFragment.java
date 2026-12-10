@@ -43,6 +43,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.ChannelPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.ChannelView;
 import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.VideoCardAdapter;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileShortsPrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
 
@@ -492,8 +493,8 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
     }
 
     private void appendTab(VideoGroup group) {
-        if (group == null || group.isShorts()) {
-            return; // TubeTube: Shorts removed.
+        if (group == null || (MobileShortsPrefs.isHidden(getContext()) && group.isShorts())) {
+            return;
         }
         mTabsAdapter.appendGroup(group);
         maybeResolveSubscribedState(group);

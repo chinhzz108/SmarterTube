@@ -137,11 +137,14 @@ android {
             def newApkName
             if (flavor == "mobile") {
                 // TubeTube mobile APK naming:
-                //   TubeTube-v1.0.0-rc.4-st32.93-<arch>.apk
+                //   TubeTube-v1.0.1-st32.93-<arch>.apk (GitHub default, Shorts enabled)
+                //   TubeTube-v1.0.1-st32.93-noShorts-<arch>.apk (-PnoShorts=true personal build)
                 // The updater's ApkAssetSelector matches the <arch> token; '+' is not filename-safe
                 // so the "+st" metadata separator becomes "-st".
                 def assetVersion = version.replace("+", "-")
-                newApkName = sprintf("TubeTube-%s-%s.apk", [assetVersion, arch])
+                def noShortsBuild = project.hasProperty('noShorts') && project.property('noShorts').toString().toBoolean()
+                def suffix = noShortsBuild ? "-noShorts" : ""
+                newApkName = sprintf("TubeTube-%s%s-%s.apk", [assetVersion, suffix, arch])
             } else {
                 // Upstream TV flavors keep their existing naming.
                 newApkName = sprintf("%s_%s_%s_%s.apk", [project, flavor, version, arch])
@@ -301,10 +304,14 @@ android {
             // 23755 = v1.0.0-rc.3+st32.87 (upstream 32.85-32.87; offline saving; relaunch from background #120, Shorts swipe-back #113, portrait Comments size #115, Android 4.4 crashes and menu button #116).
             // 23756 = v1.0.0-rc.4+st32.93 (upstream 32.88-32.93: SABR/playback token fixes, Belarusian; Play on TV #118).
             // 23757 = v1.0.0+st32.93 (TubeTube Kakashi Edition v1.0.0: Kakashi Play icon & dark theme,
-            //         bottom nav bar without sidebar, visible system nav bar, Shorts removed, signed-out
-            //         public discovery feed, GPU TextureView translucent drag-to-Home minimize).
-            versionCode 23757
-            versionName "v1.0.0+st32.93"
+            //         bottom nav bar without sidebar, visible system nav bar, signed-out public feed,
+            //         GPU TextureView translucent drag-to-Home minimize).
+            // 23758 = v1.0.1+st32.93 (Shorts enabled by default for GitHub releases + Hide Shorts setting
+            //         & -PnoShorts=true build option for personal distraction-free builds).
+            versionCode 23758
+            versionName "v1.0.1+st32.93"
+            def noShortsFlag = project.hasProperty('noShorts') && project.property('noShorts').toString().toBoolean()
+            buildConfigField "boolean", "TUBETUBE_NO_SHORTS", noShortsFlag ? "true" : "false"
             // Reproducible builds: override defaultConfig's System.currentTimeMillis() stamp.
             buildConfigField "long", "TIMESTAMP", "0L"
         }

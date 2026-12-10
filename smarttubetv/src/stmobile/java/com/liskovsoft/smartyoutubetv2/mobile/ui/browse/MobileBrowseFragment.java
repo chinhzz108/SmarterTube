@@ -48,6 +48,7 @@ import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 import com.liskovsoft.smartyoutubetv2.mobile.offline.MobileOfflineActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineSupport;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileShortsPrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import java.util.ArrayList;
@@ -234,10 +235,21 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     // ----- BrowseView -----
 
+    private boolean isHideShorts() {
+        return MobileShortsPrefs.isHidden(getContext());
+    }
+
+    private int bottomNavSectionId(int tabIdx) {
+        if (tabIdx == 1) {
+            return isHideShorts() ? MediaGroup.TYPE_MUSIC : MediaGroup.TYPE_SHORTS;
+        }
+        return BOTTOM_NAV_SECTION_IDS[tabIdx];
+    }
+
     @Override
     public void addSection(int index, BrowseSection section) {
-        if (section == null || section.getId() == MediaGroup.TYPE_SHORTS) {
-            return; // TubeTube: Shorts removed completely.
+        if (section == null || (isHideShorts() && section.getId() == MediaGroup.TYPE_SHORTS)) {
+            return;
         }
         for (int i = 0; i < mSections.size(); i++) {
             if (mSections.get(i).getId() == section.getId()) {
@@ -454,6 +466,16 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 root.findViewById(R.id.nav_settings_label)
         };
 
+        // Slot #2 shows Shorts on standard GitHub builds and Explore on no-Shorts personal builds.
+        if (mNavIcons[1] != null) {
+            mNavIcons[1].setImageResource(isHideShorts()
+                    ? R.drawable.ic_nav_explore : R.drawable.ic_shorts_nav_shorts);
+        }
+        if (mNavLabels[1] != null) {
+            mNavLabels[1].setText(isHideShorts()
+                    ? R.string.mobile_nav_explore : R.string.header_shorts);
+        }
+
         for (int i = 0; i < mNavTabs.length; i++) {
             final int tabIdx = i;
             if (mNavTabs[i] != null) {
@@ -507,7 +529,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (tabIdx < 0 || tabIdx >= BOTTOM_NAV_SECTION_IDS.length) {
             return;
         }
-        int targetId = BOTTOM_NAV_SECTION_IDS[tabIdx];
+        int targetId = bottomNavSectionId(tabIdx);
         if (mNavPills != null && mNavPills[tabIdx] != null) {
             KakashiMotion.hapticTick(mNavPills[tabIdx]);
             KakashiMotion.popBounce(mNavPills[tabIdx]);
@@ -528,6 +550,9 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         } else {
             sectionIndex = indexOfSectionId(targetId);
         }
+        if (sectionIndex < 0 && targetId == MediaGroup.TYPE_SHORTS) {
+            sectionIndex = findPublicExploreSectionIndex();
+        }
         // Library tab falls back to History if Playlists isn't available (e.g. signed-out).
         if (sectionIndex < 0 && targetId == MediaGroup.TYPE_USER_PLAYLISTS) {
             sectionIndex = indexOfSectionId(MediaGroup.TYPE_HISTORY);
@@ -539,12 +564,12 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         }
     }
 
-    private static boolean isBottomNavTabSelected(int tabIdx, int sectionId) {
-        int tabId = BOTTOM_NAV_SECTION_IDS[tabIdx];
+    private boolean isBottomNavTabSelected(int tabIdx, int sectionId) {
+        int tabId = bottomNavSectionId(tabIdx);
         if (tabId == sectionId) {
             return true;
         }
-        if (tabId == MediaGroup.TYPE_MUSIC) {
+        if (tabIdx == 1 && isHideShorts()) {
             return sectionId == MediaGroup.TYPE_GAMING || sectionId == MediaGroup.TYPE_TRENDING
                     || sectionId == MediaGroup.TYPE_LIVE || sectionId == MediaGroup.TYPE_NEWS
                     || sectionId == MediaGroup.TYPE_SPORTS || sectionId == MediaGroup.TYPE_KIDS_HOME;
@@ -577,10 +602,10 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         }
     }
 
-    /** Strips Shorts videos from a VideoGroup so Shorts never appear in TubeTube feeds. */
-    private static List<Video> filterOutShorts(List<Video> videos) {
-        if (videos == null) {
-            return null;
+    /** Strips Shorts videos when Hide Shorts is enabled. */
+    private List<Video> filterVideos(List<Video> videos) {
+        if (videos == null || !isHideShorts()) {
+            return videos;
         }
         List<Video> filtered = new ArrayList<>(videos.size());
         for (Video v : videos) {
@@ -596,8 +621,8 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (group == null || mContentList == null) {
             return;
         }
-        // Drop Shorts shelves completely.
-        if (group.isShorts()) {
+        // Drop Shorts shelves only when Hide Shorts is enabled.
+        if (isHideShorts() && group.isShorts()) {
             return;
         }
         switch (group.getAction()) {
@@ -606,7 +631,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 if (mGridAdapter != null) mGridAdapter.clear();
                 hideEmptyMessage();
                 if (!group.isEmpty() && mGridAdapter != null) {
-                    mGridAdapter.setVideos(filterOutShorts(group.getVideos()));
+                    mGridAdapter.setVideos(filterVideos(group.getVideos()));
                 }
                 break;
             case VideoGroup.ACTION_REMOVE:
@@ -622,7 +647,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 if (group.isEmpty()) {
                     break;
                 }
-                List<Video> clean = filterOutShorts(group.getVideos());
+                List<Video> clean = filterVideos(group.getVideos());
                 if (clean == null || clean.isEmpty()) {
                     break;
                 }
@@ -740,7 +765,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         mContentList.clearOnScrollListeners();
         if (type == BrowseSection.TYPE_ROW) {
             mShelfAdapter = new ShelfAdapter(mShelfCardWidth, mVideoClick, mVideoLongClick,
-                    mShelfScrollEnd);
+                    mShelfScrollEnd, isHideShorts());
             mGridAdapter = null;
             mSettingsAdapter = null;
             mContentList.setLayoutManager(new LinearLayoutManager(getContext()));

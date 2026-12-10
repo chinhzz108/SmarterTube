@@ -31,6 +31,7 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
     }
 
     private int mCardWidth;
+    private final boolean mHideShorts;
     private final VideoCardAdapter.OnVideoAction mClick;
     private final VideoCardAdapter.OnVideoAction mLongClick;
     private final OnShelfScrollEnd mScrollEnd;
@@ -45,12 +46,19 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
 
     public ShelfAdapter(int cardWidth, VideoCardAdapter.OnVideoAction click,
                         VideoCardAdapter.OnVideoAction longClick) {
-        this(cardWidth, click, longClick, null);
+        this(cardWidth, click, longClick, null, false);
     }
 
     public ShelfAdapter(int cardWidth, VideoCardAdapter.OnVideoAction click,
                         VideoCardAdapter.OnVideoAction longClick, OnShelfScrollEnd scrollEnd) {
+        this(cardWidth, click, longClick, scrollEnd, false);
+    }
+
+    public ShelfAdapter(int cardWidth, VideoCardAdapter.OnVideoAction click,
+                        VideoCardAdapter.OnVideoAction longClick, OnShelfScrollEnd scrollEnd,
+                        boolean hideShorts) {
         mCardWidth = cardWidth;
+        mHideShorts = hideShorts;
         mClick = click;
         mLongClick = longClick;
         mScrollEnd = scrollEnd;
@@ -63,14 +71,14 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
      * existing shelf is simply replaced; an unseen group id becomes a new shelf.
      */
     public void appendGroup(VideoGroup group) {
-        if (group == null || group.isShorts()) {
+        if (group == null || (mHideShorts && group.isShorts())) {
             return;
         }
         List<Video> raw = group.getVideos();
         List<Video> all = new ArrayList<>();
         if (raw != null) {
             for (Video v : raw) {
-                if (v != null && !v.isShorts) {
+                if (v != null && (!mHideShorts || !v.isShorts)) {
                     all.add(v);
                 }
             }
