@@ -19,4 +19,9 @@
     <item name="action_mobile_sleep_timer" type="id" />
     <item name="action_mobile_sleep_timer_item" type="id" />
     <item name="action_mobile_lock_screen" type="id" />
+    <item name="action_mobile_video_quality" type="id" />
+    <item name="action_mobile_video_quality_item" type="id" />
+    <item name="action_mobile_video_quality_all" type="id" />
+    <item name="action_mobile_chapters" type="id" />
+    <item name="action_mobile_chapter_item" type="id" />
 </resources>

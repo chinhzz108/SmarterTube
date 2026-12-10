@@ -46,6 +46,10 @@ public final class RustFeedCache {
         void onLoaded(@Nullable List<VideoGroup> shelves, long ageMs, long decodeUs);
     }
 
+    public interface GridCallback {
+        void onLoaded(@Nullable List<Video> videos, long ageMs, long decodeUs);
+    }
+
     private RustFeedCache() {}
 
     public static void saveShelvesAsync(@NonNull Context context,
@@ -95,6 +99,61 @@ public final class RustFeedCache {
             final long finalAge = ageMs;
             final long decodeUs = (System.nanoTime() - startNs) / 1000L;
             sMain.post(() -> cb.onLoaded(finalShelves, finalAge, decodeUs));
+        });
+    }
+
+    /** Async binary pack+write for grid sections (Subscriptions, History, Channels, Playlists). */
+    public static void saveGridAsync(@NonNull Context context,
+                                     @NonNull String key,
+                                     @NonNull List<Video> videos) {
+        final Context app = context.getApplicationContext();
+        final byte[] payload = encodeFlatVideosPayload(videos, null);
+        if (payload.length == 0) {
+            return;
+        }
+        sIo.execute(() -> {
+            try {
+                byte[] blob = TubeTubeRustBridge.packFeedBlob(System.currentTimeMillis(), payload);
+                writeFileAtomic(cacheFile(app, key), blob);
+            } catch (Exception e) {
+                Log.w(TAG, "saveGrid failed (" + key + "): " + e.getMessage());
+            }
+        });
+    }
+
+    /** Async binary read+CRC32+unpack for grid sections (< 3ms off main thread). */
+    public static void loadGridAsync(@NonNull Context context,
+                                     @NonNull String key,
+                                     @NonNull GridCallback cb) {
+        final Context app = context.getApplicationContext();
+        sIo.execute(() -> {
+            long startNs = System.nanoTime();
+            List<Video> videos = null;
+            long ageMs = -1L;
+            try {
+                byte[] blob = readFileBytes(cacheFile(app, key));
+                if (blob != null && blob.length > 0) {
+                    long[] savedAt = new long[1];
+                    byte[] raw = TubeTubeRustBridge.unpackFeedBlob(blob, savedAt);
+                    if (raw != null && raw.length > 0) {
+                        ageMs = Math.max(0L, System.currentTimeMillis() - savedAt[0]);
+                        if (ageMs <= MAX_HOME_AGE_MS) {
+                            List<TimestampedVideo> decoded = new ArrayList<>();
+                            decodeFlatVideosPayload(raw, decoded);
+                            videos = new ArrayList<>(decoded.size());
+                            for (TimestampedVideo tv : decoded) {
+                                videos.add(tv.video);
+                            }
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "loadGrid failed (" + key + "): " + e.getMessage());
+            }
+            final List<Video> finalVideos = videos;
+            final long finalAge = ageMs;
+            final long decodeUs = (System.nanoTime() - startNs) / 1000L;
+            sMain.post(() -> cb.onLoaded(finalVideos, finalAge, decodeUs));
         });
     }
 
@@ -254,6 +313,7 @@ public final class RustFeedCache {
                     .append(clean(v.videoId)).append('\t')
                     .append(clean(v.title)).append('\t')
                     .append(clean(v.author)).append('\t')
+                    .append(clean(v.secondTitle != null ? v.secondTitle.toString() : null)).append('\t')
                     .append(clean(v.cardImageUrl)).append('\t')
                     .append(clean(v.badge)).append('\t')
                     .append(clean(v.channelId)).append('\t')
@@ -274,19 +334,36 @@ public final class RustFeedCache {
             if (lineEnd < 0) lineEnd = len;
             if (lineEnd > lineStart) {
                 String line = text.substring(lineStart, lineEnd);
-                String[] f = splitTabs(line, 9);
+                String[] f = splitTabs(line, 10);
                 if (f != null && !f[1].isEmpty()) {
                     long ts = parseLongSafe(f[0], now);
                     Video v = new Video();
                     v.videoId = f[1];
                     v.title = f[2];
                     v.author = f[3].isEmpty() ? null : f[3];
-                    v.cardImageUrl = f[4].isEmpty() ? null : f[4];
-                    v.badge = f[5].isEmpty() ? null : f[5];
-                    v.channelId = f[6].isEmpty() ? null : f[6];
-                    v.percentWatched = parseIntSafe(f[7], 0);
-                    v.isShorts = "1".equals(f[8]);
+                    v.secondTitle = f[4].isEmpty() ? null : f[4];
+                    v.cardImageUrl = f[5].isEmpty() ? null : f[5];
+                    v.badge = f[6].isEmpty() ? null : f[6];
+                    v.channelId = f[7].isEmpty() ? null : f[7];
+                    v.percentWatched = parseIntSafe(f[8], 0);
+                    v.isShorts = "1".equals(f[9]);
                     out.add(new TimestampedVideo(v, ts));
+                } else {
+                    // Backward-compatible read for v0.2.0 9-column cached files
+                    String[] f9 = splitTabs(line, 9);
+                    if (f9 != null && !f9[1].isEmpty()) {
+                        long ts = parseLongSafe(f9[0], now);
+                        Video v = new Video();
+                        v.videoId = f9[1];
+                        v.title = f9[2];
+                        v.author = f9[3].isEmpty() ? null : f9[3];
+                        v.cardImageUrl = f9[4].isEmpty() ? null : f9[4];
+                        v.badge = f9[5].isEmpty() ? null : f9[5];
+                        v.channelId = f9[6].isEmpty() ? null : f9[6];
+                        v.percentWatched = parseIntSafe(f9[7], 0);
+                        v.isShorts = "1".equals(f9[8]);
+                        out.add(new TimestampedVideo(v, ts));
+                    }
                 }
             }
             lineStart = lineEnd + 1;

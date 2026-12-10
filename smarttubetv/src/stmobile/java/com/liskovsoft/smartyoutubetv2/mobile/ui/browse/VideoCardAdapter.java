@@ -133,6 +133,10 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         notifyItemRangeInserted(start, videos.size());
     }
 
+    public List<Video> snapshotVideos() {
+        return new ArrayList<>(mVideos);
+    }
+
     public void clear() {
         mVideos.clear();
         notifyDataSetChanged();
@@ -261,6 +265,15 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
             }
             return true;
         });
+        if (holder.more != null) {
+            holder.more.setVisibility(mLongClick != null ? View.VISIBLE : View.GONE);
+            holder.more.setOnClickListener(v -> {
+                KakashiMotion.hapticTick(v);
+                if (mLongClick != null) {
+                    mLongClick.onVideo(video);
+                }
+            });
+        }
     }
 
     /**
@@ -369,6 +382,7 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         final TextView title;
         final TextView author;
         final ImageView avatar; // null on Shorts/playlist cards
+        final ImageView more;   // 3-dot overflow button on standard cards
         String avatarChannelId;
         ChannelAvatarLoader.Callback avatarCallback;
 
@@ -382,6 +396,7 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
             title = itemView.findViewById(R.id.card_title);
             author = itemView.findViewById(R.id.card_author);
             avatar = itemView.findViewById(R.id.card_avatar);
+            more = itemView.findViewById(R.id.card_more);
         }
     }
 }

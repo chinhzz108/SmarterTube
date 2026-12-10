@@ -42,27 +42,34 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
     // last video off the *group*, where the Video↔Group back-reference is guaranteed
     // (the cards' raw Video objects sometimes lose it on Home's mixed-source shelves).
     private final List<VideoGroup> mGroups = new ArrayList<>();
-    private final RecyclerView.RecycledViewPool mPool = new RecyclerView.RecycledViewPool();
+    private final RecyclerView.RecycledViewPool mPool;
 
     public ShelfAdapter(int cardWidth, VideoCardAdapter.OnVideoAction click,
                         VideoCardAdapter.OnVideoAction longClick) {
-        this(cardWidth, click, longClick, null, false);
+        this(cardWidth, click, longClick, null, false, null);
     }
 
     public ShelfAdapter(int cardWidth, VideoCardAdapter.OnVideoAction click,
                         VideoCardAdapter.OnVideoAction longClick, OnShelfScrollEnd scrollEnd) {
-        this(cardWidth, click, longClick, scrollEnd, false);
+        this(cardWidth, click, longClick, scrollEnd, false, null);
     }
 
     public ShelfAdapter(int cardWidth, VideoCardAdapter.OnVideoAction click,
                         VideoCardAdapter.OnVideoAction longClick, OnShelfScrollEnd scrollEnd,
                         boolean hideShorts) {
+        this(cardWidth, click, longClick, scrollEnd, hideShorts, null);
+    }
+
+    public ShelfAdapter(int cardWidth, VideoCardAdapter.OnVideoAction click,
+                        VideoCardAdapter.OnVideoAction longClick, OnShelfScrollEnd scrollEnd,
+                        boolean hideShorts, RecyclerView.RecycledViewPool sharedPool) {
         mCardWidth = cardWidth;
         mHideShorts = hideShorts;
         mClick = click;
         mLongClick = longClick;
         mScrollEnd = scrollEnd;
-        mPool.setMaxRecycledViews(VideoCardAdapter.STYLE_VIDEO, 18);
+        mPool = sharedPool != null ? sharedPool : new RecyclerView.RecycledViewPool();
+        mPool.setMaxRecycledViews(VideoCardAdapter.STYLE_VIDEO, 24);
         mPool.setMaxRecycledViews(VideoCardAdapter.STYLE_SHORT, 12);
     }
 
@@ -126,6 +133,10 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
         for (VideoCardAdapter adapter : mAdapters) {
             adapter.sync(videos);
         }
+    }
+
+    public List<VideoGroup> snapshotGroups() {
+        return new ArrayList<>(mGroups);
     }
 
     public void clear() {

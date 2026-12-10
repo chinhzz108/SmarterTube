@@ -4,6 +4,7 @@ import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
+import android.graphics.Typeface;
 import android.os.Build.VERSION;
 import android.os.Build.VERSION_CODES;
 import android.os.Handler;
@@ -58,6 +59,8 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager;
 import com.liskovsoft.smartyoutubetv2.mobile.cast.CastPicker;
 import com.liskovsoft.smartyoutubetv2.mobile.notifications.MediaNotificationService;
+import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineDownloads;
+import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineSupport;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerState;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.utils.AppDialogUtil;
@@ -137,7 +140,14 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private TextView mPortraitLikeBtn;
     private TextView mPortraitDislikeBtn;
     private TextView mPortraitSubscribeBtn;
+    private TextView mPortraitDownloadBtn;
+    private TextView mPortraitQualityBtn;
     private ImageView mPortraitAvatarView;
+    private String mRawLikeCount;
+    private String mRawDislikeCount;
+    private boolean mUserTouchedLike;
+    private boolean mServerInitialLiked;
+    private boolean mServerInitialDisliked;
     // Independent metadata fetch for the avatar — must NOT use the shared
     // MediaServiceManager singleton, whose single disposable is constantly disposed by the
     // player's own metadata loads (which would cancel our avatar request before it resolves).
@@ -772,9 +782,15 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             mLastVideoId = video.videoId;
             mExactViews = null;
             mUploadDate = null;
+            mRawLikeCount = null;
+            mRawDislikeCount = null;
+            mUserTouchedLike = false;
+            mServerInitialLiked = false;
+            mServerInitialDisliked = false;
             setDescriptionExpanded(false);
             updateLiveChatEntry(null);
             loadAvatar(video);
+            refreshPortraitQualityBadge(null);
         }
 
         mTitleView.setText(video.getTitleFull() != null ? video.getTitleFull() : "");
@@ -786,19 +802,24 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         updateBellButton(video);
         loadLinkCards(video);
 
+        if (mPortraitDownloadBtn != null) {
+            boolean canDownload = OfflineSupport.isSupported()
+                    && video.videoId != null && !video.isLive;
+            mPortraitDownloadBtn.setVisibility(canDownload ? View.VISIBLE : View.GONE);
+        }
+
         mChannelView.setText(video.getAuthor() != null ? video.getAuthor() : "");
         mSubsView.setText(video.subscriberCount != null ? video.subscriberCount : "");
         mViewsView.setText(extractViews(video));
         // The stats line under the title carries views now (YouTube parity).
         mViewsView.setVisibility(View.GONE);
-        if (mPortraitLikeBtn != null) {
-            mPortraitLikeBtn.setText(video.likeCount != null
-                    ? Helpers.THUMB_UP + " " + video.likeCount : Helpers.THUMB_UP);
+        if (video.likeCount != null) {
+            mRawLikeCount = video.likeCount;
         }
-        if (mPortraitDislikeBtn != null) {
-            mPortraitDislikeBtn.setText(video.dislikeCount != null
-                    ? Helpers.THUMB_DOWN + " " + video.dislikeCount : Helpers.THUMB_DOWN);
+        if (video.dislikeCount != null) {
+            mRawDislikeCount = video.dislikeCount;
         }
+        renderLikeDislikeCounts();
 
         bindShortsChrome(video);
     }
@@ -863,11 +884,55 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             mShortsChannelView.setText(video.getAuthor() != null ? video.getAuthor() : "");
         }
         if (mShortsLikeCount != null) {
-            mShortsLikeCount.setText(video.likeCount != null ? video.likeCount : "");
+            renderLikeDislikeCounts();
         }
         // Reflect the like/dislike state if metadata is already known (async updates come through
         // the setButtonState override).
         syncLikeDislikeTint();
+    }
+
+    /** Records the pre-tap server Like/Dislike baseline once per video for optimistic +1/-1 counts. */
+    void noteUserLikeInteraction() {
+        if (!mUserTouchedLike) {
+            mServerInitialLiked = currentButtonState(R.id.action_thumbs_up) == PlayerUI.BUTTON_ON;
+            mServerInitialDisliked = currentButtonState(R.id.action_thumbs_down) == PlayerUI.BUTTON_ON;
+            mUserTouchedLike = true;
+        }
+    }
+
+    private void renderLikeDislikeCounts() {
+        boolean liked = currentButtonState(R.id.action_thumbs_up) == PlayerUI.BUTTON_ON;
+        boolean disliked = currentButtonState(R.id.action_thumbs_down) == PlayerUI.BUTTON_ON;
+        int likeDelta = mUserTouchedLike ? ((liked ? 1 : 0) - (mServerInitialLiked ? 1 : 0)) : 0;
+        int dislikeDelta = mUserTouchedLike ? ((disliked ? 1 : 0) - (mServerInitialDisliked ? 1 : 0)) : 0;
+
+        String displayLike = LikeCountFormatter.applyDelta(mRawLikeCount, likeDelta);
+        String displayDislike = LikeCountFormatter.applyDelta(mRawDislikeCount, dislikeDelta);
+
+        if (mPortraitLikeBtn != null) {
+            mPortraitLikeBtn.setText(displayLike != null
+                    ? Helpers.THUMB_UP + " " + displayLike : Helpers.THUMB_UP);
+        }
+        if (mPortraitDislikeBtn != null) {
+            mPortraitDislikeBtn.setText(displayDislike != null
+                    ? Helpers.THUMB_DOWN + " " + displayDislike : Helpers.THUMB_DOWN);
+        }
+        if (mShortsLikeCount != null) {
+            mShortsLikeCount.setText(displayLike != null ? displayLike : "");
+        }
+    }
+
+    /** Updates the 1-tap portrait Quality pill text (e.g. "1080p60" or "Quality"). */
+    void refreshPortraitQualityBadge(String qualityLabel) {
+        if (mPortraitQualityBtn == null || !isAdded()) {
+            return;
+        }
+        String text = !TextUtils.isEmpty(qualityLabel)
+                ? qualityLabel
+                : getString(R.string.mobile_player_quality_short);
+        if (!TextUtils.equals(mPortraitQualityBtn.getText(), text)) {
+            mPortraitQualityBtn.setText(text);
+        }
     }
 
     /** Tint the rail like/dislike icons to match the current button state. */
@@ -897,7 +962,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     }
 
     private void tintPortraitButton(TextView btn, boolean active) {
-        if (btn != null) btn.setTextColor(active ? SHORTS_ACTIVE_TINT : 0xFFAAAAAA);
+        if (btn != null) {
+            btn.setTextColor(active ? SHORTS_ACTIVE_TINT : 0xFFAAAAAA);
+            btn.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+        }
     }
 
     private void tintRailButton(ImageView btn, boolean active) {
@@ -920,9 +988,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (buttonId == R.id.action_thumbs_up) {
             if (mShortsLikeBtn    != null) tintRailButton(mShortsLikeBtn,    active);
             tintPortraitButton(mPortraitLikeBtn, active);
+            renderLikeDislikeCounts();
         } else if (buttonId == R.id.action_thumbs_down) {
             if (mShortsDislikeBtn    != null) tintRailButton(mShortsDislikeBtn,    active);
             tintPortraitButton(mPortraitDislikeBtn, active);
+            renderLikeDislikeCounts();
         } else if (buttonId == R.id.action_subscribe) {
             syncPortraitSubscribe(active);
         }
@@ -3175,16 +3245,19 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (mPortraitLikeBtn != null) {
             mPortraitLikeBtn.setOnClickListener(v -> {
                 KakashiMotion.likeBurst(v);
+                noteUserLikeInteraction();
                 PlaybackPresenter.instance(getContext())
                         .onButtonClicked(R.id.action_thumbs_up,
                                 currentButtonState(R.id.action_thumbs_up));
             });
         }
         if (mPortraitDislikeBtn != null) {
-            mPortraitDislikeBtn.setOnClickListener(v ->
-                    PlaybackPresenter.instance(getContext())
-                            .onButtonClicked(R.id.action_thumbs_down,
-                                    currentButtonState(R.id.action_thumbs_down)));
+            mPortraitDislikeBtn.setOnClickListener(v -> {
+                noteUserLikeInteraction();
+                PlaybackPresenter.instance(getContext())
+                        .onButtonClicked(R.id.action_thumbs_down,
+                                currentButtonState(R.id.action_thumbs_down));
+            });
         }
 
         // Actions under the video. They go straight to the presenter, so they work whether or not
@@ -3196,6 +3269,28 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             shareBtn.setOnClickListener(v -> MobileShareDialog.show(activity)); // "start at" option (#83)
         }
         bindPanelAction(activity, R.id.mobile_video_save_btn, R.id.action_playlist_add);
+        mPortraitDownloadBtn = activity.findViewById(R.id.mobile_video_download_btn);
+        if (mPortraitDownloadBtn != null) {
+            mPortraitDownloadBtn.setOnClickListener(v -> {
+                KakashiMotion.hapticTick(v);
+                Video current = PlaybackPresenter.instance(getContext()).getVideo();
+                if (current != null && current.videoId != null && !current.isLive) {
+                    OfflineDownloads.saveWithNotice(activity, current.videoId, current.title, current.author);
+                }
+            });
+        }
+        mPortraitQualityBtn = activity.findViewById(R.id.mobile_video_quality_btn);
+        if (mPortraitQualityBtn != null) {
+            mPortraitQualityBtn.setOnClickListener(v -> {
+                KakashiMotion.hapticTick(v);
+                if (mModernChrome != null) {
+                    mModernChrome.openVideoQualitySheet();
+                } else {
+                    PlaybackPresenter.instance(getContext())
+                            .onButtonClicked(R.id.lb_control_high_quality, 0);
+                }
+            });
+        }
         bindPanelAction(activity, R.id.mobile_video_queue_btn, R.id.action_playback_queue);
         bindPanelAction(activity, R.id.mobile_video_comments_card, R.id.action_chat);
 
@@ -3235,14 +3330,18 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
             if (mShortsLikeBtn != null) {
                 // Pass the CURRENT state so the controller toggles correctly (BUTTON_ON -> remove).
-                mShortsLikeBtn.setOnClickListener(v ->
-                        PlaybackPresenter.instance(getContext())
-                                .onButtonClicked(R.id.action_thumbs_up, currentButtonState(R.id.action_thumbs_up)));
+                mShortsLikeBtn.setOnClickListener(v -> {
+                    noteUserLikeInteraction();
+                    PlaybackPresenter.instance(getContext())
+                            .onButtonClicked(R.id.action_thumbs_up, currentButtonState(R.id.action_thumbs_up));
+                });
             }
             if (mShortsDislikeBtn != null) {
-                mShortsDislikeBtn.setOnClickListener(v ->
-                        PlaybackPresenter.instance(getContext())
-                                .onButtonClicked(R.id.action_thumbs_down, currentButtonState(R.id.action_thumbs_down)));
+                mShortsDislikeBtn.setOnClickListener(v -> {
+                    noteUserLikeInteraction();
+                    PlaybackPresenter.instance(getContext())
+                            .onButtonClicked(R.id.action_thumbs_down, currentButtonState(R.id.action_thumbs_down));
+                });
             }
             if (mShortsCommentsBtn != null) {
                 // Comments are triggered via the chat action (CommentsController listens for action_chat).
@@ -3285,14 +3384,14 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             TextView shortsNavLabel = mShortsNavBar.findViewById(R.id.shorts_nav_shorts_label);
             if (shortsNavIcon != null) {
                 shortsNavIcon.setImageResource(hideShorts
-                        ? R.drawable.ic_nav_explore : R.drawable.ic_shorts_nav_shorts);
+                        ? R.drawable.ic_nav_history : R.drawable.ic_shorts_nav_shorts);
             }
             if (shortsNavLabel != null) {
                 shortsNavLabel.setText(hideShorts
-                        ? R.string.mobile_nav_explore : R.string.header_shorts);
+                        ? R.string.header_history : R.string.header_shorts);
             }
             mShortsNavBar.findViewById(R.id.shorts_nav_shorts).setOnClickListener(v ->
-                    navigateToSection(hideShorts ? MediaGroup.TYPE_MUSIC : MediaGroup.TYPE_SHORTS));
+                    navigateToSection(hideShorts ? MediaGroup.TYPE_HISTORY : MediaGroup.TYPE_SHORTS));
             mShortsNavBar.findViewById(R.id.shorts_nav_subscriptions).setOnClickListener(v ->
                     navigateToSection(MediaGroup.TYPE_SUBSCRIPTIONS));
             mShortsNavBar.findViewById(R.id.shorts_nav_playlists).setOnClickListener(v -> {

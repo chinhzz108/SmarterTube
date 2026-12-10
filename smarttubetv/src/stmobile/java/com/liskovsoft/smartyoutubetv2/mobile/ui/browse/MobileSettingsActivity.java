@@ -38,7 +38,7 @@ import java.util.Set;
 public class MobileSettingsActivity extends MobileActivity {
     private List<SettingsItem> mItems;
     private final Set<SettingsItem> mScannable = new HashSet<>();
-    private List<SettingsSearchIndex.Entry> mIndex;
+    private SettingsSearchIndex.CompiledIndex mCompiledIndex;
     private SettingsSearchAdapter mSearchAdapter;
     private RecyclerView mResults;
     private View mEmpty;
@@ -128,10 +128,10 @@ public class MobileSettingsActivity extends MobileActivity {
             mEmpty.setVisibility(View.GONE);
             return;
         }
-        if (mIndex == null) {
-            mIndex = MobileSettingsSearch.build(mItems, mScannable);
+        if (mCompiledIndex == null) {
+            mCompiledIndex = SettingsSearchIndex.compile(MobileSettingsSearch.build(mItems, mScannable));
         }
-        List<SettingsSearchIndex.Entry> results = SettingsSearchIndex.filter(mIndex, query);
+        List<SettingsSearchIndex.Entry> results = mCompiledIndex.filter(query);
         mSearchAdapter.setResults(results);
         mEmpty.setVisibility(results.isEmpty() ? View.VISIBLE : View.GONE);
     }
@@ -157,7 +157,7 @@ public class MobileSettingsActivity extends MobileActivity {
     protected void onResume() {
         super.onResume();
         // Back from a section dialog: values may have changed, so re-read them on the next search.
-        mIndex = null;
+        mCompiledIndex = null;
         if (mSearchBox != null && mSearchBox.length() > 0) {
             updateResults(mSearchBox.getText().toString());
         }

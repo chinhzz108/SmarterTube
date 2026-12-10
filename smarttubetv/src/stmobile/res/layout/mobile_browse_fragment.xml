@@ -266,7 +266,7 @@
                 android:textSize="11sp" />
         </LinearLayout>
 
-        <!-- Explore (Trending / Gaming / Music — works immediately without sign-in) -->
+        <!-- History (personal no-Shorts builds) or Shorts (standard GitHub builds) -->
         <LinearLayout
             android:id="@+id/nav_explore"
             android:layout_width="0dp"
@@ -286,7 +286,7 @@
                     android:layout_width="22dp"
                     android:layout_height="22dp"
                     android:layout_gravity="center"
-                    android:src="@drawable/ic_nav_explore"
+                    android:src="@drawable/ic_nav_history"
                     android:tint="@color/mobile_text_secondary" />
             </FrameLayout>
 
@@ -297,7 +297,7 @@
                 android:layout_marginTop="2dp"
                 android:singleLine="true"
                 android:ellipsize="end"
-                android:text="@string/mobile_nav_explore"
+                android:text="@string/header_history"
                 android:textColor="@color/mobile_text_secondary"
                 android:textSize="11sp" />
         </LinearLayout>

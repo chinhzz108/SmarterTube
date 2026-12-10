@@ -110,34 +110,34 @@
 
         <ImageButton
             android:id="@+id/modern_previous"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="60dp"
+            android:layout_height="60dp"
             android:background="@drawable/bg_player_centre_button"
             android:contentDescription="@string/mobile_player_previous"
-            android:padding="12dp"
-            android:scaleType="centerInside"
+            android:padding="14dp"
+            android:scaleType="fitCenter"
             android:src="@drawable/ic_player_skip_previous" />
 
         <ImageButton
             android:id="@+id/modern_play_pause"
-            android:layout_width="64dp"
-            android:layout_height="64dp"
-            android:layout_marginStart="44dp"
-            android:layout_marginEnd="44dp"
+            android:layout_width="80dp"
+            android:layout_height="80dp"
+            android:layout_marginStart="50dp"
+            android:layout_marginEnd="50dp"
             android:background="@drawable/bg_player_centre_button"
             android:contentDescription="@string/mobile_player_play_pause"
-            android:padding="16dp"
-            android:scaleType="centerInside"
+            android:padding="17dp"
+            android:scaleType="fitCenter"
             android:src="@drawable/ic_shorts_pause" />
 
         <ImageButton
             android:id="@+id/modern_next"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="60dp"
+            android:layout_height="60dp"
             android:background="@drawable/bg_player_centre_button"
             android:contentDescription="@string/mobile_player_next"
-            android:padding="12dp"
-            android:scaleType="centerInside"
+            android:padding="14dp"
+            android:scaleType="fitCenter"
             android:src="@drawable/ic_player_skip_next" />
     </LinearLayout>
 

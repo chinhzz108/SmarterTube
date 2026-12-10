@@ -214,8 +214,14 @@ final class ModernPlayerChrome {
             }
         });
         mChannel.setOnClickListener(v -> clickAction(R.id.action_channel));
-        mLike.setOnClickListener(v -> clickAction(R.id.action_thumbs_up));
-        mDislike.setOnClickListener(v -> clickAction(R.id.action_thumbs_down));
+        mLike.setOnClickListener(v -> {
+            mHost.noteUserLikeInteraction();
+            clickAction(R.id.action_thumbs_up);
+        });
+        mDislike.setOnClickListener(v -> {
+            mHost.noteUserLikeInteraction();
+            clickAction(R.id.action_thumbs_down);
+        });
         mRoot.findViewById(R.id.modern_comments).setOnClickListener(v -> clickAction(R.id.action_chat));
         mRoot.findViewById(R.id.modern_save).setOnClickListener(v -> clickAction(R.id.action_playlist_add));
         mRoot.findViewById(R.id.modern_share).setOnClickListener(v -> MobileShareDialog.show(mActivity)); // "start at" option (#83)
@@ -416,11 +422,11 @@ final class ModernPlayerChrome {
      * portrait 16:9 strip so centre buttons never collide with the bottom timestamp/seek bar.
      */
     private void applyTransportSizing(boolean fullscreen) {
-        int sideSize = dp(fullscreen ? 48 : 40);
-        int sidePad = dp(fullscreen ? 12 : 10);
-        int playSize = dp(fullscreen ? 64 : 52);
-        int playPad = dp(fullscreen ? 16 : 13);
-        int playMargin = dp(fullscreen ? 44 : 28);
+        int sideSize = dp(fullscreen ? 60 : 50);
+        int sidePad = dp(fullscreen ? 14 : 12);
+        int playSize = dp(fullscreen ? 80 : 66);
+        int playPad = dp(fullscreen ? 17 : 14);
+        int playMargin = dp(fullscreen ? 50 : 34);
         int seekHeight = dp(fullscreen ? 32 : 24);
         int fsSize = dp(fullscreen ? 42 : 36);
         int fsPad = dp(fullscreen ? 9 : 7);
@@ -530,6 +536,7 @@ final class ModernPlayerChrome {
         tint(mLike, isOn(R.id.action_thumbs_up));
         tint(mDislike, isOn(R.id.action_thumbs_down));
         updateFillButton();
+        mHost.refreshPortraitQualityBadge(currentQualityShortLabel());
     }
 
     // ---- Screen Lock ---------------------------------------------------------------------------
@@ -670,13 +677,19 @@ final class ModernPlayerChrome {
 
     private void openActionsSheet() {
         List<Action> actions = new ArrayList<>();
+        // Row #1: YouTube-style Video Quality picker (144p -> 4K + Auto).
+        Action videoQuality = new Action(R.id.action_mobile_video_quality,
+                mActivity.getString(R.string.mobile_player_quality_row, currentQualitySummary()));
+        videoQuality.setIcon(ContextCompat.getDrawable(mActivity, R.drawable.ic_video_quality));
+        actions.add(videoQuality);
+
         // The CC button is an on/off toggle once a track was chosen; its language picker is a long-press,
         // undiscoverable on a phone. This row (always present, independent of the "Setup player buttons"
         // list) opens the picker.
         Action subtitles = new Action(R.id.lb_control_closed_captioning, mActivity.getString(R.string.subtitle_category_title));
         subtitles.setIcon(mCc.getDrawable());
         actions.add(subtitles);
-        // YouTube phone parity rows right at the top: Quick Speed, Loop, Sleep Timer, Lock Screen.
+        // YouTube phone parity rows right at the top: Quick Speed, Loop, Chapters, Sleep Timer, Lock Screen.
         String speedLabel = formatSpeed(mHost.getSpeed());
         Action quickSpeed = new Action(R.id.action_mobile_quick_speed,
                 mActivity.getString(R.string.mobile_player_speed_row, speedLabel));
@@ -688,6 +701,14 @@ final class ModernPlayerChrome {
                 mActivity.getString(looping ? R.string.mobile_player_loop_on : R.string.mobile_player_loop_off));
         quickLoop.setIcon(ContextCompat.getDrawable(mActivity, R.drawable.ic_quick_loop));
         actions.add(quickLoop);
+
+        List<Video> chapters = mHost.chapters();
+        if (chapters != null && !chapters.isEmpty()) {
+            Action chaptersRow = new Action(R.id.action_mobile_chapters,
+                    mActivity.getString(R.string.mobile_player_chapters_row, chapters.size()));
+            chaptersRow.setIcon(ContextCompat.getDrawable(mActivity, R.drawable.ic_chapters));
+            actions.add(chaptersRow);
+        }
 
         Action sleepTimer = new Action(R.id.action_mobile_sleep_timer,
                 mActivity.getString(R.string.mobile_sleep_timer_row, SleepTimerController.statusLabel(mActivity)));
@@ -814,6 +835,165 @@ final class ModernPlayerChrome {
             super(R.id.action_mobile_audio_track_item, label);
             this.format = format;
         }
+    }
+
+    private static final class VideoQualityAction extends Action {
+        final FormatItem format;
+        final String displayLabel;
+
+        VideoQualityAction(FormatItem format, String rowLabel, String displayLabel) {
+            super(R.id.action_mobile_video_quality_item, rowLabel);
+            this.format = format;
+            this.displayLabel = displayLabel;
+        }
+    }
+
+    private static final class ChapterAction extends Action {
+        final long startTimeMs;
+
+        ChapterAction(long startTimeMs, String rowLabel) {
+            super(R.id.action_mobile_chapter_item, rowLabel);
+            this.startTimeMs = startTimeMs;
+        }
+    }
+
+    /** Short active quality label (e.g. "1080p60", "720p") for the portrait Quality pill. */
+    String currentQualityShortLabel() {
+        PlaybackView player = PlaybackPresenter.instance(mActivity).getPlayer();
+        FormatItem active = player != null && player.isEngineInitialized() ? player.getVideoFormat() : null;
+        return VideoQualitySelector.shortLabel(active);
+    }
+
+    private boolean isVideoQualityAutoMode() {
+        PlayerData pd = PlayerData.instance(mActivity);
+        FormatItem temp = pd.getTempVideoFormat();
+        if (temp != null) {
+            return VideoQualitySelector.isAutoMode(temp);
+        }
+        return VideoQualitySelector.isAutoMode(pd.getFormat(FormatItem.TYPE_VIDEO));
+    }
+
+    private String currentQualitySummary() {
+        String activeLabel = currentQualityShortLabel();
+        if (isVideoQualityAutoMode()) {
+            return activeLabel != null
+                    ? mActivity.getString(R.string.mobile_player_quality_auto_active, activeLabel)
+                    : mActivity.getString(R.string.mobile_player_quality_auto);
+        }
+        return activeLabel != null ? activeLabel : mActivity.getString(R.string.mobile_player_quality_auto);
+    }
+
+    /** Opens the clean phone-style Video Quality picker (Auto + 4K down to 144p + Advanced). */
+    void openVideoQualitySheet() {
+        PlaybackView player = PlaybackPresenter.instance(mActivity).getPlayer();
+        List<FormatItem> allFormats = player != null && player.isEngineInitialized() ? player.getVideoFormats() : null;
+        FormatItem active = player != null && player.isEngineInitialized() ? player.getVideoFormat() : null;
+        List<VideoQualitySelector.Choice> choices = VideoQualitySelector.buildChoices(allFormats, active);
+        if (choices.isEmpty()) {
+            Toast.makeText(mActivity, R.string.mobile_player_quality_unavailable, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean autoMode = isVideoQualityAutoMode();
+        String activeShort = VideoQualitySelector.shortLabel(active);
+        String autoText = activeShort != null
+                ? mActivity.getString(R.string.mobile_player_quality_auto_active, activeShort)
+                : mActivity.getString(R.string.mobile_player_quality_auto);
+
+        List<Action> rows = new ArrayList<>();
+        rows.add(new Action(R.id.action_mobile_back, mActivity.getString(R.string.mobile_player_back_to_settings)));
+        rows.add(new VideoQualityAction(FormatItem.VIDEO_AUTO,
+                autoMode ? "✓  " + autoText : autoText,
+                mActivity.getString(R.string.mobile_player_quality_auto)));
+        for (VideoQualitySelector.Choice c : choices) {
+            boolean selected = !autoMode && VideoQualitySelector.matchesActive(c, active);
+            rows.add(new VideoQualityAction(c.format, selected ? "✓  " + c.label : c.label, c.label));
+        }
+        if (allFormats != null && allFormats.size() > choices.size()) {
+            rows.add(new Action(R.id.action_mobile_video_quality_all,
+                    mActivity.getString(R.string.mobile_player_quality_advanced)));
+        }
+        mSheetTitle.setText(R.string.mobile_player_quality_title);
+        mSheetList.setAdapter(new ActionAdapter(rows));
+        showSheet(Math.min(rows.size() * dp(SHEET_ROW_HEIGHT_DP), maxSheetListHeight()));
+    }
+
+    private void openAllVideoFormatsSheet() {
+        PlaybackView player = PlaybackPresenter.instance(mActivity).getPlayer();
+        List<FormatItem> allFormats = player != null && player.isEngineInitialized() ? player.getVideoFormats() : null;
+        FormatItem active = player != null && player.isEngineInitialized() ? player.getVideoFormat() : null;
+        String activeId = active != null ? active.getFormatId() : null;
+        List<Action> rows = new ArrayList<>();
+        rows.add(new Action(R.id.action_mobile_video_quality, "‹  " + mActivity.getString(R.string.mobile_player_quality_title)));
+        if (allFormats != null) {
+            for (FormatItem fmt : allFormats) {
+                if (fmt == null || fmt.getFormatId() == null || fmt.getHeight() <= 0) {
+                    continue;
+                }
+                String title = fmt.getTitle() != null && fmt.getTitle().length() > 0
+                        ? fmt.getTitle().toString()
+                        : (VideoQualitySelector.shortLabel(fmt) != null ? VideoQualitySelector.shortLabel(fmt) : fmt.getFormatId());
+                boolean selected = activeId != null && activeId.equals(fmt.getFormatId());
+                rows.add(new VideoQualityAction(fmt, selected ? "✓  " + title : title, title));
+            }
+        }
+        mSheetTitle.setText(R.string.mobile_player_quality_advanced);
+        mSheetList.setAdapter(new ActionAdapter(rows));
+        showSheet(Math.min(rows.size() * dp(SHEET_ROW_HEIGHT_DP), maxSheetListHeight()));
+    }
+
+    private void applyVideoQuality(FormatItem format, String displayLabel) {
+        PlaybackView player = PlaybackPresenter.instance(mActivity).getPlayer();
+        if (player == null || format == null) {
+            return;
+        }
+        player.setFormat(format);
+        PlayerData pd = PlayerData.instance(mActivity);
+        if (format == FormatItem.VIDEO_AUTO) {
+            pd.setTempVideoFormat(null);
+            pd.setFormat(FormatItem.VIDEO_AUTO);
+        } else {
+            FormatItem saved = pd.getFormat(FormatItem.TYPE_VIDEO);
+            if (saved != null && saved.isPreset()) {
+                pd.setTempVideoFormat(format);
+            } else {
+                pd.setFormat(format);
+            }
+        }
+        if (!player.containsMedia()) {
+            player.reloadPlayback();
+        }
+        mHost.refreshPortraitQualityBadge(format == FormatItem.VIDEO_AUTO ? currentQualityShortLabel() : displayLabel);
+        Toast.makeText(mActivity,
+                mActivity.getString(R.string.mobile_player_quality_set, displayLabel),
+                Toast.LENGTH_SHORT).show();
+        mHost.hideControlsOverlay(false);
+    }
+
+    private void openChaptersSheet() {
+        List<Video> chapters = mHost.chapters();
+        if (chapters == null || chapters.isEmpty()) {
+            return;
+        }
+        long posMs = mHost.getPositionMs();
+        int activeIdx = 0;
+        for (int i = 0; i < chapters.size(); i++) {
+            if (chapters.get(i).startTimeMs <= posMs) {
+                activeIdx = i;
+            } else {
+                break;
+            }
+        }
+        List<Action> rows = new ArrayList<>();
+        rows.add(new Action(R.id.action_mobile_back, mActivity.getString(R.string.mobile_player_back_to_settings)));
+        for (int i = 0; i < chapters.size(); i++) {
+            Video ch = chapters.get(i);
+            String title = ch.getTitle() != null ? ch.getTitle() : "";
+            String text = format(ch.startTimeMs) + "  ·  " + title;
+            rows.add(new ChapterAction(ch.startTimeMs, i == activeIdx ? "✓  " + text : text));
+        }
+        mSheetTitle.setText(R.string.mobile_player_chapters_title);
+        mSheetList.setAdapter(new ActionAdapter(rows));
+        showSheet(Math.min(rows.size() * dp(SHEET_ROW_HEIGHT_DP), maxSheetListHeight()));
     }
 
     private static final class QuickSpeedAction extends Action {
@@ -969,7 +1149,11 @@ final class ModernPlayerChrome {
             return true;
         }
         long id = action.getId();
-        if (id == R.id.lb_control_closed_captioning) {
+        // Handled directly by our phone-native Modern sheet rows above (avoid duplicate TV entries).
+        if (id == R.id.lb_control_closed_captioning
+                || id == R.id.lb_control_high_quality
+                || id == R.id.action_video_speed
+                || id == R.id.action_repeat_mode) {
             return true;
         }
         // Like/dislike are on screen in both orientations (portrait: the panel under the video).
@@ -1120,6 +1304,31 @@ final class ModernPlayerChrome {
                 }
                 if (action.getId() == R.id.action_mobile_more) {
                     openMoreSheet(); // swap the list in place
+                    return;
+                }
+                if (action.getId() == R.id.action_mobile_video_quality) {
+                    openVideoQualitySheet();
+                    return;
+                }
+                if (action.getId() == R.id.action_mobile_video_quality_all) {
+                    openAllVideoFormatsSheet();
+                    return;
+                }
+                if (action instanceof VideoQualityAction) {
+                    VideoQualityAction qa = (VideoQualityAction) action;
+                    closeSheet();
+                    applyVideoQuality(qa.format, qa.displayLabel);
+                    return;
+                }
+                if (action.getId() == R.id.action_mobile_chapters) {
+                    openChaptersSheet();
+                    return;
+                }
+                if (action instanceof ChapterAction) {
+                    closeSheet();
+                    mHost.setPositionMs(((ChapterAction) action).startTimeMs);
+                    mHost.setPlayWhenReady(true);
+                    mHost.tickle();
                     return;
                 }
                 if (action.getId() == R.id.action_mobile_audio_track) {

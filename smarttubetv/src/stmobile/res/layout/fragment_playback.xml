@@ -462,6 +462,34 @@
                     android:textSize="14sp" />
 
                 <TextView
+                    android:id="@+id/mobile_video_download_btn"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_mobile_panel_pill"
+                    android:gravity="center"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp"
+                    android:text="@string/mobile_player_download_short"
+                    android:textColor="@android:color/white"
+                    android:textSize="14sp"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/mobile_video_quality_btn"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_mobile_panel_pill"
+                    android:gravity="center"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp"
+                    android:text="@string/mobile_player_quality_short"
+                    android:textColor="#FF38BDF8"
+                    android:textStyle="bold"
+                    android:textSize="14sp" />
+
+                <TextView
                     android:id="@+id/mobile_video_queue_btn"
                     android:layout_width="wrap_content"
                     android:layout_height="36dp"

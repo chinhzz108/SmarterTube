@@ -1,6 +1,7 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.dialogs;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.text.TextUtils;
@@ -21,6 +22,8 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
+import androidx.core.widget.ImageViewCompat;
 import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -432,12 +435,16 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
         Account account = MobileCommentComposer.getCurrentAccount();
         if (mComposerAvatar != null) {
             if (account != null && !TextUtils.isEmpty(account.getAvatarImageUrl())) {
+                ImageViewCompat.setImageTintList(mComposerAvatar, null);
                 Glide.with(this)
                         .load(account.getAvatarImageUrl())
                         .placeholder(R.drawable.browse_title_account)
                         .circleCrop()
                         .into(mComposerAvatar);
             } else {
+                Glide.with(this).clear(mComposerAvatar);
+                ImageViewCompat.setImageTintList(mComposerAvatar, ColorStateList.valueOf(
+                        ContextCompat.getColor(requireContext(), R.color.mobile_text_secondary)));
                 mComposerAvatar.setImageResource(R.drawable.browse_title_account);
             }
         }

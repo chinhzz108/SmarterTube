@@ -121,30 +121,63 @@ final class SettingsSearchIndex {
     }
 
     /**
+     * Pre-compiled flat-buffer Rust search index. Built ONCE per Settings open so every keystroke
+     * queries the pre-folded ASCII buffer in a single JNI call with zero Unicode folding overhead.
+     */
+    static final class CompiledIndex {
+        final List<Entry> entries;
+        final byte[] foldedFlatIndex;
+        final String[] foldedTitles;
+
+        CompiledIndex(List<Entry> entries) {
+            this.entries = entries != null ? entries : Collections.emptyList();
+            int n = this.entries.size();
+            String[] titles = new String[n];
+            String[] contexts = new String[n];
+            String[] summaries = new String[n];
+            String[] extras = new String[n];
+            this.foldedTitles = new String[n];
+            for (int i = 0; i < n; i++) {
+                Entry e = this.entries.get(i);
+                titles[i] = e.title;
+                contexts[i] = e.category + " " + e.section;
+                summaries[i] = e.summary;
+                extras[i] = e.extra;
+                this.foldedTitles[i] = TubeTubeRustBridge.foldText(e.title);
+            }
+            this.foldedFlatIndex = TubeTubeRustBridge.buildFoldedSettingsIndex(titles, contexts, summaries, extras);
+        }
+
+        List<Entry> filter(String query) {
+            return filterWithCompiled(this, query);
+        }
+    }
+
+    static CompiledIndex compile(List<Entry> all) {
+        return new CompiledIndex(all);
+    }
+
+    /**
      * Entries matching {@code query}: every whitespace-separated word must appear (Vietnamese
      * diacritic-insensitive, case-insensitive, plus 1-edit typo fuzzy fallback via native Rust core).
      * Title hits rank first, then category/section, then summary, then option labels; ties keep
      * the settings' own order.
      */
     static List<Entry> filter(List<Entry> all, String query) {
+        if (all == null || all.isEmpty() || query == null || query.trim().isEmpty()) {
+            return new ArrayList<>();
+        }
+        return filterWithCompiled(new CompiledIndex(all), query);
+    }
+
+    private static List<Entry> filterWithCompiled(CompiledIndex compiled, String query) {
         List<Entry> out = new ArrayList<>();
         String trimmed = query == null ? "" : query.trim();
-        if (trimmed.isEmpty() || all == null || all.isEmpty()) {
+        if (trimmed.isEmpty() || compiled.entries.isEmpty()) {
             return out;
         }
-        int n = all.size();
-        String[] titles = new String[n];
-        String[] contexts = new String[n];
-        String[] summaries = new String[n];
-        String[] extras = new String[n];
-        for (int i = 0; i < n; i++) {
-            Entry e = all.get(i);
-            titles[i] = e.title;
-            contexts[i] = e.category + " " + e.section;
-            summaries[i] = e.summary;
-            extras[i] = e.extra;
-        }
-        int[] rawScores = TubeTubeRustBridge.scoreSettingsBatch(titles, contexts, summaries, extras, trimmed);
+        int n = compiled.entries.size();
+        int[] rawScores = TubeTubeRustBridge.scoreSettingsFlat(compiled.foldedFlatIndex, trimmed);
         String foldedFirstWord = TubeTubeRustBridge.foldText(trimmed).split("\\s+")[0];
 
         List<int[]> scored = new ArrayList<>(); // {score, index}
@@ -154,19 +187,19 @@ final class SettingsSearchIndex {
             if (raw < 0) {
                 continue;
             }
-            Entry e = all.get(i);
+            Entry e = compiled.entries.get(i);
             if (!seen.add(e.section + "\u0001" + e.category + "\u0001" + e.title)) {
                 continue;
             }
             int rank = raw * 2;
-            if (raw == 0 && !TubeTubeRustBridge.foldText(e.title).startsWith(foldedFirstWord)) {
+            if (raw == 0 && !compiled.foldedTitles[i].startsWith(foldedFirstWord)) {
                 rank = 1; // exact title starting with first word beats substring title match
             }
             scored.add(new int[]{rank, i});
         }
         Collections.sort(scored, (a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(a[1], b[1])); // List.sort is API 24 (#116)
         for (int[] s : scored) {
-            out.add(all.get(s[1]));
+            out.add(compiled.entries.get(s[1]));
             if (out.size() >= MAX_RESULTS) {
                 break;
             }

@@ -95,4 +95,33 @@ public class TubeTubeRustBridgeTest {
         assertTrue(!c.isEmpty() && !c.contains("+") && !c.contains("/"));
         assertTrue(!r.isEmpty() && r.length() > c.length());
     }
+
+    @Test
+    public void flatBufferV03Apis_workEndToEnd() {
+        String[] titles = {"Phụ đề", "Video quality"};
+        String[] contexts = {"Trình phát", "Player"};
+        String[] summaries = {"Tiếng Việt", "1080p"};
+        String[] extras = {"", "Subtitles"};
+        byte[] folded = TubeTubeRustBridge.buildFoldedSettingsIndex(titles, contexts, summaries, extras);
+        assertArrayEquals(new int[]{0, -1}, TubeTubeRustBridge.scoreSettingsFlat(folded, "phu de"));
+        assertArrayEquals(new int[]{-1, 7}, TubeTubeRustBridge.scoreSettingsFlat(folded, "subtitls"));
+
+        byte[] ids = "v1\ns1\nv2\nv1\nv3\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        boolean[] shorts = {false, true, false, false, false};
+        assertArrayEquals(new int[]{0, 2, 4}, TubeTubeRustBridge.filterDedupFlat(ids, shorts, true));
+
+        long fp1 = TubeTubeRustBridge.feedFingerprintBytes("v1\nv2\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        long fp2 = TubeTubeRustBridge.feedFingerprintBytes("v2\nv1\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertTrue(fp1 != 0L && fp1 != fp2);
+
+        byte[] packedTexts = TubeTubeRustBridge.packTextsForBatch(java.util.Arrays.asList(
+                "Xem 01:30 #Kakashi", "https://youtu.be/abc12345678"));
+        int[] batch = TubeTubeRustBridge.scanRichLinksBatch(packedTexts, true);
+        assertEquals(3 * 5, batch.length);
+        assertEquals(0, batch[0]); // item 0
+        assertEquals(TubeTubeRustBridge.LINK_TYPE_TIMESTAMP, batch[1]);
+        assertEquals(90, batch[4]);
+        assertEquals(1, batch[10]); // item 1
+        assertEquals(TubeTubeRustBridge.LINK_TYPE_URL, batch[11]);
+    }
 }

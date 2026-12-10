@@ -283,7 +283,24 @@
     <string name="mobile_comment_signin_toast">Sign in to post a comment</string>
     <string name="mobile_comment_no_video">No active video for commenting</string>
 
-    <!-- YouTube phone player parity: Quick Speed, Loop, Sleep Timer, Screen Lock -->
+    <!-- YouTube phone player parity: Video Quality, Chapters, Quick Speed, Loop, Sleep Timer, Screen Lock -->
+    <string name="mobile_player_quality_row">Quality · %1$s</string>
+    <string name="mobile_player_quality_title">Video quality</string>
+    <string name="mobile_player_quality_auto">Auto</string>
+    <string name="mobile_player_quality_auto_active">Auto (%1$s)</string>
+    <string name="mobile_player_quality_advanced">Advanced (all codecs &amp; bitrates)</string>
+    <string name="mobile_player_quality_set">Quality: %1$s</string>
+    <string name="mobile_player_quality_unavailable">Quality options loading…</string>
+    <string name="mobile_player_quality_short">Quality</string>
+    <string name="mobile_player_download_short">Download</string>
+    <string name="mobile_player_chapters_row">Chapters (%1$d)</string>
+    <string name="mobile_player_chapters_title">Chapters</string>
+    <string name="mobile_card_more">Video options</string>
+    <string name="mobile_empty_notifications_guest">Sign in to see new uploads and notifications from your channels.</string>
+    <string name="mobile_empty_notifications_none">No notifications yet. Pull down to refresh.</string>
+    <string name="mobile_empty_history_guest">Sign in to sync your watch history across devices.</string>
+    <string name="mobile_empty_history_none">No watch history yet. Videos you watch will appear here.</string>
+    <string name="mobile_empty_signin_cta">Sign in</string>
     <string name="mobile_player_speed_row">Playback speed · %1$s</string>
     <string name="mobile_player_speed_title">Playback speed</string>
     <string name="mobile_player_speed_normal">Normal (1x)</string>
