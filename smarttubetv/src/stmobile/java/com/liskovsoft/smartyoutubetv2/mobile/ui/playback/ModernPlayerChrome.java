@@ -278,13 +278,14 @@ final class ModernPlayerChrome {
         mPreviewChapter.setText(chapter != null ? chapter : "");
         mPreviewChapter.setVisibility(chapter != null ? View.VISIBLE : View.GONE);
 
-        // Keep the bubble centred over the thumb, inside the chrome's (padded) bounds.
+        // Keep the bubble centred over the thumb, inside the bottom bar's symmetric safe bounds.
         int width = dp(mLandscape ? PREVIEW_WIDTH_LANDSCAPE_DP : PREVIEW_WIDTH_DP);
+        int padL = mBottom.getPaddingLeft();
+        int padR = mBottom.getPaddingRight();
         int trackWidth = mSeek.getWidth() - mSeek.getPaddingLeft() - mSeek.getPaddingRight();
         float thumbX = mBottom.getLeft() + mSeek.getLeft() + mSeek.getPaddingLeft() + trackWidth * (float) progress / SEEK_MAX;
-        float left = Math.max(mRoot.getPaddingLeft(),
-                Math.min(thumbX - width / 2f, mRoot.getWidth() - mRoot.getPaddingRight() - width));
-        mPreview.setTranslationX(left - mRoot.getPaddingLeft());
+        float left = Math.max(padL, Math.min(thumbX - width / 2f, mRoot.getWidth() - padR - width));
+        mPreview.setTranslationX(left);
 
         long[] positions = mStoryboard.getSeekPositions();
         if (positions == null || duration <= 0) {
@@ -392,13 +393,29 @@ final class ModernPlayerChrome {
     }
 
     private void applySidePadding() {
-        // Edge-to-edge fullscreen (landscape or upright): keep controls clear of notches & edge swipes.
+        // Root stays full-bleed (0 padding) so top/bottom cinema gradients reach all 4 physical
+        // edges and modern_centre stays at the exact geometric centre of the screen.
+        // Only the inner header and bottom bar receive symmetric horizontal cutout safe padding
+        // so controls look balanced and never collide with a punch-hole camera or edge gestures.
+        mRoot.setPadding(0, 0, 0, 0);
         boolean fullscreen = mLandscape || mHost.isUprightFullscreen();
-        int left = mLandscape ? Math.max(dp(20), mCutoutBands.left) : 0;
-        int right = mLandscape ? Math.max(dp(20), mCutoutBands.right) : 0;
-        int top = fullscreen ? Math.max(dp(mLandscape ? 8 : 28), mCutoutBands.top) : 0;
-        int bottom = fullscreen ? Math.max(dp(mLandscape ? 6 : 16), mCutoutBands.bottom) : 0;
-        mRoot.setPadding(left, top, right, bottom);
+        if (mLandscape) {
+            int maxSideCutout = Math.max(mCutoutBands.left, mCutoutBands.right);
+            int padH = Math.max(dp(24), maxSideCutout + dp(8));
+            int topPad = Math.max(dp(12), mCutoutBands.top + dp(4));
+            int bottomPad = Math.max(dp(12), mCutoutBands.bottom + dp(4));
+            mTopBar.setPadding(padH, topPad, padH, dp(20));
+            mBottom.setPadding(padH, dp(20), padH, bottomPad);
+        } else if (fullscreen) {
+            int padH = dp(14);
+            int topPad = Math.max(dp(28), mCutoutBands.top + dp(8));
+            int bottomPad = Math.max(dp(18), mCutoutBands.bottom + dp(8));
+            mTopBar.setPadding(padH, topPad, padH, dp(18));
+            mBottom.setPadding(padH, dp(20), padH, bottomPad);
+        } else {
+            mTopBar.setPadding(dp(8), dp(6), dp(8), dp(14));
+            mBottom.setPadding(dp(10), dp(12), dp(10), dp(4));
+        }
     }
 
     private void updateFillButton() {

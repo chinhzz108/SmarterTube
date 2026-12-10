@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Top video gradient scrim for crisp player controls legibility. -->
+<!-- Full-bleed top cinema gradient scrim for crisp fullscreen player header legibility. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <gradient
         android:angle="270"
-        android:startColor="#B306090D"
-        android:endColor="#0006090D" />
+        android:startColor="#D905080D"
+        android:centerColor="#6605080D"
+        android:endColor="#0005080D" />
 </shape>

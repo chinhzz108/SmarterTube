@@ -65,6 +65,17 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     }
 
     @Override
+    public void setTheme(int resid) {
+        // MotherActivity.onCreate() applies R.style.FitSystemWindows (fitsSystemWindows=true)
+        // whenever TV Fullscreen mode is off, which injects a 138px left cutout inset onto every
+        // inflated view inside the player and skews landscape fullscreen off-center.
+        if (resid == R.style.FitSystemWindows) {
+            return;
+        }
+        super.setTheme(resid);
+    }
+
+    @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));

@@ -1936,10 +1936,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         // may have left it INVISIBLE). In Shorts, setShortsChrome owns the control row.
         if (layoutState != 2) setShortsControlsVisible(!mStyle.isModern());
 
-        // Shorts shows only the seek bar over full-bleed video — kill the Leanback dim scrim
-        // (BG_LIGHT, set at fragment creation) so the video isn't darkened. Restore it for
-        // regular/full-screen playback.
-        setBackgroundType(layoutState == 2 ? BG_NONE : BG_LIGHT);
+        // Modern player chrome draws its own smooth full-bleed top/bottom cinema gradients; kill
+        // Leanback's flat BG_LIGHT dim scrim in Modern & Shorts so there's never a grey seam.
+        setBackgroundType((layoutState == 2 || mStyle.isModern()) ? BG_NONE : BG_LIGHT);
 
         if (layoutState == 2) {
             // The overlay was hidden by onStart()/createPlayerGlue() before mLayoutState reached
@@ -2048,13 +2047,20 @@ public class MobilePlaybackFragment extends PlaybackFragment {
      * centred camera hole, but a corner notch or MIUI's blacked-out notch strip covers the back
      * button and the top of the video. Track the bands to avoid as the insets change.
      */
-    // System bar insets for portrait mode (keep player clear of visible phone status & nav bar).
+    // System bar & display cutout insets (for portrait clearance & symmetric landscape bar padding).
     private androidx.core.graphics.Insets mSystemBarInsets = androidx.core.graphics.Insets.NONE;
+    private androidx.core.graphics.Insets mSafeCutoutInsets = androidx.core.graphics.Insets.NONE;
 
     private void initCutoutGuard(Activity activity) {
         ViewCompat.setOnApplyWindowInsetsListener(mRoot, (v, insets) -> {
             mCutoutBands = CutoutGuard.bands(activity, insets);
             mSystemBarInsets = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars());
+            androidx.core.view.DisplayCutoutCompat cutout = insets.getDisplayCutout();
+            mSafeCutoutInsets = cutout != null
+                    ? androidx.core.graphics.Insets.of(
+                            cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
+                            cutout.getSafeInsetRight(), cutout.getSafeInsetBottom())
+                    : androidx.core.graphics.Insets.NONE;
             v.post(this::applyCutoutPadding);
             return insets; // pass through untouched: the player's own views lay out as before
         });
@@ -2063,10 +2069,16 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     /**
      * Portrait (regular video strip & Shorts): keep clear of visible phone status/navigation bars
-     * and cutout bands. Landscape / upright fullscreen: full edge-to-edge (0 root padding).
+     * and cutout bands. Landscape / upright fullscreen: full edge-to-edge (0 root & fragment padding).
      */
     private void applyCutoutPadding() {
         if (mRoot == null || !isAdded()) return;
+        // Never allow any leftover fitsSystemWindows padding on the Leanback playback root itself.
+        View playerView = getView();
+        if (playerView != null && (playerView.getPaddingLeft() != 0 || playerView.getPaddingTop() != 0
+                || playerView.getPaddingRight() != 0 || playerView.getPaddingBottom() != 0)) {
+            playerView.setPadding(0, 0, 0, 0);
+        }
         boolean portrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
         boolean fullscreen = !portrait || mUprightFullscreen || isInPipMode();
         int top = 0;
@@ -2084,11 +2096,12 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 bottom = Math.max(0, mSystemBarInsets.bottom - (decorH - rootBottomInWindow));
             }
         }
-        if (mRoot.getPaddingTop() != top || mRoot.getPaddingBottom() != bottom) {
-            mRoot.setPadding(mRoot.getPaddingLeft(), top, mRoot.getPaddingRight(), bottom);
+        if (mRoot.getPaddingLeft() != 0 || mRoot.getPaddingTop() != top
+                || mRoot.getPaddingRight() != 0 || mRoot.getPaddingBottom() != bottom) {
+            mRoot.setPadding(0, top, 0, bottom);
         }
         if (mModernChrome != null) {
-            mModernChrome.setCutoutBands(mCutoutBands);
+            mModernChrome.setCutoutBands(androidx.core.graphics.Insets.max(mCutoutBands, mSafeCutoutInsets));
         }
     }
 
@@ -2116,10 +2129,8 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     @Override
     protected void setBackgroundResource(int resId) {
-        // Skip the overlay scrim in Shorts — only the seek bar shows, and the dim would just
-        // darken the video. Belt-and-suspenders with BG_NONE in applyMobileLayout, since
-        // PlaybackFragment.updatePlayerBackground re-applies this drawable on every show.
-        if (mLayoutState == 2) return;
+        // Modern chrome & Shorts draw their own seamless scrims — skip Leanback's flat dim overlay.
+        if (mLayoutState == 2 || mStyle.isModern()) return;
         super.setBackgroundResource(resId);
     }
 
