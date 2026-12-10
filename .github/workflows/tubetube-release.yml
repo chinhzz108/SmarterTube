@@ -12,7 +12,7 @@ name: TubeTube Release
 on:
   push:
     tags:
-      - 'v*+st*'
+      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
