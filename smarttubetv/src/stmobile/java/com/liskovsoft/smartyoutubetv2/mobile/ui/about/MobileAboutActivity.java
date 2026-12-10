@@ -1,5 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.about;
 
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -9,6 +10,7 @@ import android.widget.Toast;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBenchmark;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SystemBarInsets;
 import com.liskovsoft.smartyoutubetv2.mobile.update.MobileUpdateChecker;
 import com.liskovsoft.smartyoutubetv2.mobile.update.MobileUpdateFlow;
@@ -28,6 +30,7 @@ import com.liskovsoft.smartyoutubetv2.tv.R;
  */
 public class MobileAboutActivity extends AppCompatActivity {
     private boolean mChecking;
+    private boolean mBenchmarking;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -53,6 +56,41 @@ public class MobileAboutActivity extends AppCompatActivity {
                 openUrl(getString(R.string.mobile_about_url_discord)));
 
         findViewById(R.id.btn_check_updates).setOnClickListener(v -> checkForUpdates());
+        TextView benchBtn = findViewById(R.id.btn_run_benchmark);
+        if (benchBtn != null) {
+            benchBtn.setOnClickListener(v -> runBenchmark());
+        }
+        if (getIntent() != null && getIntent().getBooleanExtra("run_benchmark", false)) {
+            runBenchmark();
+        }
+    }
+
+    private void runBenchmark() {
+        if (mBenchmarking) {
+            return;
+        }
+        mBenchmarking = true;
+        TextView benchBtn = findViewById(R.id.btn_run_benchmark);
+        if (benchBtn != null) {
+            benchBtn.setText(R.string.mobile_about_benchmark_running);
+        }
+        new Thread(() -> {
+            TubeTubeRustBenchmark.Report report = TubeTubeRustBenchmark.runAll();
+            runOnUiThread(() -> {
+                mBenchmarking = false;
+                if (isFinishing()) {
+                    return;
+                }
+                if (benchBtn != null) {
+                    benchBtn.setText(R.string.mobile_about_benchmark);
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle(R.string.mobile_about_benchmark_title)
+                        .setMessage(report.formatSummary())
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show();
+            });
+        }, "tubetube-bench").start();
     }
 
     /**

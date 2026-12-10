@@ -1,5 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.dialogs;
 
+import android.content.Context;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.text.TextUtils;
@@ -7,9 +8,16 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -17,14 +25,18 @@ import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.bumptech.glide.Glide;
 import com.liskovsoft.mediaserviceinterfaces.data.CommentGroup;
 import com.liskovsoft.mediaserviceinterfaces.data.CommentItem;
+import com.liskovsoft.mediaserviceinterfaces.oauth.Account;
+import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.CommentsReceiver;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.CommentsReceiver.Backup;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionCategory;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionItem;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.AppDialogPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
+import com.liskovsoft.smartyoutubetv2.common.app.presenters.SignInPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.AppDialogView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
@@ -61,6 +73,15 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
     private View mHandle;
     private View mHeader;
     private View mOptionsContainer;
+    private View mComposerBar;
+    private View mReplyBanner;
+    private TextView mReplyTargetText;
+    private ImageView mComposerAvatar;
+    private EditText mComposerInput;
+    private ImageButton mComposerSend;
+    private ProgressBar mComposerProgress;
+    private CommentItem mReplyTarget;
+    private boolean mPostingComment;
     private MobileAppDialogAdapter mAdapter;
     private MobileCommentsAdapter mCommentsAdapter;
     private CommentsReceiver mCommentsReceiver;
@@ -95,6 +116,29 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
         mHandle = view.findViewById(R.id.sheet_handle);
         mHeader = view.findViewById(R.id.dialog_header);
         mOptionsContainer = view.findViewById(R.id.options_container);
+        mComposerBar = view.findViewById(R.id.comment_composer_bar);
+        mReplyBanner = view.findViewById(R.id.comment_reply_banner);
+        mReplyTargetText = view.findViewById(R.id.comment_reply_target_text);
+        mComposerAvatar = view.findViewById(R.id.comment_composer_avatar);
+        mComposerInput = view.findViewById(R.id.comment_composer_input);
+        mComposerSend = view.findViewById(R.id.comment_composer_send);
+        mComposerProgress = view.findViewById(R.id.comment_composer_progress);
+        View cancelReply = view.findViewById(R.id.comment_reply_cancel);
+        if (cancelReply != null) {
+            cancelReply.setOnClickListener(v -> clearReplyTarget());
+        }
+        if (mComposerSend != null) {
+            mComposerSend.setOnClickListener(v -> submitCommentFromComposer());
+        }
+        if (mComposerInput != null) {
+            mComposerInput.setOnEditorActionListener((v, actionId, event) -> {
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    submitCommentFromComposer();
+                    return true;
+                }
+                return false;
+            });
+        }
         mList = view.findViewById(R.id.options_list);
         mList.setLayoutManager(new LinearLayoutManager(getContext()));
         mAdapter = new MobileAppDialogAdapter();
@@ -205,6 +249,9 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
                 && categories.get(0).type == OptionCategory.TYPE_COMMENTS) {
             setupComments(categories.get(0));
             return;
+        }
+        if (mComposerBar != null) {
+            mComposerBar.setVisibility(View.GONE);
         }
 
         if (mAdapter != null) {
@@ -364,10 +411,154 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
         mList.addOnScrollListener(mPaginationListener);
 
         showStatus(receiver.getLoadingMessage());
+        setupCommentComposerBar();
 
         attachCommentsCallback(receiver);
 
         receiver.onStart();
+    }
+
+    private void setupCommentComposerBar() {
+        if (mComposerBar == null || mComposerInput == null || getContext() == null) {
+            return;
+        }
+        mComposerBar.setVisibility(View.VISIBLE);
+        clearReplyTarget();
+        boolean signedIn = MobileCommentComposer.isSignedIn();
+        mComposerInput.setHint(signedIn
+                ? R.string.mobile_comment_add_hint
+                : R.string.mobile_comment_signin_hint);
+
+        Account account = MobileCommentComposer.getCurrentAccount();
+        if (mComposerAvatar != null) {
+            if (account != null && !TextUtils.isEmpty(account.getAvatarImageUrl())) {
+                Glide.with(this)
+                        .load(account.getAvatarImageUrl())
+                        .placeholder(R.drawable.browse_title_account)
+                        .circleCrop()
+                        .into(mComposerAvatar);
+            } else {
+                mComposerAvatar.setImageResource(R.drawable.browse_title_account);
+            }
+        }
+    }
+
+    private void beginReplyTo(@NonNull CommentItem parent) {
+        if (mComposerBar == null || mComposerInput == null || getContext() == null) {
+            return;
+        }
+        mReplyTarget = parent;
+        if (mReplyBanner != null && mReplyTargetText != null) {
+            String author = !TextUtils.isEmpty(parent.getAuthorName()) ? parent.getAuthorName() : "comment";
+            mReplyTargetText.setText(getString(R.string.mobile_comment_replying_to, author));
+            mReplyBanner.setVisibility(View.VISIBLE);
+        }
+        mComposerInput.setHint(R.string.mobile_comment_reply_hint);
+        mComposerInput.requestFocus();
+        InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.showSoftInput(mComposerInput, InputMethodManager.SHOW_IMPLICIT);
+        }
+    }
+
+    private void clearReplyTarget() {
+        mReplyTarget = null;
+        if (mReplyBanner != null) {
+            mReplyBanner.setVisibility(View.GONE);
+        }
+        if (mComposerInput != null) {
+            mComposerInput.setHint(MobileCommentComposer.isSignedIn()
+                    ? R.string.mobile_comment_add_hint
+                    : R.string.mobile_comment_signin_hint);
+        }
+    }
+
+    private void submitCommentFromComposer() {
+        if (mPostingComment || mComposerInput == null || getContext() == null) {
+            return;
+        }
+        if (!MobileCommentComposer.isSignedIn()) {
+            Toast.makeText(getContext(), R.string.mobile_comment_signin_toast, Toast.LENGTH_SHORT).show();
+            SignInPresenter.instance(getContext()).start();
+            return;
+        }
+        String text = mComposerInput.getText() != null ? mComposerInput.getText().toString().trim() : "";
+        if (TextUtils.isEmpty(text)) {
+            return;
+        }
+        PlaybackView player = PlaybackPresenter.instance(getContext()).getPlayer();
+        Video currentVideo = player != null ? player.getVideo() : null;
+        String videoId = currentVideo != null ? currentVideo.videoId : null;
+        if (TextUtils.isEmpty(videoId)) {
+            Toast.makeText(getContext(), R.string.mobile_comment_no_video, Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        final CommentItem replyParent = mReplyTarget;
+        final String parentId = replyParent != null ? replyParent.getId() : null;
+        setComposerSending(true);
+        KakashiMotion.hapticTick(mComposerSend);
+
+        MobileCommentComposer.post(videoId, parentId, text, new MobileCommentComposer.Callback() {
+            @Override
+            public void onSuccess(@NonNull CommentItem posted) {
+                if (!isAdded()) {
+                    return;
+                }
+                setComposerSending(false);
+                mComposerInput.setText("");
+                clearReplyTarget();
+                hideSoftKeyboard();
+                showStatus(null);
+                if (mCommentsAdapter != null) {
+                    if (replyParent != null) {
+                        mCommentsAdapter.insertUserReply(replyParent, posted);
+                    } else {
+                        mCommentsAdapter.prependTopLevelComment(posted);
+                        if (mList != null) {
+                            mList.scrollToPosition(0);
+                        }
+                    }
+                }
+                Toast.makeText(getContext(), R.string.mobile_comment_posted, Toast.LENGTH_SHORT).show();
+            }
+
+            @Override
+            public void onError(@NonNull String message, boolean needSignIn) {
+                if (!isAdded()) {
+                    return;
+                }
+                setComposerSending(false);
+                Toast.makeText(getContext(), message, Toast.LENGTH_LONG).show();
+                if (needSignIn && getContext() != null) {
+                    SignInPresenter.instance(getContext()).start();
+                }
+            }
+        });
+    }
+
+    private void setComposerSending(boolean sending) {
+        mPostingComment = sending;
+        if (mComposerSend != null) {
+            mComposerSend.setVisibility(sending ? View.INVISIBLE : View.VISIBLE);
+            mComposerSend.setEnabled(!sending);
+        }
+        if (mComposerProgress != null) {
+            mComposerProgress.setVisibility(sending ? View.VISIBLE : View.GONE);
+        }
+        if (mComposerInput != null) {
+            mComposerInput.setEnabled(!sending);
+        }
+    }
+
+    private void hideSoftKeyboard() {
+        if (getContext() == null || mComposerInput == null) {
+            return;
+        }
+        InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.hideSoftInputFromWindow(mComposerInput.getWindowToken(), 0);
+        }
     }
 
     private MobileCommentsAdapter createCommentsAdapter() {
@@ -381,7 +572,19 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
                         mCommentsReceiver.onCommentClicked(item);
                     }
                 },
-                item -> mCommentsReceiver.onCommentLongClicked(item));
+                item -> mCommentsReceiver.onCommentLongClicked(item),
+                this::beginReplyTo,
+                positionMs -> {
+                    if (getContext() == null) {
+                        return;
+                    }
+                    PlaybackView player = PlaybackPresenter.instance(getContext()).getPlayer();
+                    if (player != null) {
+                        player.setPositionMs(positionMs);
+                        player.setPlayWhenReady(true);
+                    }
+                    finish();
+                });
     }
 
     /**

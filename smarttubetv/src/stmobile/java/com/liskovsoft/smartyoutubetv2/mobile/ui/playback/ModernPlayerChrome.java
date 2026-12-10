@@ -13,6 +13,7 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
@@ -24,6 +25,8 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
+import com.liskovsoft.smartyoutubetv2.common.app.models.playback.manager.PlayerConstants;
+import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineDownloads;
 import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineSupport;
 import com.liskovsoft.smartyoutubetv2.mobile.cast.CastController;
@@ -103,6 +106,14 @@ final class ModernPlayerChrome {
     private final TextView mSheetTitle;
     private final RecyclerView mSheetList;
     private final SheetDragDismissHelper mSheetDrag;
+    private final View mLockOverlay;
+    private final View mUnlockPill;
+    private boolean mScreenLocked;
+    private final Runnable mHideUnlockPill = () -> {
+        if (mUnlockPill != null && mScreenLocked) {
+            mUnlockPill.animate().alpha(0f).setDuration(260).start();
+        }
+    };
     private boolean mSheetShowsUpNext;
     private boolean mChromeShown;
     private boolean mSheetClosing;
@@ -159,6 +170,11 @@ final class ModernPlayerChrome {
         mSheetTitle = mSheet.findViewById(R.id.modern_sheet_title);
         mSheetList = mSheet.findViewById(R.id.modern_sheet_list);
         mSheetList.setLayoutManager(new LinearLayoutManager(activity));
+        mLockOverlay = activity.findViewById(R.id.mobile_screen_lock_overlay);
+        mUnlockPill = activity.findViewById(R.id.mobile_screen_unlock_pill);
+        if (mUnlockPill != null) {
+            mUnlockPill.setOnClickListener(v -> setScreenLocked(false));
+        }
         mSheetDrag = SheetDragDismissHelper.create(
                 mSheetCard,
                 mSheet,
@@ -520,6 +536,65 @@ final class ModernPlayerChrome {
         updateFillButton();
     }
 
+    // ---- Screen Lock ---------------------------------------------------------------------------
+
+    boolean isScreenLocked() {
+        return mScreenLocked;
+    }
+
+    void setScreenLocked(boolean locked) {
+        if (mLockOverlay == null) {
+            mScreenLocked = false;
+            return;
+        }
+        mScreenLocked = locked;
+        mHandler.removeCallbacks(mHideUnlockPill);
+        if (locked) {
+            closeSheet();
+            mHost.hideControlsOverlay(false);
+            mLockOverlay.setVisibility(View.VISIBLE);
+            mLockOverlay.bringToFront();
+            revealUnlockPill();
+        } else {
+            mLockOverlay.setVisibility(View.GONE);
+            Toast.makeText(mActivity, R.string.mobile_screen_unlocked_toast, Toast.LENGTH_SHORT).show();
+            mHost.tickle();
+        }
+    }
+
+    void revealUnlockPill() {
+        if (mUnlockPill == null) {
+            return;
+        }
+        mHandler.removeCallbacks(mHideUnlockPill);
+        mUnlockPill.animate().cancel();
+        mUnlockPill.setAlpha(1f);
+        mHandler.postDelayed(mHideUnlockPill, 2800);
+    }
+
+    boolean handleLockedTouch(MotionEvent event) {
+        if (!mScreenLocked) {
+            return false;
+        }
+        if (mUnlockPill != null && mUnlockPill.getAlpha() > 0.15f) {
+            int[] loc = new int[2];
+            mUnlockPill.getLocationOnScreen(loc);
+            boolean onPill = event.getRawX() >= loc[0] && event.getRawX() <= loc[0] + mUnlockPill.getWidth()
+                    && event.getRawY() >= loc[1] && event.getRawY() <= loc[1] + mUnlockPill.getHeight();
+            if (onPill) {
+                if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                    KakashiMotion.hapticTick(mUnlockPill);
+                    setScreenLocked(false);
+                }
+                return true;
+            }
+        }
+        if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+            revealUnlockPill();
+        }
+        return true;
+    }
+
     // ---- Sheet ---------------------------------------------------------------------------------
 
     boolean isSheetOpen() {
@@ -599,6 +674,29 @@ final class ModernPlayerChrome {
         Action subtitles = new Action(R.id.lb_control_closed_captioning, mActivity.getString(R.string.subtitle_category_title));
         subtitles.setIcon(mCc.getDrawable());
         actions.add(subtitles);
+        // YouTube phone parity rows right at the top: Quick Speed, Loop, Sleep Timer, Lock Screen.
+        String speedLabel = formatSpeed(mHost.getSpeed());
+        Action quickSpeed = new Action(R.id.action_mobile_quick_speed,
+                mActivity.getString(R.string.mobile_player_speed_row, speedLabel));
+        quickSpeed.setIcon(ContextCompat.getDrawable(mActivity, R.drawable.ic_quick_speed));
+        actions.add(quickSpeed);
+
+        boolean looping = PlayerData.instance(mActivity).getPlaybackMode() == PlayerConstants.PLAYBACK_MODE_ONE;
+        Action quickLoop = new Action(R.id.action_mobile_quick_loop,
+                mActivity.getString(looping ? R.string.mobile_player_loop_on : R.string.mobile_player_loop_off));
+        quickLoop.setIcon(ContextCompat.getDrawable(mActivity, R.drawable.ic_quick_loop));
+        actions.add(quickLoop);
+
+        Action sleepTimer = new Action(R.id.action_mobile_sleep_timer,
+                mActivity.getString(R.string.mobile_sleep_timer_row, SleepTimerController.statusLabel(mActivity)));
+        sleepTimer.setIcon(ContextCompat.getDrawable(mActivity, R.drawable.ic_sleep_timer));
+        actions.add(sleepTimer);
+
+        Action lockScreen = new Action(R.id.action_mobile_lock_screen,
+                mActivity.getString(R.string.mobile_screen_lock_row));
+        lockScreen.setIcon(ContextCompat.getDrawable(mActivity, R.drawable.ic_player_lock));
+        actions.add(lockScreen);
+
         if (audioTrackChoices().size() > 1) { // dubbed / multi-language audio only
             actions.add(new Action(R.id.action_mobile_audio_track, mActivity.getString(R.string.mobile_player_audio_track)));
         }
@@ -714,6 +812,70 @@ final class ModernPlayerChrome {
             super(R.id.action_mobile_audio_track_item, label);
             this.format = format;
         }
+    }
+
+    private static final class QuickSpeedAction extends Action {
+        final float speed;
+
+        QuickSpeedAction(float speed, String label) {
+            super(R.id.action_mobile_quick_speed_item, label);
+            this.speed = speed;
+        }
+    }
+
+    private static final class SleepTimerAction extends Action {
+        final int minutesOrMode;
+        final String displayLabel;
+
+        SleepTimerAction(int minutesOrMode, String label, String displayLabel) {
+            super(R.id.action_mobile_sleep_timer_item, label);
+            this.minutesOrMode = minutesOrMode;
+            this.displayLabel = displayLabel;
+        }
+    }
+
+    private void openQuickSpeedSheet() {
+        float current = mHost.getSpeed();
+        float[] speeds = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
+        List<Action> rows = new ArrayList<>();
+        rows.add(new Action(R.id.action_mobile_back, mActivity.getString(R.string.mobile_player_back_to_settings)));
+        for (float sp : speeds) {
+            boolean selected = Math.abs(current - sp) < 0.03f;
+            String base = sp == 1.0f ? mActivity.getString(R.string.mobile_player_speed_normal) : formatSpeed(sp);
+            rows.add(new QuickSpeedAction(sp, selected ? "✓  " + base : base));
+        }
+        mSheetTitle.setText(R.string.mobile_player_speed_title);
+        mSheetList.setAdapter(new ActionAdapter(rows));
+        showSheet(Math.min(rows.size() * dp(SHEET_ROW_HEIGHT_DP), maxSheetListHeight()));
+    }
+
+    private void openSleepTimerSheet() {
+        int[][] options = {
+                {SleepTimerController.MODE_OFF, R.string.mobile_sleep_timer_off},
+                {15, R.string.mobile_sleep_timer_15m},
+                {30, R.string.mobile_sleep_timer_30m},
+                {45, R.string.mobile_sleep_timer_45m},
+                {60, R.string.mobile_sleep_timer_60m},
+                {SleepTimerController.MODE_END_OF_VIDEO, R.string.mobile_sleep_timer_end_of_video}
+        };
+        List<Action> rows = new ArrayList<>();
+        rows.add(new Action(R.id.action_mobile_back, mActivity.getString(R.string.mobile_player_back_to_settings)));
+        for (int[] opt : options) {
+            String raw = mActivity.getString(opt[1]);
+            boolean selected = (opt[0] == SleepTimerController.MODE_OFF && !SleepTimerController.isActive())
+                    || (opt[0] == SleepTimerController.MODE_END_OF_VIDEO && SleepTimerController.isEndOfVideo());
+            rows.add(new SleepTimerAction(opt[0], selected ? "✓  " + raw : raw, raw));
+        }
+        mSheetTitle.setText(R.string.mobile_sleep_timer_title);
+        mSheetList.setAdapter(new ActionAdapter(rows));
+        showSheet(Math.min(rows.size() * dp(SHEET_ROW_HEIGHT_DP), maxSheetListHeight()));
+    }
+
+    private static String formatSpeed(float speed) {
+        if (Math.abs(speed - Math.round(speed)) < 0.01f) {
+            return Math.round(speed) + "x";
+        }
+        return String.format(java.util.Locale.US, "%.2fx", speed).replace("0x", "x");
     }
 
     /** The landscape "..." button: things to do with this video, as opposed to the gear's player settings. */
@@ -960,6 +1122,45 @@ final class ModernPlayerChrome {
                 }
                 if (action.getId() == R.id.action_mobile_audio_track) {
                     openAudioTrackSheet();
+                    return;
+                }
+                if (action.getId() == R.id.action_mobile_quick_speed) {
+                    openQuickSpeedSheet();
+                    return;
+                }
+                if (action instanceof QuickSpeedAction) {
+                    closeSheet();
+                    mHost.setSpeed(((QuickSpeedAction) action).speed);
+                    mHost.tickle();
+                    return;
+                }
+                if (action.getId() == R.id.action_mobile_quick_loop) {
+                    PlayerData pd = PlayerData.instance(mActivity);
+                    boolean nextLoop = pd.getPlaybackMode() != PlayerConstants.PLAYBACK_MODE_ONE;
+                    pd.setPlaybackMode(nextLoop ? PlayerConstants.PLAYBACK_MODE_ONE : PlayerConstants.PLAYBACK_MODE_ALL);
+                    closeSheet();
+                    Toast.makeText(mActivity,
+                            nextLoop ? R.string.mobile_player_loop_on : R.string.mobile_player_loop_off,
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (action.getId() == R.id.action_mobile_sleep_timer) {
+                    openSleepTimerSheet();
+                    return;
+                }
+                if (action instanceof SleepTimerAction) {
+                    SleepTimerAction st = (SleepTimerAction) action;
+                    PlaybackView player = PlaybackPresenter.instance(mActivity).getPlayer();
+                    Video v = player != null ? player.getVideo() : null;
+                    SleepTimerController.setTimer(mActivity, st.minutesOrMode, v != null ? v.videoId : null);
+                    closeSheet();
+                    Toast.makeText(mActivity,
+                            mActivity.getString(R.string.mobile_sleep_timer_set, st.displayLabel),
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (action.getId() == R.id.action_mobile_lock_screen) {
+                    setScreenLocked(true);
                     return;
                 }
                 if (action instanceof AudioTrackAction) {

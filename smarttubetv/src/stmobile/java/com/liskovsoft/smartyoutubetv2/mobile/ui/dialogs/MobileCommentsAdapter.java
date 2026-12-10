@@ -47,10 +47,45 @@ public class MobileCommentsAdapter extends RecyclerView.Adapter<MobileCommentsAd
     private final List<Entry> mItems = new ArrayList<>();
     private final OnComment mReplyClick;
     private final OnComment mLikeClick;
+    private final OnComment mReplyComposeClick;
+    private final TextLinks.TimestampHandler mTimestampHandler;
 
     public MobileCommentsAdapter(OnComment replyClick, OnComment likeClick) {
+        this(replyClick, likeClick, null, null);
+    }
+
+    public MobileCommentsAdapter(OnComment replyClick,
+                                 OnComment likeClick,
+                                 OnComment replyComposeClick,
+                                 TextLinks.TimestampHandler timestampHandler) {
         mReplyClick = replyClick;
         mLikeClick = likeClick;
+        mReplyComposeClick = replyComposeClick;
+        mTimestampHandler = timestampHandler;
+    }
+
+    /** Inserts a newly posted user comment right at the top of the list. */
+    public void prependTopLevelComment(CommentItem comment) {
+        if (!hasContent(comment)) {
+            return;
+        }
+        mItems.add(0, new Entry(comment, false));
+        notifyItemInserted(0);
+    }
+
+    /** Inserts a newly posted user reply directly beneath its parent comment. */
+    public void insertUserReply(CommentItem parent, CommentItem reply) {
+        if (!hasContent(reply)) {
+            return;
+        }
+        int parentIndex = indexOf(parent);
+        if (parentIndex < 0) {
+            prependTopLevelComment(reply);
+            return;
+        }
+        int insertAt = parentIndex + 1;
+        mItems.add(insertAt, new Entry(reply, true));
+        notifyItemInserted(insertAt);
     }
 
     /** Append a page of top-level comments. Returns the number actually added. */
@@ -207,7 +242,7 @@ public class MobileCommentsAdapter extends RecyclerView.Adapter<MobileCommentsAd
         String author = item.getAuthorName() != null ? item.getAuthorName() : "";
         String date = item.getPublishedDate();
         h.authorDate.setText(TextUtils.isEmpty(date) ? author : author + "  ·  " + date);
-        h.message.setText(TextLinks.linkify(h.itemView.getContext(), item.getMessage(), null));
+        h.message.setText(TextLinks.linkify(h.itemView.getContext(), item.getMessage(), mTimestampHandler));
         // Links open on tap; any other tap falls through to the row (reply thread).
         final android.text.style.ClickableSpan[] down = new android.text.style.ClickableSpan[1];
         h.message.setOnTouchListener((v, ev) -> {
@@ -259,6 +294,12 @@ public class MobileCommentsAdapter extends RecyclerView.Adapter<MobileCommentsAd
             }
         });
 
+        if (h.replyAction != null) {
+            boolean canReply = !entry.isReply && mReplyComposeClick != null && !TextUtils.isEmpty(item.getId());
+            h.replyAction.setVisibility(canReply ? View.VISIBLE : View.GONE);
+            h.replyAction.setOnClickListener(canReply ? v -> mReplyComposeClick.onComment(item) : null);
+        }
+
         // The like toggle goes through the same key as the replies thread — without it the
         // request can't be built (replies themselves have no key).
         View.OnClickListener likeListener = item.getNestedCommentsKey() == null ? null : v -> {
@@ -276,6 +317,7 @@ public class MobileCommentsAdapter extends RecyclerView.Adapter<MobileCommentsAd
         final TextView message;
         final ImageView likeIcon;
         final TextView likeCount;
+        final TextView replyAction;
         final TextView replyCount;
 
         Holder(View v) {
@@ -285,6 +327,7 @@ public class MobileCommentsAdapter extends RecyclerView.Adapter<MobileCommentsAd
             message = v.findViewById(R.id.comment_message);
             likeIcon = v.findViewById(R.id.comment_like_icon);
             likeCount = v.findViewById(R.id.comment_like_count);
+            replyAction = v.findViewById(R.id.comment_reply_action);
             replyCount = v.findViewById(R.id.comment_reply_count);
         }
     }

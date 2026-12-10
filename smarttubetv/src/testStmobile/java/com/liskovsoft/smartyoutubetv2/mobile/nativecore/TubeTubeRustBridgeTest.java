@@ -52,4 +52,47 @@ public class TubeTubeRustBridgeTest {
         assertTrue(r1 > 0f && r1 < r2 && r2 < 100f);
         assertEquals(-r1, TubeTubeRustBridge.rubberBand(-40f, 100f), 0.0001f);
     }
+
+    @Test
+    public void scanRichLinks_extractsUrlHashtagAndTimestamp() {
+        String text = "Watch 02:35 https://youtu.be/dQw4w9WgXcQ. #Kakashi";
+        int[] quads = TubeTubeRustBridge.scanRichLinks(text, true);
+        assertEquals(3 * 4, quads.length);
+        boolean hasUrl = false, hasTag = false, hasTs = false;
+        for (int i = 0; i < quads.length; i += 4) {
+            if (quads[i] == TubeTubeRustBridge.LINK_TYPE_URL) {
+                assertEquals("https://youtu.be/dQw4w9WgXcQ", text.substring(quads[i + 1], quads[i + 2]));
+                hasUrl = true;
+            } else if (quads[i] == TubeTubeRustBridge.LINK_TYPE_HASHTAG) {
+                assertEquals("#Kakashi", text.substring(quads[i + 1], quads[i + 2]));
+                hasTag = true;
+            } else if (quads[i] == TubeTubeRustBridge.LINK_TYPE_TIMESTAMP) {
+                assertEquals("02:35", text.substring(quads[i + 1], quads[i + 2]));
+                assertEquals(155, quads[i + 3]);
+                hasTs = true;
+            }
+        }
+        assertTrue(hasUrl && hasTag && hasTs);
+    }
+
+    @Test
+    public void feedBlobPackUnpack_roundTripsAndDetectsCorruption() {
+        byte[] raw = "vid1\tTitle\tAuthor\thttps://i.ytimg.com/vi/vid1/hqdefault.jpg\t3:45\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] blob = TubeTubeRustBridge.packFeedBlob(1700000000000L, raw);
+        long[] tsOut = new long[1];
+        byte[] unpacked = TubeTubeRustBridge.unpackFeedBlob(blob, tsOut);
+        assertArrayEquals(raw, unpacked);
+        assertEquals(1700000000000L, tsOut[0]);
+
+        blob[blob.length - 1] ^= 0x55;
+        assertEquals(null, TubeTubeRustBridge.unpackFeedBlob(blob, tsOut));
+    }
+
+    @Test
+    public void commentProtobufParams_areUrlSafeNonEmpty() {
+        String c = TubeTubeRustBridge.encodeCreateCommentParams("dQw4w9WgXcQ");
+        String r = TubeTubeRustBridge.encodeCreateReplyParams("dQw4w9WgXcQ", "UgxTest123");
+        assertTrue(!c.isEmpty() && !c.contains("+") && !c.contains("/"));
+        assertTrue(!r.isEmpty() && r.length() > c.length());
+    }
 }

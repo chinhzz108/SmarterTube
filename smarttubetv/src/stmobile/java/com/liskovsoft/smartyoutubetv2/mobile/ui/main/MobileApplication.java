@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 
 import com.liskovsoft.smartyoutubetv2.common.app.views.AddDeviceView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.AppDialogView;
@@ -187,10 +189,9 @@ public class MobileApplication extends MainApplication {
         sidebar.enableSection(MediaGroup.TYPE_SHORTS, !hideShorts);
         AppPrefs.instance(this).addListener(mEnableNotificationsSection);
 
-        // Start (or, if the toggle is off, ensure-cancelled) the upload-notifications poll.
-        // schedule() self-gates on MobileNotificationPrefs.isEnabled(); the worker no-ops when
-        // signed out, so this is safe to call unconditionally on every cold start.
-        NotificationPollWorker.schedule(this);
+        // Defer WorkManager scheduling off the cold-start main thread critical path so the first
+        // Home frame renders faster (WorkManager SQLite init takes 60-150ms on cold boot).
+        new Handler(Looper.getMainLooper()).postDelayed(() -> NotificationPollWorker.schedule(this), 1500);
 
         // Must run before the *Once() defaults below: it tells a fresh install from an existing
         // one by whether those one-time flags have been written yet.

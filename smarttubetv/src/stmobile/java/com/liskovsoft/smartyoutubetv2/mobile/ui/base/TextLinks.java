@@ -13,6 +13,7 @@ import android.view.View;
 import android.widget.TextView;
 
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.SearchPresenter;
+import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -29,9 +30,7 @@ public final class TextLinks {
     }
 
     private static final int LINK_COLOR = 0xFF3EA6FF;
-    private static final Pattern URL = Pattern.compile("https?://[^\\s<>\"]+");
     private static final Pattern HASHTAG = Pattern.compile("(?<![\\p{L}\\p{N}_&/#])#[\\p{L}\\p{N}_]+");
-    private static final Pattern TIMESTAMP = Pattern.compile("(?<![\\d:])(?:\\d{1,2}:)?[0-5]?\\d:[0-5]\\d(?![\\d:])");
 
     private TextLinks() {
     }
@@ -91,33 +90,29 @@ public final class TextLinks {
         }
         final Context appContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         String s = result.toString();
-        boolean[] taken = new boolean[s.length()];
-
-        Matcher m = URL.matcher(s);
-        while (m.find()) {
-            int end = m.end();
-            // Trailing sentence punctuation isn't part of the link.
-            while (end > m.start() + 1 && ".,;:!?)]}'".indexOf(s.charAt(end - 1)) >= 0) {
-                end--;
+        // Single-pass native Rust rich-text scanner (replaces 3 separate Java Regex engines).
+        int[] matches = TubeTubeRustBridge.scanRichLinks(s, timestamps != null);
+        int len = s.length();
+        for (int i = 0; i + 3 < matches.length; i += 4) {
+            int type = matches[i];
+            int start = matches[i + 1];
+            int end = matches[i + 2];
+            int extraSecs = matches[i + 3];
+            if (start < 0 || end <= start || end > len) {
+                continue;
             }
-            final String url = s.substring(m.start(), end);
-            mark(result, taken, m.start(), end, new LinkSpan(() -> openUrl(appContext, url)));
-        }
-
-        m = HASHTAG.matcher(s);
-        while (m.find()) {
-            if (taken[m.start()]) continue;
-            final String tag = m.group();
-            mark(result, taken, m.start(), m.end(), new LinkSpan(() ->
-                    SearchPresenter.instance(appContext).startSearch(tag)));
-        }
-
-        if (timestamps != null) {
-            m = TIMESTAMP.matcher(s);
-            while (m.find()) {
-                if (taken[m.start()]) continue;
-                final long ms = parseTimestampMs(m.group());
-                mark(result, taken, m.start(), m.end(), new LinkSpan(() -> timestamps.onTimestamp(ms)));
+            if (type == TubeTubeRustBridge.LINK_TYPE_URL) {
+                final String url = s.substring(start, end);
+                result.setSpan(new LinkSpan(() -> openUrl(appContext, url)),
+                        start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if (type == TubeTubeRustBridge.LINK_TYPE_HASHTAG) {
+                final String tag = s.substring(start, end);
+                result.setSpan(new LinkSpan(() -> SearchPresenter.instance(appContext).startSearch(tag)),
+                        start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if (type == TubeTubeRustBridge.LINK_TYPE_TIMESTAMP && timestamps != null) {
+                final long ms = extraSecs * 1000L;
+                result.setSpan(new LinkSpan(() -> timestamps.onTimestamp(ms)),
+                        start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
         }
 
@@ -143,21 +138,6 @@ public final class TextLinks {
         int offset = layout.getOffsetForHorizontal(line, x);
         ClickableSpan[] spans = ((Spanned) text).getSpans(offset, offset, ClickableSpan.class);
         return spans.length > 0 ? spans[0] : null;
-    }
-
-    private static void mark(SpannableString s, boolean[] taken, int start, int end, Object span) {
-        s.setSpan(span, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        for (int i = start; i < end; i++) {
-            taken[i] = true;
-        }
-    }
-
-    private static long parseTimestampMs(String ts) {
-        long total = 0;
-        for (String part : ts.split(":")) {
-            total = total * 60 + Long.parseLong(part);
-        }
-        return total * 1000;
     }
 
     public static void openUrl(Context context, String url) {

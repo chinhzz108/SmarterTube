@@ -12,4 +12,11 @@
     <item name="action_mobile_save_offline" type="id" />
     <!-- Modern player sheet row: send the video to a SmartTube TV ("Play on TV"). -->
     <item name="action_mobile_play_on_tv" type="id" />
+    <!-- YouTube phone parity actions inside the Modern player settings sheet. -->
+    <item name="action_mobile_quick_speed" type="id" />
+    <item name="action_mobile_quick_speed_item" type="id" />
+    <item name="action_mobile_quick_loop" type="id" />
+    <item name="action_mobile_sleep_timer" type="id" />
+    <item name="action_mobile_sleep_timer_item" type="id" />
+    <item name="action_mobile_lock_screen" type="id" />
 </resources>

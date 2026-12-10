@@ -712,6 +712,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     @Override
     public void setVideo(Video video) {
         super.setVideo(video);
+        SleepTimerController.onVideoChanged(video != null ? video.videoId : null);
         mVideoWidth = 0; // new video: size unknown until its first frame size arrives
         mVideoHeight = 0;
         mUprightFullscreen = false;
@@ -1212,6 +1213,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     public boolean interceptPlayerTouch(MotionEvent event) {
         View playerView = getView();
         if (playerView == null) return false;
+
+        // Screen Lock: swallow all player gestures/taps until the user taps the Unlock pill.
+        if (mModernChrome != null && mModernChrome.isScreenLocked()) {
+            return mModernChrome.handleLockedTouch(event);
+        }
 
         // Modern styles' settings / More videos sheet: the card takes its own touches, a tap outside closes it.
         if (mModernChrome != null && mModernChrome.isSheetOpen()) {
@@ -2175,6 +2181,16 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     RecyclerView upNextList() {
         return mUpNextList;
+    }
+
+    boolean isScreenLocked() {
+        return mModernChrome != null && mModernChrome.isScreenLocked();
+    }
+
+    void revealLockedUnlockPill() {
+        if (mModernChrome != null) {
+            mModernChrome.revealUnlockPill();
+        }
     }
 
     boolean isModernSheetOpen() {

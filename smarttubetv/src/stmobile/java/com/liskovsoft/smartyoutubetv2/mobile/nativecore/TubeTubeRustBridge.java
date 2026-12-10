@@ -4,25 +4,45 @@ import android.util.Log;
 
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.CRC32;
 
 /**
- * JNI bridge to TubeTube's native Rust core ({@code libtubetube_rust.so}).
+ * JNI bridge to TubeTube's native Rust core ({@code libtubetube_rust.so} v0.2.0).
  *
- * Accelerates CPU/allocation-heavy text and collection paths on Android:
- * - Full Vietnamese + Latin Unicode diacritic folding & fuzzy Levenshtein-1 search scoring
- * - Zero-GC FNV-1a 64-bit video feed deduplication & Shorts filtering
- * - Tactile rubber-band physics for DesignBookmark-inspired drag/dock interactions
+ * Accelerates CPU/text/serialization/allocation-heavy paths on Android:
+ * 1. Vietnamese + Latin Unicode diacritic folding & fuzzy Levenshtein-1 search scoring.
+ * 2. Zero-GC FNV-1a 64-bit video feed deduplication & Shorts filtering.
+ * 3. Single-pass zero-regex rich-text scanner (URLs, #hashtags, timestamps) with UTF-16 offsets.
+ * 4. LZ-compressed CRC32 binary feed/notifications cache codec (`TTFC`).
+ * 5. Compact YouTube InnerTube comment/reply Protobuf Base64 token encoder.
+ * 6. Tactile rubber-band physics for DesignBookmark-inspired drag/dock interactions.
  *
- * Seamlessly falls back to identical pure-Java implementations when running on host JVM unit tests
- * where Android native libraries are not loaded.
+ * Seamlessly falls back to identical pure-Java implementations on host JVM unit tests.
  */
 public final class TubeTubeRustBridge {
     private static final String TAG = "TubeTubeRust";
+
+    public static final int LINK_TYPE_URL = 1;
+    public static final int LINK_TYPE_HASHTAG = 2;
+    public static final int LINK_TYPE_TIMESTAMP = 3;
+
+    private static final byte[] TTFC_MAGIC = new byte[]{'T', 'T', 'F', 'C'};
+    private static final byte TTFC_VERSION = 1;
+    private static final int TTFC_HEADER_LEN = 22;
+
+    private static final Pattern FALLBACK_URL = Pattern.compile("https?://[^\\s<>\"]+");
+    private static final Pattern FALLBACK_HASHTAG = Pattern.compile("(?<![\\p{L}\\p{N}_&/#])#[\\p{L}\\p{N}_]+");
+    private static final Pattern FALLBACK_TIMESTAMP = Pattern.compile("(?<![\\d:])(?:\\d{1,2}:)?[0-5]?\\d:[0-5]\\d(?![\\d:])");
+
     private static final boolean sNativeLoaded;
     private static final String sNativeVersion;
 
@@ -136,18 +156,101 @@ public final class TubeTubeRustBridge {
         return out;
     }
 
-    /** Exposed for direct unit testing of index filtering/dedup logic. */
+    /** Exposed for unit testing and benchmarking of index filtering/dedup logic. */
     static int[] filterDedupIndices(String[] ids, boolean[] shorts, boolean hideShorts) {
         if (ids == null || shorts == null) {
             return new int[0];
         }
-        int n = Math.min(ids.length, shorts.length);
         if (sNativeLoaded) {
             int[] res = nativeFilterDedupVideos(ids, shorts, hideShorts);
             if (res != null) {
                 return res;
             }
         }
+        return filterDedupIndicesJava(ids, shorts, hideShorts);
+    }
+
+    /**
+     * Single-pass rich-link scanner returning flat quads `[type, startUtf16, endUtf16, seconds]`.
+     * Replaces 3 separate Java Regex engines on comment and description rows.
+     */
+    public static int[] scanRichLinks(String text, boolean includeTimestamps) {
+        if (text == null || text.isEmpty()) {
+            return new int[0];
+        }
+        if (sNativeLoaded) {
+            int[] res = nativeScanRichLinks(text, includeTimestamps);
+            if (res != null) {
+                return res;
+            }
+        }
+        return scanRichLinksJava(text, includeTimestamps);
+    }
+
+    /** Packs a feed/notifications UTF-8 payload into a CRC32-verified LZ-compressed TTFC blob. */
+    public static byte[] packFeedBlob(long savedAtMs, byte[] payload) {
+        if (payload == null) {
+            return new byte[0];
+        }
+        if (sNativeLoaded) {
+            byte[] packed = nativePackFeedBlob(savedAtMs, payload);
+            if (packed != null && packed.length >= TTFC_HEADER_LEN) {
+                return packed;
+            }
+        }
+        return packFeedBlobJava(savedAtMs, payload);
+    }
+
+    /** Unpacks and CRC32-verifies a TTFC binary blob. Writes timestamp to {@code outSavedAtMs[0]}. */
+    public static byte[] unpackFeedBlob(byte[] blob, long[] outSavedAtMs) {
+        if (blob == null || blob.length < TTFC_HEADER_LEN) {
+            return null;
+        }
+        if (sNativeLoaded) {
+            byte[] unpacked = nativeUnpackFeedBlob(blob, outSavedAtMs);
+            if (unpacked != null) {
+                return unpacked;
+            }
+            // Do not silently accept corrupted CRC32 blobs on fallback
+            if (blob[0] == 'T' && blob[1] == 'T' && blob[2] == 'F' && blob[3] == 'C' && blob[5] == 1) {
+                return null;
+            }
+        }
+        return unpackFeedBlobJava(blob, outSavedAtMs);
+    }
+
+    /** Fallback InnerTube createCommentParams Base64 Protobuf token for posting a comment. */
+    public static String encodeCreateCommentParams(String videoId) {
+        if (videoId == null || videoId.isEmpty()) {
+            return "";
+        }
+        if (sNativeLoaded) {
+            String res = nativeEncodeCreateCommentParams(videoId);
+            if (res != null && !res.isEmpty()) {
+                return res;
+            }
+        }
+        return encodeCreateCommentParamsJava(videoId);
+    }
+
+    /** Fallback InnerTube createReplyParams Base64 Protobuf token for replying to a comment. */
+    public static String encodeCreateReplyParams(String videoId, String parentCommentId) {
+        if (videoId == null || videoId.isEmpty() || parentCommentId == null || parentCommentId.isEmpty()) {
+            return "";
+        }
+        if (sNativeLoaded) {
+            String res = nativeEncodeCreateReplyParams(videoId, parentCommentId);
+            if (res != null && !res.isEmpty()) {
+                return res;
+            }
+        }
+        return encodeCreateReplyParamsJava(videoId, parentCommentId);
+    }
+
+    // ---- Pure-Java baselines (host JVM fallback + head-to-head benchmark reference) ----
+
+    static int[] filterDedupIndicesJava(String[] ids, boolean[] shorts, boolean hideShorts) {
+        int n = Math.min(ids.length, shorts.length);
         Set<String> seen = new HashSet<>(n);
         int[] tmp = new int[n];
         int count = 0;
@@ -166,13 +269,196 @@ public final class TubeTubeRustBridge {
         return out;
     }
 
-    // ---- Pure-Java fallback (mirrors rust/tubetube_core/src/lib.rs identically) ----
+    static int[] scanRichLinksJava(String s, boolean includeTimestamps) {
+        int len = s.length();
+        boolean[] taken = new boolean[len];
+        List<Integer> list = new ArrayList<>();
 
-    private static int[] scoreSettingsBatchJava(String[] titles,
-                                                String[] contexts,
-                                                String[] summaries,
-                                                String[] extras,
-                                                String query) {
+        Matcher m = FALLBACK_URL.matcher(s);
+        while (m.find()) {
+            int end = m.end();
+            while (end > m.start() + 1 && ".,;:!?)]}'".indexOf(s.charAt(end - 1)) >= 0) {
+                end--;
+            }
+            list.add(LINK_TYPE_URL);
+            list.add(m.start());
+            list.add(end);
+            list.add(0);
+            for (int i = m.start(); i < end; i++) taken[i] = true;
+        }
+
+        m = FALLBACK_HASHTAG.matcher(s);
+        while (m.find()) {
+            if (taken[m.start()]) continue;
+            list.add(LINK_TYPE_HASHTAG);
+            list.add(m.start());
+            list.add(m.end());
+            list.add(0);
+            for (int i = m.start(); i < m.end(); i++) taken[i] = true;
+        }
+
+        if (includeTimestamps) {
+            m = FALLBACK_TIMESTAMP.matcher(s);
+            while (m.find()) {
+                if (taken[m.start()]) continue;
+                int secs = 0;
+                for (String part : m.group().split(":")) {
+                    secs = secs * 60 + Integer.parseInt(part);
+                }
+                list.add(LINK_TYPE_TIMESTAMP);
+                list.add(m.start());
+                list.add(m.end());
+                list.add(secs);
+                for (int i = m.start(); i < m.end(); i++) taken[i] = true;
+            }
+        }
+
+        int[] out = new int[list.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = list.get(i);
+        }
+        return out;
+    }
+
+    static byte[] packFeedBlobJava(long savedAtMs, byte[] payload) {
+        CRC32 crc = new CRC32();
+        crc.update(payload);
+        int crcVal = (int) crc.getValue();
+        byte[] out = new byte[TTFC_HEADER_LEN + payload.length];
+        System.arraycopy(TTFC_MAGIC, 0, out, 0, 4);
+        out[4] = TTFC_VERSION;
+        out[5] = 0; // uncompressed in Java fallback
+        putLongLE(out, 6, savedAtMs);
+        putIntLE(out, 14, payload.length);
+        putIntLE(out, 18, crcVal);
+        System.arraycopy(payload, 0, out, TTFC_HEADER_LEN, payload.length);
+        return out;
+    }
+
+    static byte[] unpackFeedBlobJava(byte[] blob, long[] outSavedAtMs) {
+        if (blob.length < TTFC_HEADER_LEN
+                || blob[0] != 'T' || blob[1] != 'T' || blob[2] != 'F' || blob[3] != 'C'
+                || blob[4] != TTFC_VERSION || blob[5] != 0) {
+            return null;
+        }
+        long savedAt = getLongLE(blob, 6);
+        int rawLen = getIntLE(blob, 14);
+        int expectedCrc = getIntLE(blob, 18);
+        if (rawLen < 0 || blob.length != TTFC_HEADER_LEN + rawLen) {
+            return null;
+        }
+        byte[] payload = new byte[rawLen];
+        System.arraycopy(blob, TTFC_HEADER_LEN, payload, 0, rawLen);
+        CRC32 crc = new CRC32();
+        crc.update(payload);
+        if ((int) crc.getValue() != expectedCrc) {
+            return null;
+        }
+        if (outSavedAtMs != null && outSavedAtMs.length > 0) {
+            outSavedAtMs[0] = savedAt;
+        }
+        return payload;
+    }
+
+    private static String encodeCreateCommentParamsJava(String videoId) {
+        ByteArrayOutputStream inner = new ByteArrayOutputStream();
+        writeProtoBytes(inner, 2, videoId.getBytes(StandardCharsets.UTF_8));
+        ByteArrayOutputStream flags = new ByteArrayOutputStream();
+        writeProtoVarint(flags, 7, 0);
+        writeProtoBytes(inner, 5, flags.toByteArray());
+        writeProtoVarint(inner, 8, 1);
+        return base64UrlEncode(inner.toByteArray());
+    }
+
+    private static String encodeCreateReplyParamsJava(String videoId, String parentCommentId) {
+        ByteArrayOutputStream inner = new ByteArrayOutputStream();
+        writeProtoBytes(inner, 2, videoId.getBytes(StandardCharsets.UTF_8));
+        writeProtoBytes(inner, 4, parentCommentId.getBytes(StandardCharsets.UTF_8));
+        ByteArrayOutputStream flags = new ByteArrayOutputStream();
+        writeProtoVarint(flags, 7, 0);
+        writeProtoBytes(inner, 6, flags.toByteArray());
+        return base64UrlEncode(inner.toByteArray());
+    }
+
+    private static void writeVarint(ByteArrayOutputStream out, long val) {
+        while (true) {
+            int b = (int) (val & 0x7F);
+            val >>>= 7;
+            if (val != 0) {
+                out.write(b | 0x80);
+            } else {
+                out.write(b);
+                break;
+            }
+        }
+    }
+
+    private static void writeProtoBytes(ByteArrayOutputStream out, int fieldNum, byte[] data) {
+        writeVarint(out, ((long) fieldNum << 3) | 2);
+        writeVarint(out, data.length);
+        out.write(data, 0, data.length);
+    }
+
+    private static void writeProtoVarint(ByteArrayOutputStream out, int fieldNum, long val) {
+        writeVarint(out, (long) fieldNum << 3);
+        writeVarint(out, val);
+    }
+
+    private static String base64UrlEncode(byte[] data) {
+        final char[] table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".toCharArray();
+        StringBuilder sb = new StringBuilder((data.length + 2) / 3 * 4);
+        int i = 0;
+        while (i + 3 <= data.length) {
+            int n = ((data[i] & 0xFF) << 16) | ((data[i + 1] & 0xFF) << 8) | (data[i + 2] & 0xFF);
+            sb.append(table[(n >> 18) & 63]).append(table[(n >> 12) & 63])
+                    .append(table[(n >> 6) & 63]).append(table[n & 63]);
+            i += 3;
+        }
+        int rem = data.length - i;
+        if (rem == 1) {
+            int n = (data[i] & 0xFF) << 16;
+            sb.append(table[(n >> 18) & 63]).append(table[(n >> 12) & 63]).append("==");
+        } else if (rem == 2) {
+            int n = ((data[i] & 0xFF) << 16) | ((data[i + 1] & 0xFF) << 8);
+            sb.append(table[(n >> 18) & 63]).append(table[(n >> 12) & 63])
+                    .append(table[(n >> 6) & 63]).append('=');
+        }
+        return sb.toString();
+    }
+
+    private static void putIntLE(byte[] b, int off, int v) {
+        b[off] = (byte) (v & 0xFF);
+        b[off + 1] = (byte) ((v >> 8) & 0xFF);
+        b[off + 2] = (byte) ((v >> 16) & 0xFF);
+        b[off + 3] = (byte) ((v >> 24) & 0xFF);
+    }
+
+    private static int getIntLE(byte[] b, int off) {
+        return (b[off] & 0xFF)
+                | ((b[off + 1] & 0xFF) << 8)
+                | ((b[off + 2] & 0xFF) << 16)
+                | ((b[off + 3] & 0xFF) << 24);
+    }
+
+    private static void putLongLE(byte[] b, int off, long v) {
+        for (int i = 0; i < 8; i++) {
+            b[off + i] = (byte) ((v >>> (i * 8)) & 0xFF);
+        }
+    }
+
+    private static long getLongLE(byte[] b, int off) {
+        long v = 0;
+        for (int i = 0; i < 8; i++) {
+            v |= ((long) (b[off + i] & 0xFF)) << (i * 8);
+        }
+        return v;
+    }
+
+    static int[] scoreSettingsBatchJava(String[] titles,
+                                        String[] contexts,
+                                        String[] summaries,
+                                        String[] extras,
+                                        String query) {
         int n = titles.length;
         int[] out = new int[n];
         String q = foldVietnameseAsciiJava(query == null ? "" : query.trim());
@@ -338,4 +624,9 @@ public final class TubeTubeRustBridge {
     private static native int[] nativeFilterDedupVideos(String[] videoIds,
                                                         boolean[] isShorts,
                                                         boolean hideShorts);
+    private static native int[] nativeScanRichLinks(String input, boolean includeTimestamps);
+    private static native byte[] nativePackFeedBlob(long savedAtMs, byte[] payload);
+    private static native byte[] nativeUnpackFeedBlob(byte[] blob, long[] outSavedAtMs);
+    private static native String nativeEncodeCreateCommentParams(String videoId);
+    private static native String nativeEncodeCreateReplyParams(String videoId, String parentCommentId);
 }

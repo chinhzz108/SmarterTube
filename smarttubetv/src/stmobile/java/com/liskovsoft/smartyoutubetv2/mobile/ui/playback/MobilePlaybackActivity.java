@@ -186,6 +186,10 @@ public class MobilePlaybackActivity extends PlaybackActivity {
             return;
         }
 
+        if (mMobileFragment != null && mMobileFragment.isScreenLocked()) {
+            mMobileFragment.revealLockedUnlockPill();
+            return;
+        }
         if (mMobileFragment != null && mMobileFragment.isModernSheetOpen()) {
             mMobileFragment.closeModernSheet();
             return;
@@ -777,7 +781,9 @@ public class MobilePlaybackActivity extends PlaybackActivity {
                 return true;
             }
             if (event.getAction() == KeyEvent.ACTION_UP) {
-                if (mMobileFragment != null && mMobileFragment.isModernSheetOpen()) {
+                if (mMobileFragment != null && mMobileFragment.isScreenLocked()) {
+                    mMobileFragment.revealLockedUnlockPill();
+                } else if (mMobileFragment != null && mMobileFragment.isModernSheetOpen()) {
                     mMobileFragment.closeModernSheet();
                 } else if (mMobileFragment != null && mMobileFragment.closeOpenPortraitSheets()) {
                     // closed You / Save-to-playlist sheet

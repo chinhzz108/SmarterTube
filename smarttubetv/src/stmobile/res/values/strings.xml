@@ -272,4 +272,41 @@
     <string name="mobile_cast_volume">TV volume</string>
     <string name="mobile_cast_unavailable">Connect to Wi-Fi to play on a TV</string>
 
+    <!-- Comments composer & replies -->
+    <string name="mobile_comment_add_hint">Add a comment…</string>
+    <string name="mobile_comment_signin_hint">Sign in to add a comment…</string>
+    <string name="mobile_comment_reply">Reply</string>
+    <string name="mobile_comment_reply_hint">Add a reply…</string>
+    <string name="mobile_comment_replying_to">Replying to %1$s</string>
+    <string name="mobile_comment_send">Send comment</string>
+    <string name="mobile_comment_posted">Comment posted</string>
+    <string name="mobile_comment_signin_toast">Sign in to post a comment</string>
+    <string name="mobile_comment_no_video">No active video for commenting</string>
+
+    <!-- YouTube phone player parity: Quick Speed, Loop, Sleep Timer, Screen Lock -->
+    <string name="mobile_player_speed_row">Playback speed · %1$s</string>
+    <string name="mobile_player_speed_title">Playback speed</string>
+    <string name="mobile_player_speed_normal">Normal (1x)</string>
+    <string name="mobile_player_loop_on">Loop video · On</string>
+    <string name="mobile_player_loop_off">Loop video · Off</string>
+    <string name="mobile_sleep_timer_row">Sleep timer · %1$s</string>
+    <string name="mobile_sleep_timer_title">Sleep timer</string>
+    <string name="mobile_sleep_timer_off">Off</string>
+    <string name="mobile_sleep_timer_15m">15 minutes</string>
+    <string name="mobile_sleep_timer_30m">30 minutes</string>
+    <string name="mobile_sleep_timer_45m">45 minutes</string>
+    <string name="mobile_sleep_timer_60m">60 minutes</string>
+    <string name="mobile_sleep_timer_end_of_video">End of video</string>
+    <string name="mobile_sleep_timer_remaining">%1$d min left</string>
+    <string name="mobile_sleep_timer_paused">Sleep timer ended · Playback paused</string>
+    <string name="mobile_sleep_timer_set">Sleep timer: %1$s</string>
+    <string name="mobile_screen_lock_row">Lock screen</string>
+    <string name="mobile_screen_locked_pill">Screen locked · Tap to unlock</string>
+    <string name="mobile_screen_unlocked_toast">Screen unlocked</string>
+
+    <!-- In-app Rust & performance benchmark -->
+    <string name="mobile_about_benchmark">Run Rust performance benchmark</string>
+    <string name="mobile_about_benchmark_running">Running Rust vs Java benchmark…</string>
+    <string name="mobile_about_benchmark_title">TubeTube Performance Benchmark</string>
+
 </resources>

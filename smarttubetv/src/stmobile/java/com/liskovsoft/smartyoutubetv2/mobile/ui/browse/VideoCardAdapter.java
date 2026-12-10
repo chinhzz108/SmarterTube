@@ -14,6 +14,9 @@ import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.DecodeFormat;
+import com.bumptech.glide.load.engine.DiskCacheStrategy;
+import com.bumptech.glide.request.RequestOptions;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.ChannelPresenter;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
@@ -235,8 +238,14 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
 
         bindWatchedBar(holder.progress, holder.duration, video);
 
+        int thumbH = thumbHeight(holder.style, mCardWidth);
         Glide.with(holder.itemView.getContext())
                 .load(video.getCardImageUrl())
+                .apply(new RequestOptions()
+                        .format(DecodeFormat.PREFER_RGB_565)
+                        .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                        .override(Math.max(1, mCardWidth), Math.max(1, thumbH))
+                        .dontAnimate())
                 .into(holder.thumb);
 
         bindAvatar(holder, video);

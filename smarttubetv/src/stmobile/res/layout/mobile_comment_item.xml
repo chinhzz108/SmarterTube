@@ -65,10 +65,25 @@
                 android:textSize="12sp" />
 
             <TextView
-                android:id="@+id/comment_reply_count"
+                android:id="@+id/comment_reply_action"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="16dp"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingTop="2dp"
+                android:paddingBottom="2dp"
+                android:text="@string/mobile_comment_reply"
+                android:textColor="@color/mobile_text_secondary"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:background="@drawable/bg_borderless_feedback" />
+
+            <TextView
+                android:id="@+id/comment_reply_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="14dp"
                 android:textColor="@color/mobile_accent"
                 android:textSize="12sp" />
         </LinearLayout>

@@ -5,6 +5,9 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
@@ -45,10 +48,13 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.AccountSett
 import com.liskovsoft.smartyoutubetv2.common.app.views.BrowseView;
 import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
+import com.liskovsoft.smartyoutubetv2.mobile.nativecore.RustFeedCache;
 import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
+import com.liskovsoft.smartyoutubetv2.mobile.notifications.NotificationLiveRefresher;
 import com.liskovsoft.smartyoutubetv2.mobile.offline.MobileOfflineActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineSupport;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileNotificationPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileShortsPrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
@@ -81,10 +87,15 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     private Button mEmptyButton;
     private TextView mToolbarTitle;
     private ImageView mAccountView;
+    private View mNotificationsBadge;
     private HorizontalScrollView mSectionStrip;
     private LinearLayout mSectionPillsContainer;
 
     private final List<BrowseSection> mSections = new ArrayList<>();
+    private final List<VideoGroup> mLiveShelvesForCache = new ArrayList<>();
+    private final Handler mCacheHandler = new Handler(Looper.getMainLooper());
+    private boolean mShowingCachedSnapshot;
+    private int mCachedSnapshotSectionId = -1;
     private VideoCardAdapter mGridAdapter;
     private ShelfAdapter mShelfAdapter;
     private SettingsItemAdapter mSettingsAdapter;
@@ -146,6 +157,19 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             }
         }
 
+        View notificationsBtn = view.findViewById(R.id.btn_notifications);
+        mNotificationsBadge = view.findViewById(R.id.notifications_badge);
+        if (notificationsBtn != null) {
+            notificationsBtn.setOnClickListener(v -> {
+                KakashiMotion.hapticTick(v);
+                int notifIdx = indexOfSectionId(MediaGroup.TYPE_NOTIFICATIONS);
+                if (notifIdx >= 0) {
+                    selectSection(notifIdx, true);
+                }
+            });
+        }
+        updateNotificationsBadge();
+
         view.findViewById(R.id.btn_search).setOnClickListener(v -> {
             KakashiMotion.hapticTick(v);
             SearchPresenter.instance(getContext()).startSearch(null);
@@ -179,6 +203,10 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 return;
             }
             mSwipeRefreshing = true;
+            if (mCurrentSectionId == MediaGroup.TYPE_NOTIFICATIONS && getContext() != null) {
+                triggerLiveNotificationsRefresh();
+                return;
+            }
             mPresenter.refresh(false);
         });
 
@@ -190,6 +218,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     @Override
     public void onResume() {
         super.onResume();
+        updateNotificationsBadge();
         if (mPresenter != null) {
             mPresenter.onViewResumed();
         }
@@ -206,6 +235,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     @Override
     public void onDestroy() {
         super.onDestroy();
+        mCacheHandler.removeCallbacks(mFlushShelvesCache);
         MediaServiceManager.instance().removeAccountListener(this);
         if (mPresenter != null) {
             mPresenter.onViewDestroyed();
@@ -350,12 +380,24 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         boolean changed = mCurrentSectionId != section.getId();
         mCurrentSectionId = section.getId();
         mSectionSelected = true;
+        mShowingCachedSnapshot = false;
+        mCachedSnapshotSectionId = -1;
+        mLiveShelvesForCache.clear();
+        mCacheHandler.removeCallbacks(mFlushShelvesCache);
         updateBottomNavSelection(section.getId());
         rebuildSectionPills();
         if (mToolbarTitle != null) {
             mToolbarTitle.setText(section.getTitle());
         }
         setupContentForType(section.getType());
+        if (section.getType() == BrowseSection.TYPE_ROW && isCacheableRowSection(section.getId())) {
+            tryRestoreCachedShelves(section.getId());
+        }
+        if (section.getId() == MediaGroup.TYPE_NOTIFICATIONS && getContext() != null) {
+            MobileNotificationPrefs.markAllRead(getContext());
+            updateNotificationsBadge();
+            triggerLiveNotificationsRefresh();
+        }
         if (changed && mContentList != null) {
             animateSectionTransition();
         }
@@ -729,7 +771,16 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 }
                 hideEmptyMessage();
                 if (mShelfAdapter != null) {
+                    if (mShowingCachedSnapshot) {
+                        mShelfAdapter.clear();
+                        mShowingCachedSnapshot = false;
+                        mCachedSnapshotSectionId = -1;
+                        mLiveShelvesForCache.clear();
+                    }
                     mShelfAdapter.appendGroup(group);
+                    if (isCacheableRowSection(mCurrentSectionId)) {
+                        recordLiveShelfForCache(group);
+                    }
                 } else if (mGridAdapter != null) {
                     mGridAdapter.setVideos(clean);
                 }
@@ -801,12 +852,102 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     public void showProgressBar(boolean show) {
         mProgressShowing = show;
         if (mProgressBar != null) {
-            mProgressBar.setVisibility(show && !mSwipeRefreshing ? View.VISIBLE : View.GONE);
+            // While showing instant Rust cached shelves, keep content visible without a blocking
+            // center spinner so cold-start feels immediate (Stale-While-Revalidate).
+            boolean hideCenterSpinner = mSwipeRefreshing || (mShowingCachedSnapshot && !isEmpty());
+            mProgressBar.setVisibility(show && !hideCenterSpinner ? View.VISIBLE : View.GONE);
         }
         if (!show) {
             stopSwipeRefresh();
         }
     }
+
+    private void updateNotificationsBadge() {
+        if (mNotificationsBadge != null && getContext() != null) {
+            mNotificationsBadge.setVisibility(
+                    MobileNotificationPrefs.hasUnread(getContext()) ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void triggerLiveNotificationsRefresh() {
+        if (getContext() == null) {
+            stopSwipeRefresh();
+            return;
+        }
+        NotificationLiveRefresher.refreshAsync(getContext(), updated -> {
+            if (!isAdded()) {
+                return;
+            }
+            stopSwipeRefresh();
+            if (updated && mCurrentSectionId == MediaGroup.TYPE_NOTIFICATIONS && mPresenter != null) {
+                mPresenter.refresh(false);
+            }
+            updateNotificationsBadge();
+        });
+    }
+
+    private static boolean isCacheableRowSection(int sectionId) {
+        return sectionId == MediaGroup.TYPE_HOME
+                || sectionId == MediaGroup.TYPE_MUSIC
+                || sectionId == MediaGroup.TYPE_GAMING;
+    }
+
+    private String cacheKeyForSection(int sectionId) {
+        Account acc = MediaServiceManager.instance().getSelectedAccount();
+        String acctTag = acc != null && acc.getName() != null ? String.valueOf(acc.getName().hashCode()) : "guest";
+        return "sec_" + sectionId + "_" + acctTag;
+    }
+
+    private void tryRestoreCachedShelves(int sectionId) {
+        if (getContext() == null || mShelfAdapter == null || mShelfAdapter.getItemCount() > 0) {
+            return;
+        }
+        final String key = cacheKeyForSection(sectionId);
+        RustFeedCache.loadShelvesAsync(getContext(), key, (shelves, ageMs, decodeUs) -> {
+            if (!isAdded() || mShelfAdapter == null || mCurrentSectionId != sectionId
+                    || mShelfAdapter.getItemCount() > 0 || shelves == null || shelves.isEmpty()) {
+                return;
+            }
+            mShowingCachedSnapshot = true;
+            mCachedSnapshotSectionId = sectionId;
+            hideEmptyMessage();
+            for (VideoGroup g : shelves) {
+                mShelfAdapter.appendGroup(g);
+            }
+            if (mProgressBar != null) {
+                mProgressBar.setVisibility(View.GONE);
+            }
+            Log.i("TubeTubeSWR", "Instant Rust cache restored section=" + sectionId
+                    + " shelves=" + shelves.size() + " decodeUs=" + decodeUs + " ageMs=" + ageMs);
+        });
+    }
+
+    private void recordLiveShelfForCache(VideoGroup group) {
+        for (int i = 0; i < mLiveShelvesForCache.size(); i++) {
+            if (mLiveShelvesForCache.get(i).getId() == group.getId()) {
+                mLiveShelvesForCache.set(i, group);
+                scheduleShelvesCacheFlush();
+                return;
+            }
+        }
+        if (mLiveShelvesForCache.size() < 10) {
+            mLiveShelvesForCache.add(group);
+            scheduleShelvesCacheFlush();
+        }
+    }
+
+    private void scheduleShelvesCacheFlush() {
+        mCacheHandler.removeCallbacks(mFlushShelvesCache);
+        mCacheHandler.postDelayed(mFlushShelvesCache, 600);
+    }
+
+    private final Runnable mFlushShelvesCache = () -> {
+        if (getContext() == null || mLiveShelvesForCache.isEmpty() || !isCacheableRowSection(mCurrentSectionId)) {
+            return;
+        }
+        RustFeedCache.saveShelvesAsync(
+                getContext(), cacheKeyForSection(mCurrentSectionId), new ArrayList<>(mLiveShelvesForCache));
+    };
 
     private void stopSwipeRefresh() {
         mSwipeRefreshing = false;
