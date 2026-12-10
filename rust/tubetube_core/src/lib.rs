@@ -329,7 +329,7 @@ pub fn score_settings_flat(folded_packed: &[u8], query: &str) -> Option<Vec<i32>
         }
         let mut worst = 0i32;
         let mut matched = true;
-        for &w in &words {
+        for &w in words {
             if w.is_empty() {
                 continue;
             }
