@@ -185,7 +185,7 @@
                         android:layout_gravity="center"
                         android:padding="9dp"
                         android:scaleType="centerInside"
-                        android:background="@drawable/bg_kakashi_mini_play"
+                        android:background="@drawable/bg_kakashi_send_btn"
                         android:src="@drawable/ic_comment_send"
                         android:contentDescription="@string/mobile_comment_send" />
 
