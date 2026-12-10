@@ -109,11 +109,7 @@ final class ModernPlayerChrome {
     private final View mLockOverlay;
     private final View mUnlockPill;
     private boolean mScreenLocked;
-    private final Runnable mHideUnlockPill = () -> {
-        if (mUnlockPill != null && mScreenLocked) {
-            mUnlockPill.animate().alpha(0f).setDuration(260).start();
-        }
-    };
+    private final Runnable mHideUnlockPill = this::hideUnlockPill;
     private boolean mSheetShowsUpNext;
     private boolean mChromeShown;
     private boolean mSheetClosing;
@@ -559,6 +555,12 @@ final class ModernPlayerChrome {
             mLockOverlay.setVisibility(View.GONE);
             Toast.makeText(mActivity, R.string.mobile_screen_unlocked_toast, Toast.LENGTH_SHORT).show();
             mHost.tickle();
+        }
+    }
+
+    private void hideUnlockPill() {
+        if (mUnlockPill != null && mScreenLocked) {
+            mUnlockPill.animate().alpha(0f).setDuration(260).start();
         }
     }
 
