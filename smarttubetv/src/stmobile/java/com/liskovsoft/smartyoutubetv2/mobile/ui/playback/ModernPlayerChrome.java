@@ -1153,7 +1153,7 @@ final class ModernPlayerChrome {
         if (id == R.id.lb_control_closed_captioning
                 || id == R.id.lb_control_high_quality
                 || id == R.id.action_video_speed
-                || id == R.id.action_repeat_mode) {
+                || id == R.id.action_repeat) {
             return true;
         }
         // Like/dislike are on screen in both orientations (portrait: the panel under the video).
