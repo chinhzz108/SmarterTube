@@ -1,26 +1,78 @@
-name: stmobile validate
+name: TubeTube CI
 
-# Validates that the phone-fork-specific integration points are intact and the
-# stmobile flavor still builds. Runs on every PR against master (especially
-# upstream-sync PRs, where it's the human-judgment safety net).
+# Cloud CI pipeline for TubeTube (stmobile).
+# Runs on every push/PR to master so all compilation, unit tests, and APK builds
+# execute on GitHub's runners instead of the local laptop.
 #
-# Three integration points checked (from rebase_runbook):
-#   1. smarttubetv/build.gradle — stmobile product flavor with the com.codesculptor.smartertube applicationId
-#   2. common/build.gradle      — stmobile flavor with ststable matchingFallbacks
-#   3. MainApplication.java     — protected setupViewManager (widened from private)
+# Produces two signed APK artifact sets in parallel on master pushes:
+#   - TubeTube-CI-standard-<run> : public config (Shorts enabled)
+#   - TubeTube-CI-noShorts-<run> : personal phone config (-PnoShorts=true)
 
 on:
-  pull_request:
-    branches: [ master ]
   push:
+    branches: [ master ]
+    paths-ignore:
+      - 'README.md'
+      - 'PRIVACY.md'
+      - 'docs/**'
+  pull_request:
     branches: [ master ]
   workflow_dispatch:
 
+concurrency:
+  group: tubetube-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  validate:
+  checks:
     runs-on: ubuntu-latest
+    outputs:
+      has_signing: ${{ steps.signing.outputs.has_signing }}
+      variants: ${{ steps.signing.outputs.variants }}
     steps:
-      - name: Checkout
+      - name: Checkout integration files
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Verify integration point 1 — smarttubetv/build.gradle
+        run: |
+          grep -E 'applicationId\s+"com\.codesculptor\.smartertube"' smarttubetv/build.gradle
+          grep -E "matchingFallbacks\s*=?\s*\['ststable'\]" smarttubetv/build.gradle
+
+      - name: Verify integration point 2 — common/build.gradle
+        run: |
+          grep -E 'stmobile\s*\{' common/build.gradle
+          grep -E "matchingFallbacks\s*=?\s*\['ststable'\]" common/build.gradle
+
+      - name: Verify integration point 3 — MainApplication.setupViewManager
+        run: |
+          grep -E 'protected\s+void\s+setupViewManager' \
+            smarttubetv/src/main/java/com/liskovsoft/smartyoutubetv2/tv/ui/main/MainApplication.java
+
+      - name: Determine build matrix & signing availability
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.TUBETUBE_KEYSTORE_BASE64 }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+            echo 'variants=["standard","noShorts"]' >> "$GITHUB_OUTPUT"
+          else
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+            echo 'variants=["standard"]' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: checks
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJson(needs.checks.outputs.variants) }}
+    steps:
+      - name: Checkout repository with submodules
         uses: actions/checkout@v6
         with:
           submodules: recursive
@@ -30,41 +82,56 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-          cache: 'gradle'
 
-      - name: Verify integration point 1 — smarttubetv/build.gradle
-        run: |
-          # Tolerate both 'matchingFallbacks [...]' and 'matchingFallbacks = [...]'
-          # (smarttubetv/build.gradle uses the '=' assignment form).
-          grep -E 'applicationId\s+"com\.codesculptor\.smartertube"' smarttubetv/build.gradle
-          grep -E "matchingFallbacks\s*=?\s*\['ststable'\]" smarttubetv/build.gradle
-          echo "OK: stmobile flavor present with com.codesculptor.smartertube id and ststable fallback"
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
 
-      - name: Verify integration point 2 — common/build.gradle
-        run: |
-          # The stmobile flavor block in common/build.gradle uses '=' for the
-          # matchingFallbacks assignment; tolerate either form.
-          grep -E 'stmobile\s*\{' common/build.gradle
-          grep -E "matchingFallbacks\s*=?\s*\['ststable'\]" common/build.gradle
-          echo "OK: stmobile flavor present in common/build.gradle"
+      - name: Configure CI Gradle mirror & retries
+        run: bash .github/scripts/setup-ci-gradle.sh
 
-      - name: Verify integration point 3 — MainApplication.setupViewManager
-        run: |
-          # The phone port widens this from private to protected so MobileApplication
-          # can override it. If upstream narrows it again the override breaks silently.
-          grep -E 'protected\s+void\s+setupViewManager' \
-            smarttubetv/src/main/java/com/liskovsoft/smartyoutubetv2/tv/ui/main/MainApplication.java
-          echo "OK: setupViewManager is protected"
+      - name: Decode release signing keystore
+        if: needs.checks.outputs.has_signing == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.TUBETUBE_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.TUBETUBE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TUBETUBE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.TUBETUBE_KEY_PASSWORD }}
+        run: bash .github/scripts/decode-keystore.sh
 
-      - name: Build stmobile debug APK
-        run: |
-          chmod +x gradlew
-          ./gradlew :smarttubetv:assembleStmobileDebug --no-daemon
+      - name: Run unit tests & build standard signed APKs
+        if: matrix.variant == 'standard' && needs.checks.outputs.has_signing == 'true'
+        run: ./gradlew :smarttubetv:testStmobileDebugUnitTest :smarttubetv:assembleStmobileRelease --no-daemon
 
-      - name: Upload debug APK
+      - name: Run unit tests & build debug APK (PR / unsigned)
+        if: matrix.variant == 'standard' && needs.checks.outputs.has_signing != 'true'
+        run: ./gradlew :smarttubetv:testStmobileDebugUnitTest :smarttubetv:assembleStmobileDebug --no-daemon
+
+      - name: Build personal noShorts signed APKs
+        if: matrix.variant == 'noShorts'
+        run: ./gradlew :smarttubetv:assembleStmobileRelease -PnoShorts=true --no-daemon
+
+      - name: Clean up signing material
+        if: always()
+        run: bash .github/scripts/decode-keystore.sh cleanup
+
+      - name: Upload built APKs
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: stmobile-debug-apks
-          path: smarttubetv/build/outputs/apk/stmobile/debug/*.apk
+          name: TubeTube-CI-${{ matrix.variant }}-${{ github.run_number }}
+          retention-days: 14
+          path: |
+            smarttubetv/build/outputs/apk/stmobile/release/*.apk
+            smarttubetv/build/outputs/apk/stmobile/debug/*.apk
           if-no-files-found: error
+
+      - name: Upload unit test report
+        if: always() && matrix.variant == 'standard'
+        uses: actions/upload-artifact@v7
+        with:
+          name: TubeTube-unit-tests-${{ github.run_number }}
+          retention-days: 14
+          path: smarttubetv/build/reports/tests/testStmobileDebugUnitTest/**
+          if-no-files-found: warn
