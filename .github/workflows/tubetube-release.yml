@@ -181,6 +181,27 @@ jobs:
       - name: Run unit tests & build signed Release APKs
         run: ./gradlew :smarttubetv:testStmobileDebugUnitTest :smarttubetv:assembleStmobileRelease --no-daemon
 
+      - name: Verify release APKs are signed and contain native Rust core
+        run: |
+          python3 - <<'PYEOF'
+          import glob, sys, zipfile
+          apks = sorted(glob.glob("smarttubetv/build/outputs/apk/stmobile/release/TubeTube-*.apk"))
+          if not apks:
+              sys.exit("No release APKs found")
+          for apk in apks:
+              raw = open(apk, "rb").read()
+              with zipfile.ZipFile(apk) as z:
+                  names = z.namelist()
+              has_v2 = b"APK Sig Block 42" in raw
+              has_v1 = any(n.startswith("META-INF/") and n.endswith((".RSA", ".DSA", ".EC")) for n in names)
+              has_rust = any(n.startswith("lib/") and n.endswith("/libtubetube_rust.so") for n in names)
+              print(f"Verified {apk}: v1={has_v1} v2={has_v2} rust={has_rust}")
+              if not (has_v1 or has_v2):
+                  sys.exit(f"UNSIGNED APK detected: {apk}")
+              if not has_rust:
+                  sys.exit(f"Missing libtubetube_rust.so in APK: {apk}")
+          PYEOF
+
       - name: Generate SHA256SUMS.txt
         run: |
           cd smarttubetv/build/outputs/apk/stmobile/release
@@ -241,6 +262,27 @@ jobs:
 
       - name: Build personal noShorts signed APKs
         run: ./gradlew :smarttubetv:assembleStmobileRelease -PnoShorts=true --no-daemon
+
+      - name: Verify personal noShorts APKs are signed and contain native Rust core
+        run: |
+          python3 - <<'PYEOF'
+          import glob, sys, zipfile
+          apks = sorted(glob.glob("smarttubetv/build/outputs/apk/stmobile/release/TubeTube-*.apk"))
+          if not apks:
+              sys.exit("No noShorts APKs found")
+          for apk in apks:
+              raw = open(apk, "rb").read()
+              with zipfile.ZipFile(apk) as z:
+                  names = z.namelist()
+              has_v2 = b"APK Sig Block 42" in raw
+              has_v1 = any(n.startswith("META-INF/") and n.endswith((".RSA", ".DSA", ".EC")) for n in names)
+              has_rust = any(n.startswith("lib/") and n.endswith("/libtubetube_rust.so") for n in names)
+              print(f"Verified {apk}: v1={has_v1} v2={has_v2} rust={has_rust}")
+              if not (has_v1 or has_v2):
+                  sys.exit(f"UNSIGNED APK detected: {apk}")
+              if not has_rust:
+                  sys.exit(f"Missing libtubetube_rust.so in APK: {apk}")
+          PYEOF
 
       - name: Generate SHA256SUMS-noShorts.txt
         run: |
