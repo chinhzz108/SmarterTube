@@ -118,10 +118,15 @@ public class TubeTubeRustBridgeTest {
                 "Xem 01:30 #Kakashi", "https://youtu.be/abc12345678"));
         int[] batch = TubeTubeRustBridge.scanRichLinksBatch(packedTexts, true);
         assertEquals(3 * 5, batch.length);
-        assertEquals(0, batch[0]); // item 0
-        assertEquals(TubeTubeRustBridge.LINK_TYPE_TIMESTAMP, batch[1]);
-        assertEquals(90, batch[4]);
-        assertEquals(1, batch[10]); // item 1
-        assertEquals(TubeTubeRustBridge.LINK_TYPE_URL, batch[11]);
+        boolean foundTs = false, foundTag = false, foundUrl = false;
+        for (int i = 0; i < batch.length; i += 5) {
+            int itemIdx = batch[i];
+            int type = batch[i + 1];
+            int secs = batch[i + 4];
+            if (itemIdx == 0 && type == TubeTubeRustBridge.LINK_TYPE_TIMESTAMP && secs == 90) foundTs = true;
+            if (itemIdx == 0 && type == TubeTubeRustBridge.LINK_TYPE_HASHTAG) foundTag = true;
+            if (itemIdx == 1 && type == TubeTubeRustBridge.LINK_TYPE_URL) foundUrl = true;
+        }
+        assertTrue(foundTs && foundTag && foundUrl);
     }
 }
