@@ -137,7 +137,7 @@ public final class MobileUpdateChecker {
             Result result;
             try {
                 byte[] jsonBytes = fetchBytes(releasesApiUrl);
-                List<ReleaseInfo> releases = parseReleases(jsonBytes);
+                List<ReleaseInfo> releases = parseReleasesBytes(jsonBytes);
                 result = selectFrom(releases, currentVersionName, deviceAbi, channel);
             } catch (Exception e) {
                 Log.e(TAG, "Update check failed: %s", e.getMessage());
@@ -224,7 +224,7 @@ public final class MobileUpdateChecker {
      * zero-DOM streaming scanner (avoids 1.5-3.5 MB `org.json` DOM garbage on cold launch),
      * falling back to `org.json` on host JVM unit tests.
      */
-    public static List<ReleaseInfo> parseReleases(byte[] utf8Json) {
+    public static List<ReleaseInfo> parseReleasesBytes(byte[] utf8Json) {
         if (utf8Json == null || utf8Json.length == 0) {
             return new ArrayList<>();
         }
@@ -248,7 +248,7 @@ public final class MobileUpdateChecker {
             return out;
         }
         if (TubeTubeRustBridge.isNativeLoaded()) {
-            return parseReleases(json.getBytes(UTF_8));
+            return parseReleasesBytes(json.getBytes(UTF_8));
         }
         try {
             JSONArray arr = new JSONArray(json);

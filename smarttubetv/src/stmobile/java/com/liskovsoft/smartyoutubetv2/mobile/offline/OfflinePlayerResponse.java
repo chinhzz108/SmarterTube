@@ -44,7 +44,7 @@ public final class OfflinePlayerResponse {
     public long contentLength = -1;
 
     /** Zero-copy UTF-8 bytes entry point: avoids 400-800 KB UTF-16 String decoding before Rust. */
-    public static OfflinePlayerResponse parse(byte[] utf8Json) throws JSONException {
+    public static OfflinePlayerResponse parseBytes(byte[] utf8Json) throws JSONException {
         if (utf8Json != null && utf8Json.length > 0 && TubeTubeRustBridge.isNativeLoaded()) {
             byte[] flat = TubeTubeRustBridge.parseOfflinePlayerJson(utf8Json);
             if (flat != null) {
