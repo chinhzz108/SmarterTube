@@ -50,8 +50,16 @@ public class SingleVideoDiskCachePolicyTest {
         assertFalse(SingleVideoDiskCachePolicy.shouldRunPrefetch(true, false, true, false, true, 0L));
 
         assertFalse(SingleVideoDiskCachePolicy.isWarmupSatisfied(1_000L, 512L * 1024L));
-        assertTrue(SingleVideoDiskCachePolicy.isWarmupSatisfied(3_500L, 0L));
-        assertTrue(SingleVideoDiskCachePolicy.isWarmupSatisfied(500L, 2L * MB));
+        // Fast initial 2 MB download at 500ms must NOT bypass startup warmup and fight ExoPlayer!
+        assertFalse(SingleVideoDiskCachePolicy.isWarmupSatisfied(500L, 2L * MB));
+        assertFalse(SingleVideoDiskCachePolicy.isWarmupSatisfied(3_500L, 2L * MB));
+        assertTrue(SingleVideoDiskCachePolicy.isWarmupSatisfied(5_000L, 0L));
+
+        // RAM headroom gate: prefetcher yields whenever ExoPlayer's RAM runway < 8s!
+        assertFalse(SingleVideoDiskCachePolicy.hasHealthyRamForPrefetch(0L));
+        assertFalse(SingleVideoDiskCachePolicy.hasHealthyRamForPrefetch(7_999L));
+        assertTrue(SingleVideoDiskCachePolicy.hasHealthyRamForPrefetch(8_000L));
+        assertTrue(SingleVideoDiskCachePolicy.hasHealthyRamForPrefetch(15_000L));
     }
 
     @Test
@@ -66,16 +74,16 @@ public class SingleVideoDiskCachePolicyTest {
         assertEquals(8 * 1024 * 1024,
                 SingleVideoDiskCachePolicy.computeRamTargetBytes(true, true, false, true));
 
-        // Disk-backed 1080p/1440p DASH VOD: strict 16 MB (>=4GB) / 12 MB (<4GB) RAM cap!
-        assertEquals(16 * 1024 * 1024,
+        // Disk-backed 1080p/1440p VOD: 24 MB (>=4GB) / 16 MB (<4GB) RAM ceiling
+        assertEquals(24 * 1024 * 1024,
                 SingleVideoDiskCachePolicy.computeRamTargetBytes(true, true, true, false));
-        assertEquals(12 * 1024 * 1024,
+        assertEquals(16 * 1024 * 1024,
                 SingleVideoDiskCachePolicy.computeRamTargetBytes(true, false, true, false));
 
-        // Non-disk-backed fallback (SABR/HLS): 24 MB (>=4GB) / 16 MB (<4GB)
-        assertEquals(24 * 1024 * 1024,
+        // Non-disk-backed fallback (HLS/progressive): 32 MB (>=4GB) / 20 MB (<4GB)
+        assertEquals(32 * 1024 * 1024,
                 SingleVideoDiskCachePolicy.computeRamTargetBytes(true, true, false, false));
-        assertEquals(16 * 1024 * 1024,
+        assertEquals(20 * 1024 * 1024,
                 SingleVideoDiskCachePolicy.computeRamTargetBytes(true, false, false, false));
     }
 

@@ -113,6 +113,12 @@ public class SabrStream {
      * init segment (see SabrExtractorInput)
      */
     private volatile boolean isInitRequest;
+    /**
+     * True while reading a Flash-cached VOD UMP response (see DefaultSabrChunkSource): skips
+     * mutating live session control state (NextRequestPolicy / SabrRedirect / SabrContextUpdate)
+     * with older prefetch-time control signals.
+     */
+    private volatile boolean replayingCache;
     @Nullable private volatile IOException responseError;
     @Nullable private static volatile BackoffListener backoffListener;
     @Nullable private static volatile ProtectionStatusListener protectionStatusListener;
@@ -400,6 +406,14 @@ public class SabrStream {
         return isInitRequest;
     }
 
+    public void setReplayingCache(boolean replayingCache) {
+        this.replayingCache = replayingCache;
+    }
+
+    public boolean isReplayingCache() {
+        return replayingCache;
+    }
+
     public int getBackoffTimeMs() {
         return processor.getBackoffTimeMs();
     }
@@ -442,21 +456,29 @@ public class SabrStream {
             case UMPPartId.STREAM_PROTECTION_STATUS:
                 return processStreamProtectionStatus(part);
             case UMPPartId.SABR_REDIRECT:
-                processSabrRedirect(part);
+                if (!replayingCache) {
+                    processSabrRedirect(part);
+                }
                 return null;
             case UMPPartId.FORMAT_INITIALIZATION_METADATA:
                 return processFormatInitializationMetadata(part);
             case UMPPartId.NEXT_REQUEST_POLICY:
-                processNextRequestPolicy(part);
+                if (!replayingCache) {
+                    processNextRequestPolicy(part);
+                }
                 return null;
             case UMPPartId.SABR_ERROR:
                 processSabrError(part);
                 return null;
             case UMPPartId.SABR_CONTEXT_UPDATE:
-                processSabrContextUpdate(part);
+                if (!replayingCache) {
+                    processSabrContextUpdate(part);
+                }
                 return null;
             case UMPPartId.SABR_CONTEXT_SENDING_POLICY:
-                processSabrContextSendingPolicy(part);
+                if (!replayingCache) {
+                    processSabrContextSendingPolicy(part);
+                }
                 return null;
             case UMPPartId.RELOAD_PLAYER_RESPONSE:
                 return processReloadPlayerResponse(part);

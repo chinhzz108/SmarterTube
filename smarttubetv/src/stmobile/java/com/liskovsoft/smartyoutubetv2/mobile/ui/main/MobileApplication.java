@@ -100,6 +100,7 @@ public class MobileApplication extends MainApplication {
         MobileNotificationPrefs.clearSeenIds(this);
         NotificationPollWorker.schedule(this);
         healCorruptedVideoFormat();
+        defaultBackgroundPlaybackOnce();
     };
 
     private static final long BACKGROUND_TRIM_DELAY_MS = 1_500L;
@@ -490,15 +491,20 @@ public class MobileApplication extends MainApplication {
         } catch (Throwable ignored) {
         }
         if (appBackgrounded) {
-            // Drop idle TLS 1.3 sockets & Conscrypt SSL buffers off the main thread while backgrounded.
-            new Thread(() -> {
-                try {
-                    if (mStartedActivityCount <= 0) {
-                        OkHttpManager.instance().getClient().connectionPool().evictAll();
+            boolean bgAudioPlaying = isBackgroundPlaybackActive();
+            if (!bgAudioPlaying) {
+                // Drop idle TLS 1.3 sockets & Conscrypt SSL buffers off the main thread ONLY when
+                // background audio is NOT actively streaming (evicting live connections while audio
+                // is playing stalls the next audio chunk).
+                new Thread(() -> {
+                    try {
+                        if (mStartedActivityCount <= 0 && !isBackgroundPlaybackActive()) {
+                            OkHttpManager.instance().getClient().connectionPool().evictAll();
+                        }
+                    } catch (Throwable ignored) {
                     }
-                } catch (Throwable ignored) {
-                }
-            }, "TubeTube-NetTrim").start();
+                }, "TubeTube-NetTrim").start();
+            }
             // Release hidden WebPoToken Chromium WebView while preserving cached streamingPot/visitorData.
             releaseIdlePoTokenWebView();
         }
@@ -514,6 +520,17 @@ public class MobileApplication extends MainApplication {
         android.util.Log.i("TubeTubeMemory", "trim(" + reason
                 + ") rustArena=[entries=" + arena[0] + ", compB=" + arena[1] + ", rawB=" + arena[2]
                 + "] rustAvatars=[entries=" + avatars[0] + ", bytes=" + avatars[1] + "]");
+    }
+
+    /** True while ExoPlayer is alive and actively playing/buffering in the background. */
+    private boolean isBackgroundPlaybackActive() {
+        try {
+            com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter p =
+                    com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter.instance(this);
+            return p != null && p.isEngineInitialized() && (p.isPlaying() || p.isRunningInBackground());
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /** Calls MediaServiceCore's WebPoTokenProvider.releaseInBackground() safely without modifying upstream. */
@@ -598,16 +615,26 @@ public class MobileApplication extends MainApplication {
     }
 
     /**
-     * Default phones to background audio playback. Upstream defaults to BACKGROUND_MODE_DEFAULT,
-     * which releases the player when the screen turns off — so locking the phone stops playback
-     * and no lockscreen media controls appear. Phone users expect audio to keep playing, so we set
-     * BACKGROUND_MODE_SOUND once. Done once so a user who deliberately changes it keeps their
-     * choice. stmobile-only; shared common code is untouched, keeping the fork upstream-mergeable.
+     * Default phones to background audio playback per profile. Upstream defaults each profile's
+     * {@code PlayerData.mBackgroundMode} to {@code BACKGROUND_MODE_DEFAULT} (which destroys the
+     * player whenever leaving the app or turning off the screen). Tracking the one-shot marker in
+     * {@link AppPrefs#getProfileData} and persisting synchronously ensures both fresh installs AND
+     * newly signed-in Google profiles get seamless background audio once, while respecting users
+     * who explicitly change it back to "None" or "PiP" in Settings afterwards.
      */
     private void defaultBackgroundPlaybackOnce() {
+        AppPrefs appPrefs = AppPrefs.instance(this);
+        if (!"1".equals(appPrefs.getProfileData("tubetube_bg_sound_defaulted_v2"))) {
+            PlayerData playerData = PlayerData.instance(this);
+            if (playerData.getBackgroundMode() == PlayerConstants.BACKGROUND_MODE_DEFAULT) {
+                playerData.setBackgroundMode(PlayerConstants.BACKGROUND_MODE_SOUND);
+                playerData.persistNow();
+            }
+            appPrefs.setProfileData("tubetube_bg_sound_defaulted_v2", "1");
+        }
+        // Keep legacy flag populated so choosePlayerStyleOnce() keeps recognizing existing installs.
         SharedPreferences prefs = getSharedPreferences("mobile_player_prefs", MODE_PRIVATE);
         if (!prefs.getBoolean("background_sound_defaulted", false)) {
-            PlayerData.instance(this).setBackgroundMode(PlayerConstants.BACKGROUND_MODE_SOUND);
             prefs.edit().putBoolean("background_sound_defaulted", true).apply();
         }
     }

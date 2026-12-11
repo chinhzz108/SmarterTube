@@ -38,23 +38,25 @@ public final class SingleVideoDiskCachePolicy {
     /** Audio companion prefetch chunk size (small so audio catches up quickly). */
     public static final long AUDIO_CHUNK_BYTES = 256L * KB;
 
-    /** Warmup wait after opening a video so first-frame start gets 100% bandwidth & misclicks waste 0 bytes. */
-    public static final long WARMUP_DELAY_MS = 3_500L;
-    /** Alternatively, start prefetching once ExoPlayer itself has already downloaded 2 MiB of video. */
+    /** Warmup wait after opening a video so first-frame start & initial RAM cushion get 100% bandwidth. */
+    public static final long WARMUP_DELAY_MS = 5_000L;
+    /** Minimum ExoPlayer in-RAM playable buffer required before Flash disk prefetching runs/continues. */
+    public static final long PREFETCH_MIN_RAM_BUFFER_MS = 8_000L;
+    /** Kept for compatibility: byte floor before warmup can complete alongside time delay. */
     public static final long WARMUP_EXO_BYTES = 2L * MB;
 
     /** Audio-only (background MP3) ExoPlayer RAM target (~3.5 MB, matching ExoPlayer's default audio pool). */
     public static final int RAM_TARGET_AUDIO_ONLY_BYTES = 54 * 65_536;
     /** Live-stream low-latency RAM target (8 MB). */
     public static final int RAM_TARGET_LIVE_BYTES = 8 * 1024 * 1024;
-    /** Foreground video RAM ceiling when backed by Flash disk cache on >= 4 GB RAM phones (16 MB). */
-    public static final int RAM_TARGET_DISK_BACKED_HIGH_MEM_BYTES = 16 * 1024 * 1024;
-    /** Foreground video RAM ceiling when backed by Flash disk cache on < 4 GB RAM phones (12 MB). */
-    public static final int RAM_TARGET_DISK_BACKED_LOW_MEM_BYTES = 12 * 1024 * 1024;
-    /** Foreground video RAM ceiling for non-disk-backed streams (SABR/HLS) on >= 4 GB phones (24 MB). */
-    public static final int RAM_TARGET_RAM_ONLY_HIGH_MEM_BYTES = 24 * 1024 * 1024;
-    /** Foreground video RAM ceiling for non-disk-backed streams (SABR/HLS) on < 4 GB phones (16 MB). */
-    public static final int RAM_TARGET_RAM_ONLY_LOW_MEM_BYTES = 16 * 1024 * 1024;
+    /** Foreground video RAM ceiling when backed by Flash disk cache on >= 4 GB RAM phones (24 MB). */
+    public static final int RAM_TARGET_DISK_BACKED_HIGH_MEM_BYTES = 24 * 1024 * 1024;
+    /** Foreground video RAM ceiling when backed by Flash disk cache on < 4 GB RAM phones (16 MB). */
+    public static final int RAM_TARGET_DISK_BACKED_LOW_MEM_BYTES = 16 * 1024 * 1024;
+    /** Foreground video RAM ceiling for non-disk-backed streams (HLS/progressive) on >= 4 GB phones (32 MB). */
+    public static final int RAM_TARGET_RAM_ONLY_HIGH_MEM_BYTES = 32 * 1024 * 1024;
+    /** Foreground video RAM ceiling for non-disk-backed streams (HLS/progressive) on < 4 GB phones (20 MB). */
+    public static final int RAM_TARGET_RAM_ONLY_LOW_MEM_BYTES = 20 * 1024 * 1024;
 
     private SingleVideoDiskCachePolicy() {}
 
@@ -97,9 +99,21 @@ public final class SingleVideoDiskCachePolicy {
                 && budgetBytes >= MIN_USEFUL_BUDGET_BYTES;
     }
 
-    /** True when startup warmup is done (either enough elapsed time OR ExoPlayer already read initial data). */
+    /**
+     * True when startup warmup is complete so background Flash prefetching won't compete with
+     * ExoPlayer's initial video/audio chunk ramp-up. Requires the full warmup window (no 0.4s
+     * bypass when a fast connection downloads one initial 2 MB chunk).
+     */
     public static boolean isWarmupSatisfied(long elapsedSinceOpenMs, long exoVideoBytesRead) {
-        return elapsedSinceOpenMs >= WARMUP_DELAY_MS || exoVideoBytesRead >= WARMUP_EXO_BYTES;
+        return elapsedSinceOpenMs >= WARMUP_DELAY_MS;
+    }
+
+    /**
+     * True when ExoPlayer's in-RAM playback runway is healthy enough that background Flash
+     * prefetching will not compete with active decoding or cause buffering stalls.
+     */
+    public static boolean hasHealthyRamForPrefetch(long ramBufferedMs) {
+        return ramBufferedMs >= PREFETCH_MIN_RAM_BUFFER_MS;
     }
 
     /**

@@ -1050,6 +1050,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
 
         if (sabrStream != null) {
             sabrStream.setInitRequest(true); // read up to the init segment only (see SabrExtractorInput)
+            sabrStream.setReplayingCache(false);
             initRequestPolicyCount = sabrStream.getNextRequestPolicyCount();
         }
 
@@ -1155,6 +1156,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         // that gives none isn't asked again until a load ends (the player stalled). Also a seek retried after an answer with no media
         // (see getNextChunk): the seek's target may be the head's next segment.
         DataSource chunkDataSource = maybePrefetch(trackType, iTag, isSeek);
+        boolean usingVodCache = false;
         SabrVodDiskCacheHook vodHook = SabrVodDiskCacheHook.Holder.sInstance;
         if (vodHook != null && !manifest.isLive() && iTag > 0 && chunkDataSource == dataSource) {
             long targetTimeMs = isSeek ? (seekTimeUs / 1_000L) : startTimeMs;
@@ -1172,8 +1174,10 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                     dataSource);
             if (cached != null) {
                 chunkDataSource = cached;
+                usingVodCache = true;
             }
         }
+        sabrStream.setReplayingCache(usingVodCache);
         if (nextLiveLoadTimeMs != C.TIME_UNSET) {
             if (chunkDataSource == dataSource) {
                 chunkDataSource = new DelayedOpenDataSource(dataSource, nextLiveLoadTimeMs);
@@ -1181,21 +1185,35 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             nextLiveLoadTimeMs = C.TIME_UNSET;
         }
 
-        DataSpec dataSpec = new DataSpec(
-                //Uri.parse(sabrStream.getRequestUrl()),
-                Uri.parse(manifest.getRequestUrl(trackType)),
-                //segmentUri.resolveUri(baseUrl),
-                DataSpec.HTTP_METHOD_POST,
-                //sabrStream.createVideoPlaybackAbrRequest(trackType, false).toByteArray(),
-                manifest.createVideoPlaybackAbrRequest(trackType, false,
-                        seekTimeUs != C.TIME_UNSET ? seekTimeUs + presentationTimeOffsetUs : C.TIME_UNSET).toByteArray(),
-                0, 0, C.LENGTH_UNSET,
-                //segmentUri.start,
-                //segmentUri.start,
-                //segmentUri.length,
-                representation.getCacheKey(),
-                0,
-                sabrHeaders);
+        DataSpec dataSpec;
+        if (usingVodCache) {
+            // Served directly from local Flash cache: do NOT increment sabrRequestNumber or mutate
+            // manifest.lastRequests with a synthetic network POST body!
+            dataSpec = new DataSpec(
+                    Uri.parse("sabr-cache://hit/" + trackType + "/" + iTag),
+                    DataSpec.HTTP_METHOD_GET,
+                    null,
+                    0, 0, C.LENGTH_UNSET,
+                    representation.getCacheKey(),
+                    0,
+                    Collections.emptyMap());
+        } else {
+            dataSpec = new DataSpec(
+                    //Uri.parse(sabrStream.getRequestUrl()),
+                    Uri.parse(manifest.getRequestUrl(trackType)),
+                    //segmentUri.resolveUri(baseUrl),
+                    DataSpec.HTTP_METHOD_POST,
+                    //sabrStream.createVideoPlaybackAbrRequest(trackType, false).toByteArray(),
+                    manifest.createVideoPlaybackAbrRequest(trackType, false,
+                            seekTimeUs != C.TIME_UNSET ? seekTimeUs + presentationTimeOffsetUs : C.TIME_UNSET).toByteArray(),
+                    0, 0, C.LENGTH_UNSET,
+                    //segmentUri.start,
+                    //segmentUri.start,
+                    //segmentUri.length,
+                    representation.getCacheKey(),
+                    0,
+                    sabrHeaders);
+        }
         if (manifest.isLive()) {
             liveRequestItag = iTag;
             liveRequestSequenceNumber = !isSeek && sabrStream.hasSegmentStartTime(iTag) ? getLastSequenceNumber(iTag) : -1;

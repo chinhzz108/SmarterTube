@@ -69,7 +69,9 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
     private static final int MAX_CONSECUTIVE_ERRORS = 3;
     private static final long RETAIN_BEHIND_PLAYHEAD_MS = 15_000L;
     private static final long AUDIO_LEAD_TARGET_MS = 15_000L;
-    private static final long MAX_ACCEPTABLE_BACKOFF_MS = 15_000L;
+    private static final long MAX_ACCEPTABLE_BACKOFF_MS = 4_000L;
+    private static final long POLITE_PREFETCH_PAUSE_MS = 350L;
+    private static final long RAM_YIELD_SLEEP_MS = 400L;
     private static final MediaType PROTOBUF_MEDIA_TYPE = MediaType.parse("application/x-protobuf");
 
     // Bit flags matching `rust/tubetube_core/src/stream_cache.rs`
@@ -295,7 +297,15 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
         }
         long horizon = base;
         synchronized (sLock) {
-            horizon = computeContiguousEndMsLocked(sVideo, base);
+            long videoHorizon = computeContiguousEndMsLocked(sVideo, base);
+            if (sAudio.itag > 0 && !sAudio.reachedEof) {
+                // Keep SeekBar honest: never report 5 minutes buffered if companion audio hasn't
+                // been cached that far ahead yet.
+                long audioHorizon = computeContiguousEndMsLocked(sAudio, base);
+                horizon = Math.max(base, Math.min(videoHorizon, audioHorizon));
+            } else {
+                horizon = videoHorizon;
+            }
         }
         return durationMs > 0L ? Math.min(horizon, durationMs) : horizon;
     }
@@ -367,19 +377,35 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                             break;
                         }
                     }
+                    // Seam fallback: if targetTimeMs landed in the last 250ms of chunk N, match chunk N+1!
+                    if (hit == null) {
+                        for (int i = 0; i < tc.chunks.size(); i++) {
+                            CachedChunk c = tc.chunks.get(i);
+                            if (c.itag == itag && c.xtags.equals(safeXtags)
+                                    && c.startMs >= targetTimeMs - 500L && c.startMs <= targetTimeMs + 500L) {
+                                hit = c;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
 
         if (hit != null && hit.file.exists() && hit.file.length() > 0L) {
-            sTotalCacheHits++;
-            sTotalCacheHitBytes += hit.sizeBytes;
-            if (isSeek || sTotalCacheHits <= 3 || (sTotalCacheHits % 5) == 0) {
-                Log.i(TAG, "SABR Flash HIT #" + sTotalCacheHits + " track=" + trackType + " itag=" + itag
-                        + " seek=" + isSeek + " range=" + (hit.startMs / 1000L) + "s.." + (hit.endMs / 1000L)
-                        + "s (" + (hit.sizeBytes / 1024L) + "KB, totalHits=" + (sTotalCacheHitBytes / (1024L * 1024L)) + "MB)");
+            // Pin the inode immediately via an open FileInputStream so even if cleanup unlinks
+            // the path 1ms later, ExoPlayer reads 100% of the cached UMP chunk cleanly!
+            FileBackedSabrDataSource pinned = FileBackedSabrDataSource.tryOpenPinned(hit.file);
+            if (pinned != null) {
+                sTotalCacheHits++;
+                sTotalCacheHitBytes += hit.sizeBytes;
+                if (isSeek || sTotalCacheHits <= 3 || (sTotalCacheHits % 5) == 0) {
+                    Log.i(TAG, "SABR Flash HIT #" + sTotalCacheHits + " track=" + trackType + " itag=" + itag
+                            + " seek=" + isSeek + " range=" + (hit.startMs / 1000L) + "s.." + (hit.endMs / 1000L)
+                            + "s (" + (hit.sizeBytes / 1024L) + "KB, totalHits=" + (sTotalCacheHitBytes / (1024L * 1024L)) + "MB)");
+                }
+                return pinned;
             }
-            return new FileBackedSabrDataSource(hit.file, upstream);
         }
 
         if (isSeek && trackType == C.TRACK_TYPE_VIDEO) {
@@ -483,9 +509,9 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
         }
         if (qualitySwitched) {
             cancelImmediate("sabr_quality_switch");
-            scheduleKick(350L);
+            scheduleKick(600L);
         } else {
-            scheduleKick(0L);
+            scheduleKick(250L);
         }
     }
 
@@ -569,26 +595,32 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
 
             SabrManifest manifest;
             DataSource.Factory dsFactory;
-            int videoCompletedChunks;
             synchronized (sLock) {
                 manifest = sManifest;
                 dsFactory = sDataSourceFactory;
-                videoCompletedChunks = sVideo.completedExoChunks;
             }
             if (manifest == null || dsFactory == null || manifest.isLive()) {
                 return;
             }
 
-            // Warmup: either 3.5s elapsed OR ExoPlayer already completed its first media chunk!
-            boolean warmupDone = elapsed >= SingleVideoDiskCachePolicy.WARMUP_DELAY_MS || videoCompletedChunks >= 1;
+            // Full startup warmup: NEVER steal bandwidth/SABR quota during the first 5 seconds
+            // while ExoPlayer ramps up initial video+audio playback!
+            boolean warmupDone = elapsed >= SingleVideoDiskCachePolicy.WARMUP_DELAY_MS;
             if (!warmupDone) {
-                scheduleKick(Math.max(250L, SingleVideoDiskCachePolicy.WARMUP_DELAY_MS - elapsed));
+                scheduleKick(Math.max(300L, SingleVideoDiskCachePolicy.WARMUP_DELAY_MS - elapsed));
                 return;
             }
 
             if (!SingleVideoDiskCache.isForegroundPrefetchAllowed()
                     || budgetBytes < SingleVideoDiskCachePolicy.MIN_USEFUL_BUDGET_BYTES) {
                 return;
+            }
+
+            // Always give ExoPlayer's live RAM buffer 100% network + Flash priority: if RAM buffer
+            // is below 8s (e.g. startup ramp, after seek, or slow network), yield politely!
+            if (!MobileLowRamLoadControl.hasHealthyRamBufferForPrefetch()) {
+                sleepInterruptibly(RAM_YIELD_SLEEP_MS, cancelToken);
+                continue;
             }
 
             // Enforce rolling disk budget (evict already-played behind-the-playhead or far-ahead chunks).
@@ -740,8 +772,11 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             consecutiveErrors = 0;
             logMilestoneIfChanged("PREFETCH", budgetBytes, manifest.durationMs);
 
-            // Polite pacing: respect server backoff or yield 80ms so UI & decoder stay silky-smooth.
-            long pauseMs = backoffMs > 0L ? Math.min(backoffMs, 2_000L) : 80L;
+            // Polite SABR pacing: honor server backoff generously and yield 350ms between chunks
+            // so YouTube's SABR endpoint never throttles ExoPlayer's active playback session.
+            long pauseMs = backoffMs > 0L
+                    ? Math.max(backoffMs, 1_500L)
+                    : POLITE_PREFETCH_PAUSE_MS;
             sleepInterruptibly(pauseMs, cancelToken);
         }
     }
@@ -1006,22 +1041,34 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
     }
 
     /**
-     * Zero-RAM Flash {@link DataSource} serving a cached SABR UMP response directly off disk
-     * with automatic transparent fallback to the network {@code upstream} if the file disappeared.
+     * Zero-RAM Flash {@link DataSource} serving a pre-opened (inode-pinned) cached SABR UMP
+     * response directly off internal Flash without touching the live network or SABR request counter.
      */
     private static final class FileBackedSabrDataSource implements DataSource {
         private static final Map<String, List<String>> UMP_HEADERS =
                 Collections.singletonMap("Content-Type", Collections.singletonList("application/vnd.yt-ump"));
 
-        private final File mFile;
-        private final DataSource mFallbackUpstream;
         private FileInputStream mFis;
-        private boolean mUsingFallback;
+        private final long mLength;
         private Uri mUri;
 
-        FileBackedSabrDataSource(File file, DataSource fallbackUpstream) {
-            mFile = file;
-            mFallbackUpstream = fallbackUpstream;
+        private FileBackedSabrDataSource(FileInputStream fis, long length) {
+            mFis = fis;
+            mLength = length;
+        }
+
+        @Nullable
+        static FileBackedSabrDataSource tryOpenPinned(File file) {
+            try {
+                long len = file.length();
+                if (len <= 0L) {
+                    return null;
+                }
+                FileInputStream fis = new FileInputStream(file);
+                return new FileBackedSabrDataSource(fis, len);
+            } catch (IOException ignored) {
+                return null;
+            }
         }
 
         @Override
@@ -1032,25 +1079,25 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
         @Override
         public long open(DataSpec dataSpec) throws IOException {
             mUri = dataSpec != null ? dataSpec.uri : null;
-            boolean rangedRead = dataSpec != null && dataSpec.position > 0L;
-            if (!rangedRead && mFile.exists() && mFile.length() > 0L) {
-                try {
-                    mFis = new FileInputStream(mFile);
-                    mUsingFallback = false;
-                    return mFile.length();
-                } catch (IOException ignored) {
-                    closeFileQuietly();
-                }
+            if (mFis == null) {
+                throw new IOException("Cached SABR stream already closed");
             }
-            mUsingFallback = true;
-            return mFallbackUpstream.open(dataSpec);
+            if (dataSpec != null && dataSpec.position > 0L) {
+                long toSkip = dataSpec.position;
+                while (toSkip > 0L) {
+                    long skipped = mFis.skip(toSkip);
+                    if (skipped <= 0L) {
+                        break;
+                    }
+                    toSkip -= skipped;
+                }
+                return Math.max(0L, mLength - dataSpec.position);
+            }
+            return mLength;
         }
 
         @Override
         public int read(byte[] buffer, int offset, int readLength) throws IOException {
-            if (mUsingFallback) {
-                return mFallbackUpstream.read(buffer, offset, readLength);
-            }
             if (mFis == null) {
                 return C.RESULT_END_OF_INPUT;
             }
@@ -1061,21 +1108,17 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
         @Override
         @Nullable
         public Uri getUri() {
-            return mUsingFallback ? mFallbackUpstream.getUri() : mUri;
+            return mUri;
         }
 
         @Override
         public Map<String, List<String>> getResponseHeaders() {
-            return mUsingFallback ? mFallbackUpstream.getResponseHeaders() : UMP_HEADERS;
+            return UMP_HEADERS;
         }
 
         @Override
         public void close() throws IOException {
-            if (mUsingFallback) {
-                mFallbackUpstream.close();
-            } else {
-                closeFileQuietly();
-            }
+            closeFileQuietly();
         }
 
         private void closeFileQuietly() {

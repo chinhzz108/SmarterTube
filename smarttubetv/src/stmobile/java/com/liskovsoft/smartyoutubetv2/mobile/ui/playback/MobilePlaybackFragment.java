@@ -316,6 +316,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         @Override public long getPositionMs() { return MobilePlaybackFragment.this.getPositionMs(); }
         @Override public long getDurationMs() { return MobilePlaybackFragment.this.getDurationMs(); }
         @Override public long getBufferedPositionMs() { return MobilePlaybackFragment.this.getBufferedPositionMs(); }
+        @Override public long getRamBufferedPositionMs() { return MobilePlaybackFragment.this.getRamBufferedPositionMs(); }
         @Override public float getSpeed() { return MobilePlaybackFragment.this.getSpeed(); }
         @Override public Video getVideo() { return MobilePlaybackFragment.this.getVideo(); }
         @Override public List<FormatItem> getVideoFormats() { return MobilePlaybackFragment.this.getVideoFormats(); }
@@ -350,6 +351,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         MobileApplication.setAppBackgroundListener(mAppBackgroundCallback);
         mNetworkResume.start();
         exitBackgroundAudioOnlyIfVisible("onStart");
+        if (mSessionToken != null && isEngineInitialized() && getContext() != null) {
+            // Keep the mediaPlayback foreground service healthy while in foreground so leaving the
+            // app later (even after dismissing an earlier notification) always preserves audio.
+            MediaNotificationService.start(getContext(), mSessionToken);
+        }
         SingleVideoDiskCache.onPlayerForegroundChanged(!mBackgroundAudioOnly && !MiniPlayerState.isMinimised(), "onStart");
     }
 
@@ -360,17 +366,26 @@ public class MobilePlaybackFragment extends PlaybackFragment {
      */
     private void onAppEnteredBackground() {
         Activity act = getActivity();
+        Context ctx = getContext();
         boolean inPip = isInPIPMode();
         boolean finishing = act == null || act.isFinishing();
         boolean changingConfig = act != null && act.isChangingConfigurations();
         boolean screenOff = act != null && Utils.isHardScreenOff(act);
-        if (BackgroundAudioPolicy.shouldEnterAudioOnly(
-                isEngineInitialized(), inPip, finishing, changingConfig,
-                MiniPlayerState.isMinimised(), true, screenOff, false)) {
+        boolean engineInit = isEngineInitialized();
+        boolean playWhenReady = engineInit && getPlayWhenReady();
+        boolean bgSound = ctx != null
+                && PlayerData.instance(ctx).getBackgroundMode() == PlayerData.BACKGROUND_MODE_SOUND;
+        if (BackgroundAudioPolicy.shouldBlockEngineOnStop(
+                bgSound, engineInit, playWhenReady, inPip, finishing, changingConfig)) {
+            blockEngine(true);
+        }
+        if (BackgroundAudioPolicy.shouldEnterAudioOnlyOnAppBackground(
+                bgSound, engineInit, playWhenReady, inPip, finishing, changingConfig,
+                MiniPlayerState.isMinimised(), screenOff)) {
             enterBackgroundAudioOnly(MiniPlayerState.isMinimised()
                     ? "mini_player_bg" : (screenOff ? "screen_off" : "background_home"));
-        } else if (!inPip && !MiniPlayerState.isMinimised() && !isEngineBlocked() && isEngineInitialized()) {
-            // App left foreground with background audio disabled/paused: release idle engine cleanly.
+        } else if (!inPip && !MiniPlayerState.isMinimised() && !isEngineBlocked() && engineInit) {
+            // App left foreground with background audio disabled or video paused: release idle engine cleanly.
             super.maybeReleasePlayer();
         }
     }
@@ -883,17 +898,23 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mChromeHandler.removeCallbacks(mRetryVideoRestore);
         super.onStop();
         Activity act = getActivity();
+        Context ctx = getContext();
         boolean inPip = isInPIPMode();
         boolean finishing = act == null || act.isFinishing();
         boolean changingConfig = act != null && act.isChangingConfigurations();
         boolean screenOff = act != null && Utils.isHardScreenOff(act);
         boolean appInForeground = MobileApplication.isAppInForeground();
+        boolean engineInit = isEngineInitialized();
+        boolean playWhenReady = engineInit && getPlayWhenReady();
+        boolean bgSound = ctx != null
+                && PlayerData.instance(ctx).getBackgroundMode() == PlayerData.BACKGROUND_MODE_SOUND;
         // While TubeTube itself stays in foreground (Mini-Player, Description/Video Info, Comments,
         // Channel, Settings), NEVER drop video track or detach TextureView. Full app backgrounding
         // triggers enterBackgroundAudioOnly via MobileApplication's mAppBackgroundCallback.
         if (BackgroundAudioPolicy.shouldEnterAudioOnly(
-                isEngineInitialized(), inPip, finishing, changingConfig,
-                MiniPlayerState.isMinimised(), true, screenOff, appInForeground)) {
+                engineInit, inPip, finishing, changingConfig,
+                MiniPlayerState.isMinimised(), true, screenOff, appInForeground)
+                && (MiniPlayerState.isMinimised() || (bgSound && playWhenReady))) {
             enterBackgroundAudioOnly(screenOff ? "screen_off" : "background_home");
         }
     }
@@ -2959,6 +2980,15 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     VideoPlayerGlue glue() {
         return getPlayerGlue();
+    }
+
+    /** Returns ExoPlayer's raw in-RAM buffered position (excluding Flash disk horizon), in ms. */
+    long getRamBufferedPositionMs() {
+        if (!isEngineInitialized()) {
+            return 0L;
+        }
+        VideoPlayerGlue glue = getPlayerGlue();
+        return glue != null ? Math.max(0L, glue.getBufferedPosition()) : 0L;
     }
 
     /** Returns combined preloaded/buffered timeline position (RAM + Flash disk) in ms, clamped to [0..duration]. */

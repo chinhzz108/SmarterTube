@@ -683,13 +683,20 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         boolean bgSound = getPlayerData().getBackgroundMode() == PlayerData.BACKGROUND_MODE_SOUND;
         boolean engineInit = mMobileFragment != null && mMobileFragment.isEngineInitialized();
         boolean playWhenReady = engineInit && mMobileFragment.getPlayWhenReady();
-        if (BackgroundAudioPolicy.shouldBlockEngineOnStopForScreenOff(
+        if (BackgroundAudioPolicy.shouldBlockEngineOnStop(
                 bgSound, engineInit, playWhenReady, isInPipMode(),
-                isFinishing(), isChangingConfigurations(), Utils.isHardScreenOff(this))) {
+                isFinishing(), isChangingConfigurations())) {
+            // Proactively block engine teardown across ALL app-leave paths (Home, gesture nav,
+            // Recents, quick-switch pill, notification tap, Gaming Sidebar, screen lock) even on
+            // Android ROMs where onUserLeaveHint() is skipped or gated by pending-view state.
             mMobileFragment.blockEngine(true);
+            if (!MiniPlayerState.isMinimised()) {
+                getViewManager().blockTop(this);
+            }
         }
         Log.d(TAG_MINI, "player onStop: minimised=" + MiniPlayerState.isMinimised() + " finishing="
-                + isFinishing() + " engineBlocked=" + PlaybackPresenter.instance(this).isEngineBlocked()
+                + isFinishing() + " bgSound=" + bgSound + " play=" + playWhenReady
+                + " engineBlocked=" + PlaybackPresenter.instance(this).isEngineBlocked()
                 + " engineInit=" + PlaybackPresenter.instance(this).isEngineInitialized());
         resetSlide(); // parked / stopped: never leave the player offset
         super.onStop();

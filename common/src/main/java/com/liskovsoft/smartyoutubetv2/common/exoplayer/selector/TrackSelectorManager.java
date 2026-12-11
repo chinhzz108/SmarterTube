@@ -575,20 +575,24 @@ public class TrackSelectorManager implements TrackSelectorCallback {
             return;
         }
 
-        mTrackSelector.setParameters(mTrackSelector.buildUponParameters().setRendererDisabled(rendererIndex, renderer.isDisabled));
+        // Apply renderer disabled state and selection override atomically in ONE setParameters()
+        // call so ExoPlayer only runs reselectTracksInternal() once instead of double-flushing!
+        DefaultTrackSelector.ParametersBuilder builder = mTrackSelector.buildUponParameters()
+                .setRendererDisabled(rendererIndex, renderer.isDisabled);
 
         MediaTrack selectedTrack = renderer.selectedTrack;
 
         if (selectedTrack != null && selectedTrack.groupIndex != -1) {
             Log.d(TAG, "Setting override for renderer %s, group %s, track %s...", rendererIndex, selectedTrack.groupIndex, selectedTrack.trackIndex);
-
-            mTrackSelector.setParameters(mTrackSelector.buildUponParameters().setSelectionOverride(
+            builder.setSelectionOverride(
                     rendererIndex, renderer.trackGroups, new SelectionOverride(selectedTrack.groupIndex, selectedTrack.trackIndex)
-            ));
+            );
         } else {
             Log.e(TAG, "Something went wrong. Selected track not found for renderer=%s", rendererIndex);
-            mTrackSelector.setParameters(mTrackSelector.buildUponParameters().clearSelectionOverrides(rendererIndex)); // Auto quality button selected
+            builder.clearSelectionOverrides(rendererIndex); // Auto quality button selected or renderer disabled
         }
+
+        mTrackSelector.setParameters(builder);
     }
 
     private MediaTrack createAutoSelection(int rendererIndex) {

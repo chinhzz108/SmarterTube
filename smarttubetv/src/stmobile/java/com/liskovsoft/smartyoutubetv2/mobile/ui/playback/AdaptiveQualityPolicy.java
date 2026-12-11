@@ -265,6 +265,28 @@ public final class AdaptiveQualityPolicy {
     }
 
     /**
+     * Guards against self-inflicted startup stutter: once ExoPlayer has already begun decoding a
+     * <= 1080p track (pre-selected by {@link #recommendedInitialMaxHeight} before {@code prepare()}),
+     * do NOT flush the decoder & rebuffer at startup based purely on an unmeasured link-speed guess.
+     * Only apply an initial mid-startup switch if:
+     * <ul>
+     *   <li>The active track exceeds the 1080p Auto cap (e.g. 1440p/4K slipped in), OR</li>
+     *   <li>Playback is genuinely stalling with &lt; 2s RAM buffer and needs an immediate step-down.</li>
+     * </ul>
+     */
+    public static boolean shouldApplyInitialSwitch(
+            Tier currentTier, Decision initDecision, boolean isPlaying, long ramBufferAheadMs) {
+        if (currentTier == null || initDecision == null
+                || initDecision.action == Action.KEEP || initDecision.target == null) {
+            return false;
+        }
+        if (currentTier.bucketHeight > AUTO_MAX_HEIGHT) {
+            return true;
+        }
+        return initDecision.action == Action.STEP_DOWN && !isPlaying && ramBufferAheadMs < 2_000L;
+    }
+
+    /**
      * Periodic (1 Hz) evaluation while foreground video is active in Auto mode.
      */
     public Decision evaluate(long nowMs, List<Tier> tiers, int currentIndex,

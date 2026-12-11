@@ -217,4 +217,24 @@ public class AdaptiveQualityPolicyTest {
                 30_000L, tiers, 3, 51_000L, 60_000L, 9_000L, true, true, false, 1.0f, true, false, 50_000, true);
         assertEquals(AdaptiveQualityPolicy.Action.STEP_UP, liveUp.action);
     }
+
+    @Test
+    public void initialSwitchNeverInterruptsHealthy1080pStartup() {
+        List<AdaptiveQualityPolicy.Tier> tiers = sampleTiers();
+        AdaptiveQualityPolicy policy = new AdaptiveQualityPolicy();
+        // Suppose Android reports a conservative cellular link guess -> decideInitialTier suggests 480p
+        AdaptiveQualityPolicy.Decision dropTo480 = policy.decideInitialTier(0L, tiers, 1, false, true, 3_000);
+        assertEquals(AdaptiveQualityPolicy.Action.STEP_DOWN, dropTo480.action);
+
+        // If 1080p60 is ALREADY playing smoothly or has >= 2s RAM buffer, NEVER flush decoder at startup!
+        assertTrue(!AdaptiveQualityPolicy.shouldApplyInitialSwitch(tiers.get(1), dropTo480, true, 1_500L));
+        assertTrue(!AdaptiveQualityPolicy.shouldApplyInitialSwitch(tiers.get(1), dropTo480, false, 3_500L));
+
+        // If genuinely stalling at startup (< 2s RAM buffer and not playing), allow immediate rescue!
+        assertTrue(AdaptiveQualityPolicy.shouldApplyInitialSwitch(tiers.get(1), dropTo480, false, 800L));
+
+        // If a 4K/1440p track (> 1080p Auto cap) slipped in, still enforce the 1080p cap immediately!
+        AdaptiveQualityPolicy.Decision cap4k = policy.decideInitialTier(0L, tiers, 0, true, false, 40_000);
+        assertTrue(AdaptiveQualityPolicy.shouldApplyInitialSwitch(tiers.get(0), cap4k, true, 5_000L));
+    }
 }

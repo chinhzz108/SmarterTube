@@ -100,6 +100,52 @@ public final class BackgroundAudioPolicy {
 
     /**
      * True when {@code MobilePlaybackActivity.onStop()} should proactively block the player engine
+     * from being destroyed because the user has background audio enabled ({@code BACKGROUND_MODE_SOUND})
+     * and media is actively playing. Covers modern Android gesture navigation (swipe-up to Recents,
+     * quick-switch pill, notification taps, Gaming Sidebar, screen lock) where {@code onUserLeaveHint()}
+     * may be skipped by the OS or gated by pending view flags.
+     */
+    public static boolean shouldBlockEngineOnStop(
+            boolean backgroundSoundEnabled,
+            boolean engineInitialized,
+            boolean playWhenReady,
+            boolean inPip,
+            boolean finishing,
+            boolean changingConfig) {
+        return backgroundSoundEnabled
+                && engineInitialized
+                && playWhenReady
+                && !inPip
+                && !finishing
+                && !changingConfig;
+    }
+
+    /**
+     * True when the entire TubeTube app has left foreground and the live player should drop its
+     * video renderer into low-RAM background audio-only ("MP3") mode instead of tearing down
+     * ExoPlayer. Respects explicit pause / disabled-background-mode states so paused idle players
+     * can release cleanly while playing videos continue audio seamlessly.
+     */
+    public static boolean shouldEnterAudioOnlyOnAppBackground(
+            boolean backgroundSoundEnabled,
+            boolean engineInitialized,
+            boolean playWhenReady,
+            boolean inPip,
+            boolean finishing,
+            boolean changingConfig,
+            boolean minimisedToBar,
+            boolean screenOff) {
+        if (!engineInitialized || inPip || finishing || changingConfig) {
+            return false;
+        }
+        if (minimisedToBar) {
+            return true;
+        }
+        return backgroundSoundEnabled && playWhenReady;
+    }
+
+    /**
+     * True when {@code MobilePlaybackActivity.onStop()} should proactively block the player engine
      * because the screen turned off (covering ROMs where {@code PowerManager.isInteractive()}
      * flips between {@code onPause()} and {@code onStop()}).
      */
@@ -111,12 +157,8 @@ public final class BackgroundAudioPolicy {
             boolean finishing,
             boolean changingConfig,
             boolean screenOff) {
-        return backgroundSoundEnabled
-                && engineInitialized
-                && playWhenReady
-                && screenOff
-                && !inPip
-                && !finishing
-                && !changingConfig;
+        return screenOff && shouldBlockEngineOnStop(
+                backgroundSoundEnabled, engineInitialized, playWhenReady,
+                inPip, finishing, changingConfig);
     }
 }

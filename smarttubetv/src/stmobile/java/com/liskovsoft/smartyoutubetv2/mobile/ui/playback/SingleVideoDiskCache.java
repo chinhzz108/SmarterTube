@@ -127,6 +127,7 @@ public final class SingleVideoDiskCache {
         long clen;
         long durMs;
         long exoReadEndByte;
+        long cachedHorizonByte;
         long exoTotalBytesRead;
         boolean sidxIngested;
 
@@ -137,6 +138,7 @@ public final class SingleVideoDiskCache {
             clen = 0L;
             durMs = 0L;
             exoReadEndByte = 0L;
+            cachedHorizonByte = 0L;
             exoTotalBytesRead = 0L;
             sidxIngested = false;
         }
@@ -223,6 +225,9 @@ public final class SingleVideoDiskCache {
                 matched = true;
                 isAudio = true;
                 itag = sAudioTrack.itag;
+                if (span.position >= sAudioTrack.exoReadEndByte && span.position < sAudioTrack.cachedHorizonByte) {
+                    sAudioTrack.cachedHorizonByte = span.position;
+                }
             }
         }
         if (matched) {
@@ -363,13 +368,23 @@ public final class SingleVideoDiskCache {
         }
         long gen = sGeneration.get();
         long exoByteEnd;
+        long audioHorizonMs = -1L;
         synchronized (sTrackLock) {
             if (sVideoTrack.itag <= 0 || sVideoTrack.exoReadEndByte <= 0L) {
                 return durationMs > 0L ? Math.min(base, durationMs) : base;
             }
             exoByteEnd = sVideoTrack.exoReadEndByte;
+            if (sAudioTrack.itag > 0 && sAudioTrack.clen > 0L && sAudioTrack.durMs > 0L) {
+                long aEnd = Math.max(sAudioTrack.exoReadEndByte, sAudioTrack.cachedHorizonByte);
+                if (aEnd < sAudioTrack.clen) {
+                    audioHorizonMs = Math.max(base, (long) (((double) aEnd / (double) sAudioTrack.clen) * sAudioTrack.durMs));
+                }
+            }
         }
-        return TubeTubeRustBridge.streamCacheDiskBufferedMs(gen, exoPosMs, exoBufferedMs, durationMs, exoByteEnd);
+        long videoHorizonMs = TubeTubeRustBridge.streamCacheDiskBufferedMs(gen, exoPosMs, exoBufferedMs, durationMs, exoByteEnd);
+        long honest = audioHorizonMs > 0L ? Math.min(videoHorizonMs, audioHorizonMs) : videoHorizonMs;
+        honest = Math.max(base, honest);
+        return durationMs > 0L ? Math.min(honest, durationMs) : honest;
     }
 
     /** Returns live diagnostics snapshot for logging/tests: {@code [gen, totalBytes, videoBytes, audioBytes, contigByte, sidxCount]}. */
@@ -846,6 +861,9 @@ public final class SingleVideoDiskCache {
                     if (endByte > tc.exoReadEndByte) {
                         tc.exoReadEndByte = endByte;
                     }
+                    if (endByte > tc.cachedHorizonByte) {
+                        tc.cachedHorizonByte = endByte;
+                    }
                     tc.exoTotalBytesRead += delta;
                 }
             }
@@ -1012,6 +1030,17 @@ public final class SingleVideoDiskCache {
                 return;
             }
 
+            // Yield politely whenever ExoPlayer's live RAM buffer dips below 8s so active playback
+            // always gets 100% of network bandwidth & SimpleCache monitor locks.
+            if (!MobileLowRamLoadControl.hasHealthyRamBufferForPrefetch()) {
+                try {
+                    Thread.sleep(300L);
+                } catch (InterruptedException ie) {
+                    return;
+                }
+                continue;
+            }
+
             // Decide whether companion audio needs a tiny catch-up chunk first so forward seeks have audio ready.
             long[] stats = TubeTubeRustBridge.streamCacheStats(gen, videoCursor);
             long videoContigEnd = stats[4];
@@ -1096,6 +1125,14 @@ public final class SingleVideoDiskCache {
                 if (actuallyCached > 0L) {
                     long totalBytes = TubeTubeRustBridge.streamCacheRecordSpan(
                             gen, fetchAudio, targetItag, gapStart, gapStart + actuallyCached, targetClen, targetDurMs);
+                    if (fetchAudio) {
+                        long newEnd = gapStart + actuallyCached;
+                        synchronized (sTrackLock) {
+                            if (sAudioTrack.itag == targetItag && newEnd > sAudioTrack.cachedHorizonByte) {
+                                sAudioTrack.cachedHorizonByte = newEnd;
+                            }
+                        }
+                    }
                     consecutiveErrors = 0;
                     if (totalBytes > 0L && totalBytes - sLastLoggedMilestoneBytes >= LOG_MILESTONE_STEP_BYTES) {
                         sLastLoggedMilestoneBytes = totalBytes;
@@ -1132,7 +1169,7 @@ public final class SingleVideoDiskCache {
             // Cooperative yield so ExoPlayer playback & UI always win CPU/IO scheduling.
             if (!cancelToken.get()) {
                 try {
-                    Thread.sleep(15L);
+                    Thread.sleep(60L);
                 } catch (InterruptedException ie) {
                     return;
                 }

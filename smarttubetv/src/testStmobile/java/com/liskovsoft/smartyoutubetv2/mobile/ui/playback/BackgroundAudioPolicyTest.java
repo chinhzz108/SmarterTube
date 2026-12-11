@@ -81,6 +81,39 @@ public class BackgroundAudioPolicyTest {
     }
 
     @Test
+    public void blocksEngineOnStopForAllAppLeavePathsInBackgroundSoundMode() {
+        // Leaving app with screen ON (Home, Android gesture swipe-up, Recents, app switcher pill)
+        assertTrue(BackgroundAudioPolicy.shouldBlockEngineOnStop(
+                true, true, true, false, false, false));
+        // Background audio mode disabled -> respect user setting
+        assertFalse(BackgroundAudioPolicy.shouldBlockEngineOnStop(
+                false, true, true, false, false, false));
+        // Paused -> do not keep blocked unnecessarily
+        assertFalse(BackgroundAudioPolicy.shouldBlockEngineOnStop(
+                true, true, false, false, false, false));
+        // PiP / finishing / rotation -> do not interfere
+        assertFalse(BackgroundAudioPolicy.shouldBlockEngineOnStop(
+                true, true, true, true, false, false));
+        assertFalse(BackgroundAudioPolicy.shouldBlockEngineOnStop(
+                true, true, true, false, true, false));
+        assertFalse(BackgroundAudioPolicy.shouldBlockEngineOnStop(
+                true, true, true, false, false, true));
+
+        // App backgrounded transition: playing + bgSound -> enters audio-only MP3 cleanly
+        assertTrue(BackgroundAudioPolicy.shouldEnterAudioOnlyOnAppBackground(
+                true, true, true, false, false, false, false, false));
+        // Minimised to Mini-Player -> enters audio-only when leaving app
+        assertTrue(BackgroundAudioPolicy.shouldEnterAudioOnlyOnAppBackground(
+                false, true, false, false, false, false, true, false));
+        // Explicitly paused and not minimised -> do NOT enter audio-only (allow clean idle release)
+        assertFalse(BackgroundAudioPolicy.shouldEnterAudioOnlyOnAppBackground(
+                true, true, false, false, false, false, false, false));
+        // Background sound disabled and not minimised -> respect setting
+        assertFalse(BackgroundAudioPolicy.shouldEnterAudioOnlyOnAppBackground(
+                false, true, true, false, false, false, false, false));
+    }
+
+    @Test
     public void blocksEngineOnStopOnlyForScreenOffInBackgroundSoundMode() {
         assertTrue(BackgroundAudioPolicy.shouldBlockEngineOnStopForScreenOff(
                 true, true, true, false, false, false, true));

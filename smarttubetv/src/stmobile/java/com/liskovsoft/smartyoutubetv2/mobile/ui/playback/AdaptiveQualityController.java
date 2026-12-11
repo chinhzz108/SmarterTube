@@ -48,6 +48,7 @@ final class AdaptiveQualityController {
         long getPositionMs();
         long getDurationMs();
         long getBufferedPositionMs();
+        long getRamBufferedPositionMs();
         float getSpeed();
         Video getVideo();
         List<FormatItem> getVideoFormats();
@@ -99,8 +100,8 @@ final class AdaptiveQualityController {
         mLastRxBytes = readUidRxBytes();
         seedFromSessionMemory();
         mHandler.removeCallbacks(mTick);
-        // First fast check at 450ms to catch track availability right after video start.
-        mHandler.postDelayed(mTick, 450L);
+        // Wait 2.5s before first ABR check so initial video/audio startup never gets disrupted.
+        mHandler.postDelayed(mTick, 2_500L);
     }
 
     /** Pauses monitoring (call on pause, background audio-only mode, or destroy). */
@@ -179,12 +180,15 @@ final class AdaptiveQualityController {
         long positionMs = Math.max(0L, mHost.getPositionMs());
         long durationMs = mHost.getDurationMs();
         long bufferedMs = mHost.getBufferedPositionMs();
+        long ramBufferedMs = mHost.getRamBufferedPositionMs();
         long bufferAheadMs = Math.max(0L, bufferedMs - positionMs);
+        long ramBufferAheadMs = Math.max(0L, ramBufferedMs - positionMs);
         boolean playWhenReady = mHost.getPlayWhenReady();
         boolean isPlaying = mHost.isPlaying();
         boolean isLoading = mHost.isLoading();
-        // Never treat pre-first-frame connection/handshake setup as a mid-video rebuffer stall.
-        boolean isStalling = mInitialAppliedForVideo && playWhenReady && !isPlaying && bufferAheadMs < 4_500L;
+        // Never treat pre-first-frame connection/handshake setup as a mid-video rebuffer stall,
+        // and evaluate actual starvation against ExoPlayer's live RAM buffer.
+        boolean isStalling = mInitialAppliedForVideo && playWhenReady && !isPlaying && ramBufferAheadMs < 4_500L;
 
         // 1. Sample network transport state (detect Wi-Fi <-> Cellular transitions immediately).
         NetSnapshot net = readNetwork(ctx);
@@ -227,14 +231,17 @@ final class AdaptiveQualityController {
             mInitialAppliedForVideo = true;
             mLastRxBytes = readUidRxBytes();
             mLastSampleMs = nowMs;
+            AdaptiveQualityPolicy.Tier currentTier = tiers.get(currentIdx);
             AdaptiveQualityPolicy.Decision initDecision = mPolicy.decideInitialTier(
                     nowMs, tiers, currentIdx, net.isWifi, net.isMetered, net.linkDownKbps);
-            if (initDecision.action != AdaptiveQualityPolicy.Action.KEEP && initDecision.target != null) {
-                applyDecision(initDecision, tiers.get(currentIdx), bufferAheadMs, net);
+            if (AdaptiveQualityPolicy.shouldApplyInitialSwitch(
+                    currentTier, initDecision, isPlaying, ramBufferAheadMs)) {
+                applyDecision(initDecision, currentTier, ramBufferAheadMs, net);
                 return;
             }
-            Log.i(TAG, "INIT keep " + tiers.get(currentIdx).label
-                    + " (buf=" + bufferAheadMs + "ms, ewma=" + mPolicy.getEwmaKbps()
+            Log.i(TAG, "INIT keep " + currentTier.label
+                    + " (ramBuf=" + ramBufferAheadMs + "ms, totalBuf=" + bufferAheadMs
+                    + "ms, ewma=" + mPolicy.getEwmaKbps()
                     + "kbps, wifi=" + net.isWifi + ", link=" + net.linkDownKbps + "kbps)");
             return;
         }
@@ -254,14 +261,18 @@ final class AdaptiveQualityController {
         mLastSampleMs = nowMs;
 
         // 5. Continuous anti-rebuffer & step-up evaluation.
+        //    Pass real RAM headroom when stalling so ABR can still rescue a genuine stall,
+        //    while passing combined RAM+Flash headroom during smooth playback so preloaded Flash
+        //    minutes aren't wasted by unnecessary quality switches.
+        long effectiveAheadMs = isStalling ? ramBufferAheadMs : bufferAheadMs;
         boolean isLive = video != null && video.isLive;
         AdaptiveQualityPolicy.Decision decision = mPolicy.evaluate(
                 nowMs, tiers, currentIdx,
-                positionMs, durationMs, bufferAheadMs,
+                positionMs, durationMs, effectiveAheadMs,
                 playWhenReady, isPlaying, isLoading,
                 mHost.getSpeed(), net.isWifi, net.isMetered, net.linkDownKbps, isLive);
         if (decision.action != AdaptiveQualityPolicy.Action.KEEP && decision.target != null) {
-            applyDecision(decision, tiers.get(currentIdx), bufferAheadMs, net);
+            applyDecision(decision, tiers.get(currentIdx), effectiveAheadMs, net);
         }
     }
 
