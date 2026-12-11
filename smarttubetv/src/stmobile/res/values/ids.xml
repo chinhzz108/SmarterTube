@@ -16,6 +16,7 @@
     <item name="action_mobile_quick_speed" type="id" />
     <item name="action_mobile_quick_speed_item" type="id" />
     <item name="action_mobile_quick_loop" type="id" />
+    <item name="action_mobile_auto_skip" type="id" />
     <item name="action_mobile_sleep_timer" type="id" />
     <item name="action_mobile_sleep_timer_item" type="id" />
     <item name="action_mobile_lock_screen" type="id" />

@@ -255,6 +255,8 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     // Pinch / Fill to zoom in the fullscreen player (#85): fit <-> zoom fill / free pinch.
     private PinchZoom mPinch;
     private boolean mFillScreen;
+    /** Tracks the last videoId whose display scale/zoom was reset so new videos always start Fit. */
+    private String mScaleResetVideoId;
     // Set once a pinch changed the resize mode, so leaving the landscape player puts the saved one back.
     // Set while SwipeGestures replays a held touch through the normal path, so it isn't re-captured.
     private boolean mReplayingTouch;
@@ -334,10 +336,79 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     @Override
     public void onStart() {
         healDisabledVideoFormatPref();
+        resetPersistedVideoScaleForFreshSession();
         super.onStart();
         mNetworkResume.start();
         exitBackgroundAudioOnlyIfVisible("onStart");
         SingleVideoDiskCache.onPlayerForegroundChanged(!mBackgroundAudioOnly && !MiniPlayerState.isMinimised(), "onStart");
+    }
+
+    /**
+     * Ensures stale resize/zoom/aspect choices from a previous video session never bleed into
+     * PlayerUIController.onInit() when a new video starts.
+     */
+    private void resetPersistedVideoScaleForFreshSession() {
+        Context ctx = getContext();
+        if (ctx == null) {
+            return;
+        }
+        Video current = PlaybackPresenter.instance(ctx).getVideo();
+        String currentId = current != null ? current.videoId : null;
+        if (mScaleResetVideoId == null || VideoScaleResetPolicy.shouldResetScaleForVideo(mScaleResetVideoId, currentId)) {
+            resetPersistedVideoScalePrefs(ctx);
+        }
+    }
+
+    private void resetPersistedVideoScalePrefs(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        PlayerData pd = PlayerData.instance(ctx);
+        if (VideoScaleResetPolicy.hasNonDefaultPersistedScale(
+                pd.getResizeMode(), pd.getZoomPercents(), pd.getAspectRatio(),
+                PlayerData.RESIZE_MODE_DEFAULT, PlayerData.ASPECT_RATIO_DEFAULT)) {
+            pd.setResizeMode(PlayerData.RESIZE_MODE_DEFAULT);
+            pd.setZoomPercents(-1);
+            pd.setAspectRatio(PlayerData.ASPECT_RATIO_DEFAULT);
+            pd.persistNow();
+        }
+    }
+
+    /**
+     * Resets all video sizing overrides (Fill screen, Pinch zoom, custom resize/zoom/aspect) back
+     * to crisp default Original/Fit so every newly opened video displays undistorted and centered.
+     */
+    private void resetVideoScaleToDefault(boolean resetPersistedPrefs) {
+        mFillScreen = false;
+        if (mPinch != null) {
+            mPinch.reset(false);
+        }
+        View root = getView();
+        View surfaceRoot = root != null ? root.findViewById(R.id.surface_root) : null;
+        if (surfaceRoot != null) {
+            if (surfaceRoot.getScaleX() >= 0f) {
+                surfaceRoot.setScaleX(1f);
+            }
+            surfaceRoot.setScaleY(1f);
+            surfaceRoot.setTranslationX(0f);
+            surfaceRoot.setTranslationY(0f);
+            if (VERSION.SDK_INT >= 28) {
+                surfaceRoot.resetPivot();
+            }
+        }
+        if (resetPersistedPrefs) {
+            resetPersistedVideoScalePrefs(getContext());
+        }
+        if (root != null) {
+            super.setResizeMode(com.google.android.exoplayer2.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
+            super.setZoomPercents(-1);
+            super.setAspectRatio(PlayerData.ASPECT_RATIO_DEFAULT);
+            syncSurfaceLayout();
+            root.post(this::syncSurfaceLayout);
+        }
+        if (mModernChrome != null) {
+            mModernChrome.update();
+        }
     }
 
     @Override
@@ -858,9 +929,15 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             }
             ViewCompat.setOnApplyWindowInsetsListener(mRoot, null);
         }
-        if (mSurfaceRootView != null && mSurfaceLayoutChangeListener != null) {
-            mSurfaceRootView.removeOnLayoutChangeListener(mSurfaceLayoutChangeListener);
-            mSurfaceLayoutChangeListener = null;
+        if (mSurfaceRootView != null) {
+            if (mSurfaceRootView instanceof com.google.android.exoplayer2.ui.AspectRatioFrameLayout) {
+                ((com.google.android.exoplayer2.ui.AspectRatioFrameLayout) mSurfaceRootView)
+                        .setAspectRatioListener(null);
+            }
+            if (mSurfaceLayoutChangeListener != null) {
+                mSurfaceRootView.removeOnLayoutChangeListener(mSurfaceLayoutChangeListener);
+                mSurfaceLayoutChangeListener = null;
+            }
         }
         mSurfaceRootView = null;
         mSurfaceSyncAttached = false;
@@ -1013,6 +1090,13 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         }
         mSurfaceSyncAttached = true;
         mSurfaceRootView = surfaceRoot;
+        if (surfaceRoot instanceof com.google.android.exoplayer2.ui.AspectRatioFrameLayout) {
+            // Replace SurfacePlaybackFragment's scaleIfNeeded() listener, which overwrites
+            // TextureView's MATCH_PARENT with stale pixel bounds from the prior orientation.
+            ((com.google.android.exoplayer2.ui.AspectRatioFrameLayout) surfaceRoot)
+                    .setAspectRatioListener((targetAspectRatio, naturalAspectRatio, aspectRatioMismatch) ->
+                            syncSurfaceLayout());
+        }
         mSurfaceLayoutChangeListener = (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
                 syncSurfaceLayout();
@@ -1090,6 +1174,13 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mVideoHeight = height;
         if (!mBackgroundAudioOnly && width > 0 && height > 0) {
             mPendingVideoRestoreFormat = null;
+        }
+        Context ctx = getContext();
+        if (width > 0 && height > 0 && ctx != null
+                && PlayerData.instance(ctx).getAspectRatio() == PlayerData.ASPECT_RATIO_DEFAULT) {
+            // Let ExoPlayer's real decoded video dimensions drive AspectRatioFrameLayout instead
+            // of any stale DASH format-0 aspect estimate from VideoLoaderController.
+            super.setAspectRatio(PlayerData.ASPECT_RATIO_DEFAULT);
         }
         syncSurfaceLayout();
         ensureVideoSurfaceVisible();
@@ -1202,9 +1293,13 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mVideoHeight = 0;
         mUprightFullscreen = false;
 
-        // Drop the aspect ratio left over from the previous video (see setAspectRatio): a Short
-        // follows its own frame size, a regular video goes back to the user's setting.
-        if (video != null && getView() != null) {
+        // Every newly opened video starts in crisp default Original/Fit — never inheriting
+        // Fill screen, pinch-zoom, stretch, or custom aspect ratio from the previous video.
+        String nextVideoId = video != null ? video.videoId : null;
+        if (VideoScaleResetPolicy.shouldResetScaleForVideo(mScaleResetVideoId, nextVideoId)) {
+            mScaleResetVideoId = nextVideoId;
+            resetVideoScaleToDefault(true);
+        } else if (video != null && getView() != null) {
             super.setAspectRatio(video.isShorts ? PlayerData.ASPECT_RATIO_DEFAULT
                     : PlayerData.instance(getContext()).getAspectRatio());
         }
@@ -2191,6 +2286,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (mPinch != null) {
             mPinch.reset(false);
         }
+        super.setZoomPercents(-1);
         setResize(mFillScreen
                 ? com.google.android.exoplayer2.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 : com.google.android.exoplayer2.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
@@ -2236,6 +2332,22 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     /** PinchZoom's target: the video view (the aspect-ratio frame holding the surface). */
     private final PinchZoom.Target mPinchTarget = () -> getView() != null ? getView().findViewById(R.id.surface_root) : null;
+
+    /** Lets PinchZoom smoothly exit Fill Screen back to Original Fit when pinching inward. */
+    private final PinchZoom.FillHost mPinchFillHost = new PinchZoom.FillHost() {
+        @Override
+        public boolean isFillScreen() {
+            return mFillScreen;
+        }
+
+        @Override
+        public void exitFillScreenFromPinch() {
+            resetFillScreen();
+            if (mModernChrome != null) {
+                mModernChrome.update();
+            }
+        }
+    };
 
     /** Leaving the landscape player: back to the whole picture. */
     private void resetPinchZoom() {
@@ -3907,7 +4019,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mModernChrome = ModernPlayerChrome.create(this, activity);
         initTapDetector(activity);
         mSwipe = SwipeGestures.create(activity, mSwipeSeekHost);
-        mPinch = PinchZoom.create(activity, mPinchTarget);
+        mPinch = PinchZoom.create(activity, mPinchTarget, mPinchFillHost);
         mHoldSpeed = HoldSpeed.create(activity, mHoldSpeedHost);
         initCutoutGuard(activity);
 

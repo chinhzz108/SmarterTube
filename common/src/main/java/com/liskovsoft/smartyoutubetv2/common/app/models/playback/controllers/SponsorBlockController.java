@@ -105,6 +105,17 @@ public class SponsorBlockController extends BasePlayerController {
 
         if (enabled) {
             updateSponsorSegmentsAndWatch(item);
+        } else {
+            mActiveSegments = mOriginalSegments = null;
+            getPlayer().setSeekBarSegments(null);
+        }
+    }
+
+    /** Re-evaluates SponsorBlock for the currently playing video immediately after settings change. */
+    public void refreshCurrentVideo() {
+        mCachedSegmentsAction = null;
+        if (getPlayer() != null) {
+            onVideoLoaded(getVideo());
         }
     }
 
@@ -393,9 +404,9 @@ public class SponsorBlockController extends BasePlayerController {
         int type = getSponsorBlockData().getAction(lastSegment.getCategory());
 
         long skipPosMs = lastSegment.getEndMs();
-        // Fix infinite skip loop by ignoring short segments. TextureView has a seek bug.
+        // Fix infinite skip loop by ignoring tiny segments (mLastSkipPosMs already prevents re-skipping).
         long skipDurationMs = Math.min(skipPosMs, getPlayer().getDurationMs()) - getPlayer().getPositionMs();
-        boolean isDurationIgnored = (skipDurationMs < 10_000 && getPlayerTweaksData().isTextureViewEnabled())
+        boolean isDurationIgnored = (skipDurationMs < 3_000 && getPlayerTweaksData().isTextureViewEnabled())
                 || (skipDurationMs < getSponsorBlockData().getIgnoredDurationMs());
 
         if (!isDurationIgnored) {

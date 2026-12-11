@@ -100,6 +100,18 @@ public final class AudioFocusManager {
   private static final float VOLUME_MULTIPLIER_DUCK = 0.2f;
   private static final float VOLUME_MULTIPLIER_DEFAULT = 1.0f;
 
+  // Opt-in phone coexistence mode: lets users watch videos during active phone/VoIP calls
+  // without stealing call audio focus or being trapped in PLAYER_COMMAND_DO_NOT_PLAY.
+  private static volatile boolean sAllowPlaybackDuringCall = false;
+
+  public static void setAllowPlaybackDuringCall(boolean allow) {
+    sAllowPlaybackDuringCall = allow;
+  }
+
+  public static boolean isAllowPlaybackDuringCall() {
+    return sAllowPlaybackDuringCall;
+  }
+
   private final AudioManager audioManager;
   private final AudioFocusListener focusListener;
   private final PlayerControl playerControl;
@@ -186,6 +198,13 @@ public final class AudioFocusManager {
       return PLAYER_COMMAND_DO_NOT_PLAY;
     }
 
+    if (CallAudioFocusPolicy.shouldResetFocusLossOnUserPlay(
+        sAllowPlaybackDuringCall,
+        audioFocusState == AUDIO_FOCUS_STATE_LOSS_TRANSIENT
+            || audioFocusState == AUDIO_FOCUS_STATE_LOST_FOCUS)) {
+      abandonAudioFocus(/* forceAbandon= */ true);
+    }
+
     return playerState == Player.STATE_IDLE ? handleIdle(playWhenReady) : requestAudioFocus();
   }
 
@@ -217,16 +236,33 @@ public final class AudioFocusManager {
       return PLAYER_COMMAND_PLAY_WHEN_READY;
     }
 
+    int audioMode = getAudioModeSafe();
+    if (CallAudioFocusPolicy.shouldSkipFocusRequestInCall(sAllowPlaybackDuringCall, audioMode)) {
+      if (audioFocusState != AUDIO_FOCUS_STATE_NO_FOCUS) {
+        abandonAudioFocus(/* forceAbandon= */ true);
+      }
+      setVolumeMultiplierIfNeeded(VOLUME_MULTIPLIER_DEFAULT);
+      return PLAYER_COMMAND_PLAY_WHEN_READY;
+    }
+
     if (audioFocusState == AUDIO_FOCUS_STATE_NO_FOCUS) {
       if (Util.SDK_INT >= 26) {
         focusRequestResult = requestAudioFocusV26();
       } else {
         focusRequestResult = requestAudioFocusDefault();
       }
-      audioFocusState =
-          focusRequestResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-              ? AUDIO_FOCUS_STATE_HAVE_FOCUS
-              : AUDIO_FOCUS_STATE_NO_FOCUS;
+      if (focusRequestResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+        audioFocusState = AUDIO_FOCUS_STATE_HAVE_FOCUS;
+        setVolumeMultiplierIfNeeded(VOLUME_MULTIPLIER_DEFAULT);
+      } else if (CallAudioFocusPolicy.shouldAllowPlaybackWithoutFocus(
+          sAllowPlaybackDuringCall, audioMode, focusRequestResult)) {
+        // Active call/exclusive lock denied media focus: allow playback cleanly without fighting call audio.
+        audioFocusState = AUDIO_FOCUS_STATE_NO_FOCUS;
+        setVolumeMultiplierIfNeeded(VOLUME_MULTIPLIER_DEFAULT);
+        return PLAYER_COMMAND_PLAY_WHEN_READY;
+      } else {
+        audioFocusState = AUDIO_FOCUS_STATE_NO_FOCUS;
+      }
     }
 
     if (audioFocusState == AUDIO_FOCUS_STATE_NO_FOCUS) {
@@ -236,6 +272,21 @@ public final class AudioFocusManager {
     return audioFocusState == AUDIO_FOCUS_STATE_LOSS_TRANSIENT
         ? PLAYER_COMMAND_WAIT_FOR_CALLBACK
         : PLAYER_COMMAND_PLAY_WHEN_READY;
+  }
+
+  private int getAudioModeSafe() {
+    try {
+      return audioManager != null ? audioManager.getMode() : AudioManager.MODE_NORMAL;
+    } catch (RuntimeException e) {
+      return AudioManager.MODE_NORMAL;
+    }
+  }
+
+  private void setVolumeMultiplierIfNeeded(float targetMultiplier) {
+    if (volumeMultiplier != targetMultiplier) {
+      volumeMultiplier = targetMultiplier;
+      playerControl.setVolumeMultiplier(targetMultiplier);
+    }
   }
 
   private void abandonAudioFocus() {
@@ -420,7 +471,13 @@ public final class AudioFocusManager {
           abandonAudioFocus(/* forceAbandon= */ true);
           break;
         case AUDIO_FOCUS_STATE_LOSS_TRANSIENT:
-          playerControl.executePlayerCommand(PLAYER_COMMAND_WAIT_FOR_CALLBACK);
+          if (sAllowPlaybackDuringCall && CallAudioFocusPolicy.isCallAudioMode(getAudioModeSafe())) {
+            // Pause cleanly when an active call takes over, without trapping Play in WAIT_FOR_CALLBACK.
+            playerControl.executePlayerCommand(PLAYER_COMMAND_DO_NOT_PLAY);
+            abandonAudioFocus(/* forceAbandon= */ true);
+          } else {
+            playerControl.executePlayerCommand(PLAYER_COMMAND_WAIT_FOR_CALLBACK);
+          }
           break;
         case AUDIO_FOCUS_STATE_LOSS_TRANSIENT_DUCK:
           // Volume will be adjusted by the code below.

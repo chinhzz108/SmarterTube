@@ -29,6 +29,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.views.SignInView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.SplashView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.ViewManager;
 import com.liskovsoft.smartyoutubetv2.common.app.views.WebBrowserView;
+import com.google.android.exoplayer2.audio.AudioFocusManager;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
 import com.liskovsoft.sharedutils.okhttp.OkHttpManager;
 import com.liskovsoft.sharedutils.prefs.GlobalPreferences;
@@ -259,6 +260,10 @@ public class MobileApplication extends MainApplication {
         // Defer WorkManager scheduling off the cold-start main thread critical path so the first
         // Home frame renders faster (WorkManager SQLite init takes 60-150ms on cold boot).
         mMainHandler.postDelayed(() -> NotificationPollWorker.schedule(this), 1500);
+
+        // Allow watching videos during active voice/video calls without getting blocked by Android's
+        // exclusive call audio-focus lock or disrupting the call stream.
+        AudioFocusManager.setAllowPlaybackDuringCall(true);
 
         // Must run before the *Once() defaults below: it tells a fresh install from an existing
         // one by whether those one-time flags have been written yet.

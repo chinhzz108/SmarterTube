@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mobile_player_auto_skip_on">Tự bỏ qua Opening &amp; Quảng cáo · Bật</string>
+    <string name="mobile_player_auto_skip_off">Tự bỏ qua Opening &amp; Quảng cáo · Tắt</string>
+    <string name="mobile_player_auto_skip_toast_on">Đã bật tự bỏ qua Opening &amp; Quảng cáo (nhấn giữ để tuỳ chỉnh)</string>
+    <string name="mobile_player_auto_skip_toast_off">Đã tắt tự bỏ qua Opening &amp; Quảng cáo</string>
+</resources>

@@ -25,8 +25,11 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
+import com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers.SponsorBlockController;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.manager.PlayerConstants;
+import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.SponsorBlockSettingsPresenter;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
+import com.liskovsoft.smartyoutubetv2.common.prefs.SponsorBlockData;
 import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineDownloads;
 import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineSupport;
 import com.liskovsoft.smartyoutubetv2.mobile.cast.CastController;
@@ -500,13 +503,14 @@ final class ModernPlayerChrome {
         int playSize = dp(fullscreen ? 80 : 66);
         int playPad = dp(fullscreen ? 17 : 14);
         int playMargin = dp(fullscreen ? 50 : 34);
-        int seekHeight = dp(fullscreen ? 32 : 24);
-        int fsSize = dp(fullscreen ? 42 : 36);
-        int fsPad = dp(fullscreen ? 9 : 7);
+        int seekHeight = dp(fullscreen ? 26 : 24);
+        int fsSize = dp(fullscreen ? 38 : 36);
+        int fsPad = dp(fullscreen ? 8 : 7);
 
         resizeButton(mPrevious, sideSize, sidePad, 0);
         resizeButton(mPlayPause, playSize, playPad, playMargin);
         resizeButton(mNext, sideSize, sidePad, 0);
+        resizeButton(mFill, fsSize, fsPad, -1);
         resizeButton(mFullscreen, fsSize, fsPad, -1);
 
         ViewGroup.LayoutParams seekLp = mSeek.getLayoutParams();
@@ -560,10 +564,10 @@ final class ModernPlayerChrome {
         if (mLandscape) {
             int maxSideCutout = Math.max(mCutoutBands.left, mCutoutBands.right);
             int padH = Math.max(dp(24), maxSideCutout + dp(8));
-            int topPad = Math.max(dp(12), mCutoutBands.top + dp(4));
-            int bottomPad = Math.max(dp(12), mCutoutBands.bottom + dp(4));
-            mTopBar.setPadding(padH, topPad, padH, dp(20));
-            mBottom.setPadding(padH, dp(20), padH, bottomPad);
+            int topPad = Math.max(dp(10), mCutoutBands.top + dp(4));
+            int bottomPad = Math.max(dp(10), mCutoutBands.bottom + dp(4));
+            mTopBar.setPadding(padH, topPad, padH, dp(14));
+            mBottom.setPadding(padH, dp(10), padH, bottomPad);
         } else if (fullscreen) {
             int padH = dp(14);
             int topPad = Math.max(dp(24), mCutoutBands.top + dp(8));
@@ -789,6 +793,12 @@ final class ModernPlayerChrome {
                 mActivity.getString(looping ? R.string.mobile_player_loop_on : R.string.mobile_player_loop_off));
         quickLoop.setIcon(ContextCompat.getDrawable(mActivity, R.drawable.ic_quick_loop));
         actions.add(quickLoop);
+
+        boolean autoSkipOn = isAutoSkipEnabledForCurrentVideo();
+        Action autoSkip = new Action(R.id.action_mobile_auto_skip,
+                mActivity.getString(autoSkipOn ? R.string.mobile_player_auto_skip_on : R.string.mobile_player_auto_skip_off));
+        autoSkip.setIcon(ContextCompat.getDrawable(mActivity, R.drawable.ic_auto_skip));
+        actions.add(autoSkip);
 
         List<Video> chapters = mHost.chapters();
         if (chapters != null && !chapters.isEmpty()) {
@@ -1279,7 +1289,8 @@ final class ModernPlayerChrome {
         if (id == R.id.lb_control_closed_captioning
                 || id == R.id.lb_control_high_quality
                 || id == R.id.action_video_speed
-                || id == R.id.action_repeat) {
+                || id == R.id.action_repeat
+                || id == R.id.action_content_block) {
             return true;
         }
         // Like/dislike are on screen in both orientations (portrait: the panel under the video).
@@ -1370,6 +1381,48 @@ final class ModernPlayerChrome {
         return false;
     }
 
+    private boolean isAutoSkipEnabledForCurrentVideo() {
+        SponsorBlockData sb = SponsorBlockData.instance(mActivity);
+        Video video = PlaybackPresenter.instance(mActivity).getVideo();
+        String channelId = video != null ? video.channelId : null;
+        return AutoSkipPolicy.isEffectivelyEnabled(
+                sb.isSponsorBlockEnabled(),
+                channelId != null && sb.isChannelExcluded(channelId),
+                sb.isActionsEnabled());
+    }
+
+    private boolean toggleAutoSkipForCurrentVideo() {
+        SponsorBlockData sb = SponsorBlockData.instance(mActivity);
+        boolean next = AutoSkipPolicy.nextStateOnTap(isAutoSkipEnabledForCurrentVideo());
+        sb.setSponsorBlockEnabled(next);
+        if (next) {
+            Video video = PlaybackPresenter.instance(mActivity).getVideo();
+            if (video != null && video.channelId != null) {
+                sb.stopExcludingChannel(video.channelId);
+            }
+            if (AutoSkipPolicy.shouldRestoreDefaultActions(true, sb.isActionsEnabled())) {
+                for (String category : AutoSkipPolicy.CORE_SKIP_CATEGORIES) {
+                    sb.setAction(category, SponsorBlockData.ACTION_SKIP_WITH_TOAST);
+                }
+            }
+            if (AutoSkipPolicy.shouldRestoreDefaultColorMarkers(true, sb.isColorMarkersEnabled())) {
+                for (String category : AutoSkipPolicy.CORE_SKIP_CATEGORIES) {
+                    sb.enableColorMarker(category);
+                }
+            }
+        }
+        refreshSponsorBlockController();
+        return next;
+    }
+
+    private void refreshSponsorBlockController() {
+        SponsorBlockController controller =
+                PlaybackPresenter.instance(mActivity).getController(SponsorBlockController.class);
+        if (controller != null) {
+            controller.refreshCurrentVideo();
+        }
+    }
+
     private boolean isOn(int id) {
         return mHost.getButtonState(id) == PlayerUI.BUTTON_ON;
     }
@@ -1421,6 +1474,10 @@ final class ModernPlayerChrome {
             Drawable icon = action.getIcon();
             holder.icon.setImageDrawable(icon != null ? icon.getConstantState() != null
                     ? icon.getConstantState().newDrawable().mutate() : icon : null);
+            boolean highlightToggle = (action.getId() == R.id.action_mobile_auto_skip && isAutoSkipEnabledForCurrentVideo())
+                    || (action.getId() == R.id.action_mobile_quick_loop
+                        && PlayerData.instance(mActivity).getPlaybackMode() == PlayerConstants.PLAYBACK_MODE_ONE);
+            tint(holder.icon, highlightToggle);
             CharSequence label = action.getLabel1() != null ? action.getLabel1() : action.getLabel2();
             holder.label.setText(label != null ? label : "");
             holder.itemView.setOnClickListener(v -> {
@@ -1481,6 +1538,15 @@ final class ModernPlayerChrome {
                             Toast.LENGTH_SHORT).show();
                     return;
                 }
+                if (action.getId() == R.id.action_mobile_auto_skip) {
+                    boolean nextAutoSkip = toggleAutoSkipForCurrentVideo();
+                    closeSheet();
+                    Toast.makeText(mActivity,
+                            nextAutoSkip ? R.string.mobile_player_auto_skip_toast_on
+                                    : R.string.mobile_player_auto_skip_toast_off,
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 if (action.getId() == R.id.action_mobile_sleep_timer) {
                     openSleepTimerSheet();
                     return;
@@ -1529,6 +1595,11 @@ final class ModernPlayerChrome {
             });
             holder.itemView.setOnLongClickListener(v -> {
                 closeSheet();
+                if (action.getId() == R.id.action_mobile_auto_skip) {
+                    SponsorBlockSettingsPresenter.instance(mActivity)
+                            .show(ModernPlayerChrome.this::refreshSponsorBlockController);
+                    return true;
+                }
                 VideoPlayerGlue glue = mHost.glue();
                 return glue != null && glue.onActionLongClicked(action);
             });

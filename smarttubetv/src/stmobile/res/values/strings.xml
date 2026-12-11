@@ -307,6 +307,10 @@
     <string name="mobile_player_speed_normal">Normal (1x)</string>
     <string name="mobile_player_loop_on">Loop video · On</string>
     <string name="mobile_player_loop_off">Loop video · Off</string>
+    <string name="mobile_player_auto_skip_on">Auto-skip intro &amp; sponsors · On</string>
+    <string name="mobile_player_auto_skip_off">Auto-skip intro &amp; sponsors · Off</string>
+    <string name="mobile_player_auto_skip_toast_on">Auto-skip intro &amp; sponsors: On (long-press to customize)</string>
+    <string name="mobile_player_auto_skip_toast_off">Auto-skip intro &amp; sponsors: Off</string>
     <string name="mobile_sleep_timer_row">Sleep timer · %1$s</string>
     <string name="mobile_sleep_timer_title">Sleep timer</string>
     <string name="mobile_sleep_timer_off">Off</string>

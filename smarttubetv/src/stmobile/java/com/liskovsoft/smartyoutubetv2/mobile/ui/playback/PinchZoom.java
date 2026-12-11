@@ -30,17 +30,25 @@ final class PinchZoom {
         View video();
     }
 
+    /** Coordinates pinch-in with the Fill-screen toggle so pinching inward exits Fill back to Fit. */
+    interface FillHost {
+        boolean isFillScreen();
+        void exitFillScreenFromPinch();
+    }
+
     private static final float MAX_SCALE = 5f;
     private static final float SNAP_TO_FIT = 1.05f; // ending within 5% of the whole picture snaps back to it
     private static final int LABEL_HIDE_MS = 900;
 
     private final Target mTarget;
+    private final FillHost mFillHost;
     private final TextView mLabel;
     private final ScaleGestureDetector mDetector;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mHideLabel;
 
     private boolean mActive;
+    private boolean mUnfilledThisGesture;
     private View mVideo;
     private float mScale = 1f;
     private float mLeft, mTop; // the zoomed picture's top-left corner, in the video's parent
@@ -48,12 +56,18 @@ final class PinchZoom {
 
     /** Returns null if the label isn't in the player layout. */
     static PinchZoom create(Activity activity, Target target) {
-        View label = activity.findViewById(R.id.mobile_zoom_label);
-        return label instanceof TextView ? new PinchZoom(activity, (TextView) label, target) : null;
+        return create(activity, target, null);
     }
 
-    private PinchZoom(Activity activity, TextView label, Target target) {
+    /** Returns null if the label isn't in the player layout. */
+    static PinchZoom create(Activity activity, Target target, FillHost fillHost) {
+        View label = activity.findViewById(R.id.mobile_zoom_label);
+        return label instanceof TextView ? new PinchZoom(activity, (TextView) label, target, fillHost) : null;
+    }
+
+    private PinchZoom(Activity activity, TextView label, Target target, FillHost fillHost) {
         mTarget = target;
+        mFillHost = fillHost;
         mLabel = label;
         mHideLabel = () -> mLabel.setVisibility(View.GONE);
         mDetector = new ScaleGestureDetector(activity, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -64,6 +78,7 @@ final class PinchZoom {
                 if (video == null || video.getWidth() == 0 || video.getScaleX() < 0) {
                     return false;
                 }
+                mUnfilledThisGesture = false;
                 if (video != mVideo || mScale == 1f) {
                     mVideo = video;
                     mScale = 1f;
@@ -79,6 +94,17 @@ final class PinchZoom {
 
             @Override
             public boolean onScale(ScaleGestureDetector detector) {
+                if (mUnfilledThisGesture) {
+                    return true;
+                }
+                float factor = detector.getScaleFactor();
+                if (mFillHost != null
+                        && VideoScaleResetPolicy.shouldUnfillOnPinchIn(mFillHost.isFillScreen(), mScale, factor)) {
+                    mUnfilledThisGesture = true;
+                    mFillHost.exitFillScreenFromPinch();
+                    showLabel(mLabel.getContext().getString(R.string.mobile_zoom_fit));
+                    return true;
+                }
                 float fx = toParentX(detector.getFocusX());
                 float fy = toParentY(detector.getFocusY());
                 // Pan: the picture follows the fingers.
@@ -87,7 +113,7 @@ final class PinchZoom {
                 mFocusX = fx;
                 mFocusY = fy;
                 // Zoom around the focus: the point under the fingers stays under them.
-                float scale = Math.max(1f, Math.min(MAX_SCALE, mScale * detector.getScaleFactor()));
+                float scale = Math.max(1f, Math.min(MAX_SCALE, mScale * factor));
                 float ratio = scale / mScale;
                 mLeft = fx - (fx - mLeft) * ratio;
                 mTop = fy - (fy - mTop) * ratio;
@@ -99,8 +125,13 @@ final class PinchZoom {
 
             @Override
             public void onScaleEnd(ScaleGestureDetector detector) {
+                if (mUnfilledThisGesture) {
+                    mUnfilledThisGesture = false;
+                    return;
+                }
                 if (mScale < SNAP_TO_FIT) {
-                    reset(true);
+                    boolean stillFilled = mFillHost != null && mFillHost.isFillScreen();
+                    reset(!stillFilled);
                 }
             }
         });
@@ -147,10 +178,13 @@ final class PinchZoom {
     /** Back to the whole picture; {@code showLabel} says "Original" (a pinch out ended there). */
     void reset(boolean showLabel) {
         mActive = false;
+        mUnfilledThisGesture = false;
         mScale = 1f;
-        View video = mVideo;
+        View video = mVideo != null ? mVideo : mTarget.video();
         if (video != null) {
-            video.setScaleX(1f);
+            if (video.getScaleX() >= 0f) {
+                video.setScaleX(1f);
+            }
             video.setScaleY(1f);
             video.setTranslationX(0f);
             video.setTranslationY(0f);

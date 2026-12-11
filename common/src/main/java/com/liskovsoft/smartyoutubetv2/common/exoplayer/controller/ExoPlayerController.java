@@ -205,7 +205,8 @@ public class ExoPlayerController implements Player.EventListener, LiveStateProvi
             return false;
         }
 
-        return mPlayer.getPlayWhenReady();
+        return mPlayer.getPlayWhenReady()
+                && mPlayer.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE;
     }
 
     public boolean isPlaying() {
