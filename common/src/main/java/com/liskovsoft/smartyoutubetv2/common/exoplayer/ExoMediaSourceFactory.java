@@ -43,6 +43,7 @@ import com.liskovsoft.sharedutils.okhttp.OkHttpManager;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.errors.DashDefaultLoadErrorHandlingPolicy;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.errors.SabrDefaultLoadErrorHandlingPolicy;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.errors.TrackErrorFixer;
+import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.PlaybackBufferHooks;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.SabrLiveHeadFetcher;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
@@ -87,26 +88,44 @@ public class ExoMediaSourceFactory {
     }
 
     public MediaSource fromSabrFormatInfo(MediaItemFormatInfo formatInfo) {
+        if (PlaybackBufferHooks.sMediaSourceListener != null) {
+            PlaybackBufferHooks.sMediaSourceListener.onSabrOpened(formatInfo);
+        }
         return buildSabrMediaSource(formatInfo);
     }
 
     public MediaSource fromDashFormatInfo(MediaItemFormatInfo formatInfo) {
+        if (PlaybackBufferHooks.sMediaSourceListener != null) {
+            PlaybackBufferHooks.sMediaSourceListener.onDashOpened(formatInfo);
+        }
         return buildDashMediaSource(formatInfo);
     }
 
     public MediaSource fromDashManifest(InputStream dashManifest) {
+        if (PlaybackBufferHooks.sMediaSourceListener != null) {
+            PlaybackBufferHooks.sMediaSourceListener.onOtherOpened("dash_manifest_stream");
+        }
         return buildMPDMediaSource(DASH_MANIFEST_URI, dashManifest);
     }
 
     public MediaSource fromDashManifestUrl(String dashManifestUrl) {
+        if (PlaybackBufferHooks.sMediaSourceListener != null) {
+            PlaybackBufferHooks.sMediaSourceListener.onOtherOpened("dash_manifest_url");
+        }
         return buildMediaSource(Uri.parse(dashManifestUrl), DASH_MANIFEST_EXTENSION);
     }
 
     public MediaSource fromHlsPlaylist(String hlsPlaylist) {
+        if (PlaybackBufferHooks.sMediaSourceListener != null) {
+            PlaybackBufferHooks.sMediaSourceListener.onOtherOpened("hls");
+        }
         return buildMediaSource(Uri.parse(hlsPlaylist), HLS_PLAYLIST_EXTENSION);
     }
 
     public MediaSource fromUrlList(List<String> urlList) {
+        if (PlaybackBufferHooks.sMediaSourceListener != null) {
+            PlaybackBufferHooks.sMediaSourceListener.onOtherOpened("url_list");
+        }
         MediaSource[] mediaSources = new MediaSource[urlList.size()];
 
         for (int i = 0; i < urlList.size(); i++) {
@@ -375,6 +394,9 @@ public class ExoMediaSourceFactory {
     public void release() {
         mMediaDataSourceFactory = null;
         mSabrMediaDataSourceFactory = null;
+        if (PlaybackBufferHooks.sMediaSourceListener != null) {
+            PlaybackBufferHooks.sMediaSourceListener.onPlayerReleased();
+        }
     }
 
     @NonNull
@@ -407,7 +429,10 @@ public class ExoMediaSourceFactory {
 
     private DataSource.Factory getMediaDataSourceFactory() {
         if (mMediaDataSourceFactory == null) {
-            mMediaDataSourceFactory = buildDataSourceFactory(USE_BANDWIDTH_METER);
+            DataSource.Factory base = buildDataSourceFactory(USE_BANDWIDTH_METER);
+            mMediaDataSourceFactory = PlaybackBufferHooks.sMediaDataSourceDecorator != null
+                    ? PlaybackBufferHooks.sMediaDataSourceDecorator.decorate(mContext, base)
+                    : base;
         }
 
         return mMediaDataSourceFactory;

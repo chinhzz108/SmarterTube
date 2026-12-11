@@ -337,6 +337,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         super.onStart();
         mNetworkResume.start();
         exitBackgroundAudioOnlyIfVisible("onStart");
+        SingleVideoDiskCache.onPlayerForegroundChanged(!mBackgroundAudioOnly && !MiniPlayerState.isMinimised(), "onStart");
     }
 
     @Override
@@ -406,6 +407,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mPendingVideoRestoreFormat = null;
         mChromeHandler.removeCallbacks(mRetryVideoRestore);
         mBackgroundAudioOnly = true;
+        SingleVideoDiskCache.onBackgroundAudioOnlyChanged(true, reason);
         // Strictly in-memory: never writes NO_VIDEO to PlayerData.
         super.setFormat(FormatItem.NO_VIDEO);
         detachTextureViewForBackground();
@@ -467,6 +469,8 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             return;
         }
         mBackgroundAudioOnly = false;
+        SingleVideoDiskCache.onBackgroundAudioOnlyChanged(false, reason);
+        SingleVideoDiskCache.onPlayerForegroundChanged(true, "exit_bg_audio:" + reason);
         reattachTextureViewIfNeeded();
         if (mUpNextList != null) {
             mUpNextList.setItemViewCacheSize(2);
@@ -582,6 +586,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     public void onDestroy() {
         // Not onStop: background audio / mini-player must keep recovering while stopped.
         mAdaptiveQuality.stop();
+        Activity act = getActivity();
+        if (act == null || !act.isChangingConfigurations()) {
+            SingleVideoDiskCache.onPlayerDestroyed();
+        }
         mBackgroundAudioOnly = false;
         mDeferredVideoFormat = null;
         mPendingVideoRestoreFormat = null;
@@ -641,6 +649,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (mModernChrome != null) mModernChrome.start();
         if (!mBackgroundAudioOnly && !MiniPlayerState.isMinimised()) {
             mAdaptiveQuality.start();
+            SingleVideoDiskCache.onPlayerForegroundChanged(true, "onResume");
+        } else {
+            SingleVideoDiskCache.onPlayerForegroundChanged(false, "onResume_hidden");
         }
         updateSettingsButton();
         if (mResumeAfterSettings) {
@@ -751,6 +762,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     @Override
     public void onStop() {
         mAdaptiveQuality.stop();
+        SingleVideoDiskCache.onPlayerForegroundChanged(false, "onStop");
         mChromeHandler.removeCallbacks(mRetryVideoRestore);
         super.onStop();
         Activity act = getActivity();
@@ -2742,7 +2754,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         return getPlayerGlue();
     }
 
-    /** Returns ExoPlayer's preloaded/buffered timeline position in ms, clamped to [0..duration]. */
+    /** Returns combined preloaded/buffered timeline position (RAM + Flash disk) in ms, clamped to [0..duration]. */
     public long getBufferedPositionMs() {
         if (!isEngineInitialized()) {
             return 0L;
@@ -2752,14 +2764,16 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             return 0L;
         }
         long buffered = glue.getBufferedPosition();
-        if (buffered <= 0L) {
+        long duration = getDurationMs();
+        long posMs = Math.max(0L, getPositionMs());
+        long combined = SingleVideoDiskCache.getDiskBufferedPositionMs(posMs, Math.max(0L, buffered), duration);
+        if (combined <= 0L) {
             return 0L;
         }
-        long duration = getDurationMs();
-        if (duration > 0L && buffered > duration) {
+        if (duration > 0L && combined > duration) {
             return duration;
         }
-        return buffered;
+        return combined;
     }
 
     UpNextRowAdapter upNextAdapter() {

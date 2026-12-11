@@ -54,6 +54,7 @@ import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 import com.liskovsoft.smartyoutubetv2.mobile.notifications.NotificationPollWorker;
 import com.liskovsoft.smartyoutubetv2.mobile.stats.StatsReporter;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.playback.MobilePlaybackActivity;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.playback.SingleVideoDiskCache;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.playback.VideoQualitySelector;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileCardAvatarPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileNotificationPrefs;
@@ -156,6 +157,7 @@ public class MobileApplication extends MainApplication {
         System.setProperty("http.keepAlive", "true");
         optimizePhonePlaybackNetworkingOnce();
         upgradePhoneBufferSizeOnce();
+        SingleVideoDiskCache.install(this, hasAtLeast4GbRam());
         healCorruptedVideoFormat();
 
         // Opt-in anonymous usage heartbeat: at most once a day, whenever any screen starts.
@@ -207,6 +209,8 @@ public class MobileApplication extends MainApplication {
                 }
                 mStartedActivityCount = Math.max(0, mStartedActivityCount - 1);
                 if (mStartedActivityCount == 0 && !activity.isChangingConfigurations()) {
+                    // Stop foreground single-video Flash prefetching immediately on leaving the app.
+                    SingleVideoDiskCache.onAppBackgrounded();
                     // Android 15 often withholds TRIM_MEMORY_UI_HIDDEN while MediaNotificationService
                     // holds a mediaPlayback foreground service. Schedule a debounced trim so
                     // background MP3 mode still sheds Java browse graphs + Glide bitmaps right away.

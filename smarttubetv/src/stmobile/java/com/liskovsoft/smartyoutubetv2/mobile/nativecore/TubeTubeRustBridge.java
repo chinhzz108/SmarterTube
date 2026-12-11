@@ -1469,6 +1469,374 @@ public final class TubeTubeRustBridge {
         return out;
     }
 
+    /**
+     * Parses a YouTube {@code /videoplayback} URI via zero-regex native byte scanning.
+     * Returns {@code [isCacheableVod(0/1), itag, clen, durMs, isAudio(0/1)]}.
+     */
+    public static long[] parseStreamUrl(String uri) {
+        if (uri == null || uri.isEmpty()) {
+            return new long[]{0L, 0L, 0L, 0L, 0L};
+        }
+        if (sNativeLoaded) {
+            long[] res = nativeParseStreamUrl(uri);
+            if (res != null && res.length >= 5) {
+                return res;
+            }
+        }
+        return parseStreamUrlJava(uri);
+    }
+
+    /**
+     * Builds a stable single-video canonical {@code SimpleCache} key ignoring ephemeral tokens
+     * and avoiding ExoPlayer 2.10.6's {@code absoluteStreamPosition} cache-key bug.
+     */
+    public static String canonicalStreamCacheKey(String videoId, String uri) {
+        String safeVid = videoId != null ? videoId : "";
+        String safeUri = uri != null ? uri : "";
+        if (sNativeLoaded) {
+            String key = nativeCanonicalStreamCacheKey(safeVid, safeUri);
+            if (key != null && !key.isEmpty()) {
+                return key;
+            }
+        }
+        return canonicalStreamCacheKeyJava(safeVid, safeUri);
+    }
+
+    /** Starts a fresh off-heap tracking generation for the single active video. */
+    public static long streamCacheBeginVideo(String videoId) {
+        String safeVid = videoId != null ? videoId : "";
+        if (sNativeLoaded) {
+            return nativeStreamCacheBeginVideo(safeVid);
+        }
+        return JavaStreamSpanFallback.beginVideo(safeVid);
+    }
+
+    /** Clears all off-heap span state and advances the generation to abort stale workers. */
+    public static long streamCacheClear() {
+        if (sNativeLoaded) {
+            return nativeStreamCacheClear();
+        }
+        return JavaStreamSpanFallback.clear();
+    }
+
+    /** Records a cached byte range {@code [start, end)} into the off-heap coalesced interval map. */
+    public static long streamCacheRecordSpan(
+            long generation, boolean isAudio, int itag, long start, long end, long clen, long durMs) {
+        if (start < 0L || end <= start || itag <= 0) {
+            return -1L;
+        }
+        if (sNativeLoaded) {
+            return nativeStreamCacheRecordSpan(generation, isAudio, itag, start, end, clen, durMs);
+        }
+        return JavaStreamSpanFallback.recordSpan(generation, isAudio, itag, start, end, clen, durMs);
+    }
+
+    /** Parses an MP4 ISO BMFF {@code sidx} box from init/index bytes for exact segment timestamps. */
+    public static int streamCacheIngestSidx(
+            long generation, boolean isAudio, int itag, long baseOffset, byte[] bytes) {
+        if (bytes == null || bytes.length < 32 || baseOffset < 0L || itag <= 0) {
+            return 0;
+        }
+        if (sNativeLoaded) {
+            return nativeStreamCacheIngestSidx(generation, isAudio, itag, baseOffset, bytes);
+        }
+        return 0; // Rust native builds use exact sidx; JVM fallback uses smooth anchor projection.
+    }
+
+    /** Plans the next uncached forward byte range {@code [start, length]} or {@code [-1, 0]}. */
+    public static long[] streamCachePlanPrefetch(
+            long generation, boolean isAudio, int itag,
+            long cursorByte, long maxAheadBytes, long chunkBytes, long totalBudgetBytes) {
+        if (cursorByte < 0L || maxAheadBytes <= 0L || chunkBytes <= 0L || totalBudgetBytes <= 0L) {
+            return new long[]{-1L, 0L};
+        }
+        if (sNativeLoaded) {
+            long[] res = nativeStreamCachePlanPrefetch(
+                    generation, isAudio, itag, cursorByte, maxAheadBytes, chunkBytes, totalBudgetBytes);
+            if (res != null && res.length >= 2) {
+                return res;
+            }
+        }
+        return JavaStreamSpanFallback.planNextPrefetch(
+                generation, isAudio, itag, cursorByte, maxAheadBytes, chunkBytes, totalBudgetBytes);
+    }
+
+    /** Computes total buffered timeline position (RAM + contiguous Flash disk) in ms. */
+    public static long streamCacheDiskBufferedMs(
+            long generation, long exoPosMs, long exoBufferedMs, long durationMs, long exoVideoByteEnd) {
+        if (sNativeLoaded) {
+            return nativeStreamCacheDiskBufferedMs(
+                    generation, exoPosMs, exoBufferedMs, durationMs, exoVideoByteEnd);
+        }
+        return JavaStreamSpanFallback.computeDiskBufferedMs(
+                generation, exoPosMs, exoBufferedMs, durationMs, exoVideoByteEnd);
+    }
+
+    /** Returns {@code [generation, totalBytes, videoBytes, audioBytes, videoContigEndByte, sidxCount]}. */
+    public static long[] streamCacheStats(long generation, long exoVideoByteEnd) {
+        if (sNativeLoaded) {
+            long[] res = nativeStreamCacheStats(generation, exoVideoByteEnd);
+            if (res != null && res.length >= 6) {
+                return res;
+            }
+        }
+        return JavaStreamSpanFallback.stats(generation, exoVideoByteEnd);
+    }
+
+    static long[] parseStreamUrlJava(String uri) {
+        if (uri == null || !uri.contains("/videoplayback")
+                || uri.contains("/api/timedtext")
+                || uri.contains(".m3u8")
+                || uri.contains(".mpd")) {
+            return new long[]{0L, 0L, 0L, 0L, 0L};
+        }
+        if (findUrlParamJava(uri, "sq") != null
+                || "1".equals(findUrlParamJava(uri, "live"))
+                || "yt_live_broadcast".equals(findUrlParamJava(uri, "source"))) {
+            return new long[]{0L, 0L, 0L, 0L, 0L};
+        }
+        int itag = (int) parsePositiveLongJava(findUrlParamJava(uri, "itag"));
+        long clen = parsePositiveLongJava(findUrlParamJava(uri, "clen"));
+        long durMs = parseSecondsToMsJava(findUrlParamJava(uri, "dur"));
+        String mime = findUrlParamJava(uri, "mime");
+        boolean isAudio = (mime != null && (mime.startsWith("audio%2F") || mime.startsWith("audio%2f") || mime.startsWith("audio/")))
+                || isKnownAudioItagJava(itag);
+        return new long[]{itag > 0 ? 1L : 0L, itag, clen, durMs, isAudio ? 1L : 0L};
+    }
+
+    static String canonicalStreamCacheKeyJava(String videoId, String uri) {
+        long[] p = parseStreamUrlJava(uri);
+        if (p[0] == 1L && videoId != null && !videoId.isEmpty() && p[1] > 0L) {
+            String range = findUrlParamJava(uri, "range");
+            if (range != null && !range.isEmpty()) {
+                return "v_" + videoId + "_i_" + p[1] + "_r_" + range;
+            }
+            return "v_" + videoId + "_i_" + p[1];
+        }
+        long h = fnv1a64Java(uri != null ? uri : "");
+        String hex = String.format(Locale.US, "%016x", h);
+        return (videoId == null || videoId.isEmpty()) ? ("u_" + hex) : ("v_" + videoId + "_u_" + hex);
+    }
+
+    private static boolean isKnownAudioItagJava(int itag) {
+        switch (itag) {
+            case 139: case 140: case 141: case 171: case 172:
+            case 249: case 250: case 251: case 256: case 258:
+            case 327: case 328: case 338: case 599: case 600:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static String findUrlParamJava(String uri, String key) {
+        if (uri == null || key == null) return null;
+        int q = uri.indexOf('?');
+        if (q >= 0) {
+            int i = q + 1;
+            int len = uri.length();
+            while (i < len) {
+                int amp = uri.indexOf('&', i);
+                int end = amp < 0 ? len : amp;
+                int eq = uri.indexOf('=', i);
+                if (eq > i && eq < end && (eq - i) == key.length() && uri.regionMatches(i, key, 0, key.length())) {
+                    return uri.substring(eq + 1, end);
+                }
+                i = end + 1;
+            }
+        }
+        int pathEnd = q >= 0 ? q : uri.length();
+        String marker = "/" + key + "/";
+        int m = uri.indexOf(marker);
+        if (m >= 0 && m + marker.length() < pathEnd) {
+            int vs = m + marker.length();
+            int ve = uri.indexOf('/', vs);
+            if (ve < 0 || ve > pathEnd) ve = pathEnd;
+            if (ve > vs) return uri.substring(vs, ve);
+        }
+        return null;
+    }
+
+    private static long parsePositiveLongJava(String s) {
+        if (s == null || s.isEmpty()) return 0L;
+        long v = 0L;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') break;
+            v = v * 10L + (c - '0');
+        }
+        return v;
+    }
+
+    private static long parseSecondsToMsJava(String s) {
+        if (s == null || s.isEmpty()) return 0L;
+        try {
+            double d = Double.parseDouble(s);
+            return d > 0.0 ? (long) (d * 1000.0) : 0L;
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+
+    private static long fnv1a64Java(String s) {
+        byte[] b = s.getBytes(UTF_8);
+        long h = FNV1A_OFFSET;
+        for (byte x : b) {
+            h ^= (x & 0xFFL);
+            h *= FNV1A_PRIME;
+        }
+        return h;
+    }
+
+    /** Pure-Java mirror of Rust {@code stream_cache.rs} used strictly on host JVM unit tests. */
+    private static final class JavaStreamSpanFallback {
+        private static final Object LOCK = new Object();
+        private static long sGen;
+        private static int sVideoItag, sAudioItag;
+        private static long sVideoClen, sVideoDurMs, sAudioClen, sAudioDurMs;
+        private static final List<long[]> sVideoSpans = new ArrayList<>();
+        private static final List<long[]> sAudioSpans = new ArrayList<>();
+        private static long sVideoBytes, sAudioBytes;
+
+        static long beginVideo(String ignored) {
+            synchronized (LOCK) {
+                sGen = Math.max(1L, sGen + 1L);
+                resetTracksLocked();
+                return sGen;
+            }
+        }
+
+        static long clear() {
+            synchronized (LOCK) {
+                sGen = Math.max(1L, sGen + 1L);
+                resetTracksLocked();
+                return sGen;
+            }
+        }
+
+        private static void resetTracksLocked() {
+            sVideoItag = 0; sAudioItag = 0;
+            sVideoClen = 0; sVideoDurMs = 0; sAudioClen = 0; sAudioDurMs = 0;
+            sVideoSpans.clear(); sAudioSpans.clear();
+            sVideoBytes = 0; sAudioBytes = 0;
+        }
+
+        static long recordSpan(long gen, boolean isAudio, int itag, long start, long end, long clen, long durMs) {
+            synchronized (LOCK) {
+                if (gen != sGen || itag <= 0 || end <= start) return -1L;
+                List<long[]> spans = isAudio ? sAudioSpans : sVideoSpans;
+                if (isAudio) {
+                    if (sAudioItag != itag) { sAudioItag = itag; sAudioClen = 0; sAudioDurMs = 0; spans.clear(); sAudioBytes = 0; }
+                    if (clen > 0) sAudioClen = clen;
+                    if (durMs > 0) sAudioDurMs = durMs;
+                    sAudioBytes = mergeSpan(spans, start, end);
+                } else {
+                    if (sVideoItag != itag) { sVideoItag = itag; sVideoClen = 0; sVideoDurMs = 0; spans.clear(); sVideoBytes = 0; }
+                    if (clen > 0) sVideoClen = clen;
+                    if (durMs > 0) sVideoDurMs = durMs;
+                    sVideoBytes = mergeSpan(spans, start, end);
+                }
+                return sVideoBytes + sAudioBytes;
+            }
+        }
+
+        static long[] planNextPrefetch(long gen, boolean isAudio, int itag,
+                                       long cursor, long maxAhead, long chunkBytes, long budget) {
+            synchronized (LOCK) {
+                if (gen != sGen) return new long[]{-1L, 0L};
+                int activeItag = isAudio ? sAudioItag : sVideoItag;
+                long clen = isAudio ? sAudioClen : sVideoClen;
+                if (activeItag != itag || clen <= 0L || cursor >= clen) return new long[]{-1L, 0L};
+                long winEnd = Math.min(clen, cursor + maxAhead);
+                List<long[]> spans = isAudio ? sAudioSpans : sVideoSpans;
+                long cachedAhead = 0L;
+                for (long[] sp : spans) {
+                    if (sp[1] <= cursor) continue;
+                    if (sp[0] >= winEnd) break;
+                    long lo = Math.max(sp[0], cursor);
+                    long hi = Math.min(sp[1], winEnd);
+                    if (hi > lo) cachedAhead += (hi - lo);
+                }
+                if (cachedAhead >= budget) return new long[]{-1L, 0L};
+                long remBudget = budget - cachedAhead;
+                long cur = cursor;
+                for (long[] sp : spans) {
+                    if (sp[1] <= cur) continue;
+                    if (sp[0] >= winEnd) break;
+                    if (sp[0] > cur) {
+                        long len = Math.min(Math.min(sp[0], winEnd) - cur, Math.min(chunkBytes, remBudget));
+                        return len > 0 ? new long[]{cur, len} : new long[]{-1L, 0L};
+                    }
+                    cur = Math.max(cur, sp[1]);
+                    if (cur >= winEnd) return new long[]{-1L, 0L};
+                }
+                if (cur < winEnd) {
+                    long len = Math.min(winEnd - cur, Math.min(chunkBytes, remBudget));
+                    return len > 0 ? new long[]{cur, len} : new long[]{-1L, 0L};
+                }
+                return new long[]{-1L, 0L};
+            }
+        }
+
+        static long computeDiskBufferedMs(long gen, long exoPosMs, long exoBufMs, long durMs, long exoByteEnd) {
+            synchronized (LOCK) {
+                long base = Math.max(0L, Math.max(exoBufMs, exoPosMs));
+                if (gen != sGen || sVideoSpans.isEmpty() || exoByteEnd < 0L) return base;
+                long effDur = durMs > 0L ? durMs : sVideoDurMs;
+                if (effDur <= 0L) return base;
+                long contig = contiguousEnd(sVideoSpans, exoByteEnd);
+                if (contig <= exoByteEnd || sVideoClen <= 0L) return Math.min(base, effDur);
+                if (contig >= sVideoClen) return effDur;
+                long anchor = Math.min(base, effDur);
+                long remBytes = Math.max(1L, sVideoClen - exoByteEnd);
+                long extraBytes = contig - exoByteEnd;
+                long remMs = Math.max(0L, effDur - anchor);
+                long proj = anchor + (long) (((double) extraBytes / (double) remBytes) * remMs);
+                return Math.min(effDur, Math.max(base, proj));
+            }
+        }
+
+        static long[] stats(long gen, long exoByteEnd) {
+            synchronized (LOCK) {
+                if (gen != sGen) return new long[]{sGen, 0L, 0L, 0L, 0L, 0L};
+                long contig = exoByteEnd >= 0L ? contiguousEnd(sVideoSpans, exoByteEnd) : 0L;
+                return new long[]{sGen, sVideoBytes + sAudioBytes, sVideoBytes, sAudioBytes, contig, 0L};
+            }
+        }
+
+        private static long mergeSpan(List<long[]> spans, long s, long e) {
+            int pos = 0;
+            while (pos < spans.size() && spans.get(pos)[0] < s) pos++;
+            spans.add(pos, new long[]{s, e});
+            List<long[]> merged = new ArrayList<>(spans.size());
+            long total = 0L;
+            for (long[] cur : spans) {
+                if (!merged.isEmpty() && cur[0] <= merged.get(merged.size() - 1)[1]) {
+                    long[] prev = merged.get(merged.size() - 1);
+                    if (cur[1] > prev[1]) {
+                        total += (cur[1] - prev[1]);
+                        prev[1] = cur[1];
+                    }
+                } else {
+                    merged.add(new long[]{cur[0], cur[1]});
+                    total += (cur[1] - cur[0]);
+                }
+            }
+            spans.clear();
+            spans.addAll(merged);
+            return total;
+        }
+
+        private static long contiguousEnd(List<long[]> spans, long fromByte) {
+            for (long[] sp : spans) {
+                if (sp[1] <= fromByte) continue;
+                if (sp[0] <= fromByte || (sp[0] - fromByte) <= 131_072L) return sp[1];
+                break;
+            }
+            return fromByte;
+        }
+    }
+
     private static native String nativeVersion();
     private static native String nativeFoldText(String input);
     private static native float nativeRubberBand(float offset, float maxRange);
@@ -1525,4 +1893,13 @@ public final class TubeTubeRustBridge {
     private static native boolean nativeSettingsIndexBuild(byte[] rawPacked, int[] dedupKeyIds, int uniqueKeyCount);
     private static native int[] nativeSettingsIndexQuery(String query, int maxResults);
     private static native void nativeSettingsIndexClear();
+    private static native long[] nativeParseStreamUrl(String uri);
+    private static native String nativeCanonicalStreamCacheKey(String videoId, String uri);
+    private static native long nativeStreamCacheBeginVideo(String videoId);
+    private static native long nativeStreamCacheClear();
+    private static native long nativeStreamCacheRecordSpan(long generation, boolean isAudio, int itag, long start, long end, long clen, long durMs);
+    private static native int nativeStreamCacheIngestSidx(long generation, boolean isAudio, int itag, long baseOffset, byte[] bytes);
+    private static native long[] nativeStreamCachePlanPrefetch(long generation, boolean isAudio, int itag, long cursorByte, long maxAheadBytes, long chunkBytes, long totalBudgetBytes);
+    private static native long nativeStreamCacheDiskBufferedMs(long generation, long exoPosMs, long exoBufferedMs, long durationMs, long exoVideoByteEnd);
+    private static native long[] nativeStreamCacheStats(long generation, long exoVideoByteEnd);
 }

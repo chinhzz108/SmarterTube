@@ -1,0 +1,989 @@
+//! Off-heap Single-Video Disk-Ring Stream Cache Index, URL Parser & ISO BMFF `sidx` Locator.
+//!
+//! Designed for TubeTube's 2-tier RAM + Flash playback architecture:
+//! - Keeps ExoPlayer's Java heap RAM tiny (~12-16 MB) while prefetching 3-10+ minutes ahead
+//!   for 1080p/1440p VODs directly onto internal Flash (`SimpleCache`).
+//! - Zero-regex byte scanning of YouTube `/videoplayback` URLs for `itag`, `clen`, `dur`, `mime`.
+//! - Coalesced byte-range interval tracker (`< 8 KB` native RAM) bound strictly to one active
+//!   video generation (`generation: i64`) so switching videos or leaving the app cancels stale
+//!   prefetches instantaneously.
+//! - Zero-alloc ISO BMFF `sidx` box parser for exact MP4 segment byte-to-timestamp mapping,
+//!   with smooth monotonic anchor+residual projection fallback for WebM (VP9/Opus).
+
+use std::sync::{Mutex, OnceLock};
+
+use crate::fnv1a_64;
+
+const MAX_SIDX_ENTRIES: usize = 16_384;
+const MAX_SPANS_PER_TRACK: usize = 4_096;
+
+/// Parsed metadata extracted from a YouTube `/videoplayback` stream URI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ParsedStreamUrl {
+    pub is_cacheable_vod: bool,
+    pub itag: i32,
+    pub clen: i64,
+    pub dur_ms: i64,
+    pub is_audio: bool,
+    pub has_explicit_range: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidxEntry {
+    pub byte_end: u64,
+    pub time_end_ms: u64,
+}
+
+#[derive(Debug, Default)]
+struct TrackState {
+    itag: i32,
+    clen: u64,
+    dur_ms: u64,
+    /// Sorted, non-overlapping, coalesced byte intervals `[start, end)`.
+    spans: Vec<(u64, u64)>,
+    total_bytes: u64,
+    /// Optional exact MP4 `sidx` byte_end -> time_end_ms mapping.
+    sidx: Vec<SidxEntry>,
+}
+
+impl TrackState {
+    fn reset(&mut self, new_itag: i32) {
+        self.itag = new_itag;
+        self.clen = 0;
+        self.dur_ms = 0;
+        self.spans.clear();
+        self.total_bytes = 0;
+        self.sidx.clear();
+    }
+
+    fn record_span(&mut self, start: u64, end: u64) {
+        if end <= start {
+            return;
+        }
+        // Fast path: appending at or past the tail (common sequential prefetch case).
+        if let Some(last) = self.spans.last_mut() {
+            if start >= last.0 && start <= last.1 {
+                if end > last.1 {
+                    self.total_bytes += end - last.1;
+                    last.1 = end;
+                }
+                return;
+            }
+            if start > last.1 {
+                if self.spans.len() < MAX_SPANS_PER_TRACK {
+                    self.spans.push((start, end));
+                    self.total_bytes += end - start;
+                }
+                return;
+            }
+        }
+
+        // General sorted interval insertion + coalescing.
+        let idx = self.spans.partition_point(|&(s, _)| s < start);
+        self.spans.insert(idx, (start, end));
+
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(self.spans.len());
+        let mut total = 0u64;
+        for &(s, e) in &self.spans {
+            if let Some(prev) = merged.last_mut() {
+                if s <= prev.1 {
+                    if e > prev.1 {
+                        total += e - prev.1;
+                        prev.1 = e;
+                    }
+                    continue;
+                }
+            }
+            if merged.len() < MAX_SPANS_PER_TRACK {
+                merged.push((s, e));
+                total += e - s;
+            }
+        }
+        self.spans = merged;
+        self.total_bytes = total;
+    }
+
+    /// Returns the end byte offset of the contiguous cached region starting at (or covering) `from_byte`.
+    /// If `from_byte` lies just slightly ahead of the end of a span (within 256 KiB alignment),
+    /// or inside a span, returns the span's end; otherwise returns `from_byte`.
+    fn contiguous_end_from(&self, from_byte: u64) -> u64 {
+        if self.spans.is_empty() {
+            return from_byte;
+        }
+        // Binary search for the first span with `end > from_byte`.
+        let idx = self.spans.partition_point(|&(_, e)| e <= from_byte);
+        if idx < self.spans.len() {
+            let (s, e) = self.spans[idx];
+            // Tolerance: ExoPlayer's read head may sit a few KB before the first prefetched chunk
+            // boundary (e.g., init/index or next segment alignment). Treat gaps <= 128 KiB as contiguous
+            // only if a span begins right at or immediately after `from_byte`.
+            if s <= from_byte {
+                return e;
+            }
+            if s.saturating_sub(from_byte) <= 131_072 {
+                return e;
+            }
+        }
+        from_byte
+    }
+
+    /// Counts cached bytes strictly within `[from_byte .. window_end)`.
+    fn cached_bytes_in_window(&self, from_byte: u64, window_end: u64) -> u64 {
+        if window_end <= from_byte || self.spans.is_empty() {
+            return 0;
+        }
+        let mut sum = 0u64;
+        let idx = self.spans.partition_point(|&(_, e)| e <= from_byte);
+        for &(s, e) in &self.spans[idx..] {
+            if s >= window_end {
+                break;
+            }
+            let lo = s.max(from_byte);
+            let hi = e.min(window_end);
+            if hi > lo {
+                sum += hi - lo;
+            }
+        }
+        sum
+    }
+
+    /// Finds the first uncached byte gap `[gap_start, gap_end)` inside `[from_byte .. window_end)`.
+    fn first_gap(&self, from_byte: u64, window_end: u64) -> Option<(u64, u64)> {
+        if window_end <= from_byte {
+            return None;
+        }
+        let mut cursor = from_byte;
+        let idx = self.spans.partition_point(|&(_, e)| e <= cursor);
+        for &(s, e) in &self.spans[idx..] {
+            if s >= window_end {
+                break;
+            }
+            if s > cursor {
+                return Some((cursor, s.min(window_end)));
+            }
+            if e > cursor {
+                cursor = e;
+                if cursor >= window_end {
+                    return None;
+                }
+            }
+        }
+        if cursor < window_end {
+            Some((cursor, window_end))
+        } else {
+            None
+        }
+    }
+
+    fn lookup_sidx_time_ms(&self, byte_end: u64) -> Option<u64> {
+        if self.sidx.is_empty() {
+            return None;
+        }
+        // Find the last segment whose `byte_end <= byte_end` (guaranteed fully cached!).
+        let idx = self.sidx.partition_point(|entry| entry.byte_end <= byte_end);
+        if idx == 0 {
+            return Some(0);
+        }
+        Some(self.sidx[idx - 1].time_end_ms)
+    }
+}
+
+pub struct StreamSpanTracker {
+    generation: i64,
+    video_id: String,
+    video: TrackState,
+    audio: TrackState,
+}
+
+impl StreamSpanTracker {
+    pub fn new() -> Self {
+        Self {
+            generation: 0,
+            video_id: String::new(),
+            video: TrackState::default(),
+            audio: TrackState::default(),
+        }
+    }
+
+    pub fn begin_video(&mut self, video_id: &str) -> i64 {
+        self.generation = self.generation.wrapping_add(1).max(1);
+        self.video_id.clear();
+        self.video_id.push_str(video_id);
+        self.video.reset(0);
+        self.audio.reset(0);
+        self.generation
+    }
+
+    pub fn clear(&mut self) -> i64 {
+        self.generation = self.generation.wrapping_add(1).max(1);
+        self.video_id.clear();
+        self.video.reset(0);
+        self.audio.reset(0);
+        self.generation
+    }
+
+    pub fn record_span(
+        &mut self,
+        generation: i64,
+        is_audio: bool,
+        itag: i32,
+        start: u64,
+        end: u64,
+        clen: u64,
+        dur_ms: u64,
+    ) -> i64 {
+        if generation != self.generation || itag <= 0 {
+            return -1;
+        }
+        let track = if is_audio { &mut self.audio } else { &mut self.video };
+        if track.itag != itag {
+            track.reset(itag);
+        }
+        if clen > 0 {
+            track.clen = clen;
+        }
+        if dur_ms > 0 {
+            track.dur_ms = dur_ms;
+        }
+        track.record_span(start, end);
+        (self.video.total_bytes + self.audio.total_bytes) as i64
+    }
+
+    pub fn ingest_sidx(
+        &mut self,
+        generation: i64,
+        is_audio: bool,
+        itag: i32,
+        base_offset: u64,
+        bytes: &[u8],
+    ) -> i32 {
+        if generation != self.generation || itag <= 0 || bytes.len() < 32 {
+            return 0;
+        }
+        let entries = parse_sidx_bytes(bytes, base_offset);
+        if entries.is_empty() {
+            return 0;
+        }
+        let track = if is_audio { &mut self.audio } else { &mut self.video };
+        if track.itag != itag {
+            track.reset(itag);
+        }
+        let count = entries.len() as i32;
+        track.sidx = entries;
+        count
+    }
+
+    pub fn plan_next_prefetch(
+        &self,
+        generation: i64,
+        is_audio: bool,
+        itag: i32,
+        cursor_byte: u64,
+        max_ahead_bytes: u64,
+        chunk_bytes: u64,
+        total_budget_bytes: u64,
+    ) -> [i64; 2] {
+        if generation != self.generation
+            || itag <= 0
+            || max_ahead_bytes == 0
+            || chunk_bytes == 0
+            || total_budget_bytes == 0
+        {
+            return [-1, 0];
+        }
+        let track = if is_audio { &self.audio } else { &self.video };
+        if track.itag != itag || track.clen == 0 || cursor_byte >= track.clen {
+            return [-1, 0];
+        }
+        let window_end = cursor_byte.saturating_add(max_ahead_bytes).min(track.clen);
+        // Sliding forward window budget: only count bytes cached AHEAD of `cursor_byte` so
+        // long 1h+ 1440p videos keep sliding the Flash ring buffer forward as playback advances
+        // while SimpleCache's LRU evictor automatically drops old behind-the-playhead fragments.
+        let cached_ahead = track.cached_bytes_in_window(cursor_byte, window_end);
+        if cached_ahead >= total_budget_bytes {
+            return [-1, 0];
+        }
+        let remaining_budget = total_budget_bytes - cached_ahead;
+        let (gap_start, gap_end) = match track.first_gap(cursor_byte, window_end) {
+            Some(g) => g,
+            None => return [-1, 0],
+        };
+        let len = (gap_end - gap_start).min(chunk_bytes).min(remaining_budget);
+        if len == 0 {
+            return [-1, 0];
+        }
+        [gap_start as i64, len as i64]
+    }
+
+    pub fn compute_disk_buffered_ms(
+        &self,
+        generation: i64,
+        exo_pos_ms: i64,
+        exo_buffered_ms: i64,
+        duration_ms: i64,
+        exo_video_byte_end: i64,
+    ) -> i64 {
+        let base_buf = exo_buffered_ms.max(exo_pos_ms).max(0);
+        if generation != self.generation || self.video.spans.is_empty() || exo_video_byte_end < 0 {
+            return base_buf;
+        }
+        let effective_dur = if duration_ms > 0 {
+            duration_ms as u64
+        } else {
+            self.video.dur_ms
+        };
+        if effective_dur == 0 {
+            return base_buf;
+        }
+        let exo_byte = exo_video_byte_end as u64;
+        let contig_end = self.video.contiguous_end_from(exo_byte);
+        if contig_end <= exo_byte {
+            return base_buf.min(effective_dur as i64);
+        }
+
+        // Exact MP4 `sidx` lookup when available.
+        let projected_ms: u64 = if let Some(sidx_ms) = self.video.lookup_sidx_time_ms(contig_end) {
+            if self.video.clen > 0 && contig_end >= self.video.clen {
+                effective_dur
+            } else {
+                sidx_ms
+            }
+        } else if self.video.clen > 0 {
+            // Smooth monotonic anchor + residual linear projection for WebM (VP9/Opus) or no-sidx streams.
+            if contig_end >= self.video.clen {
+                effective_dur
+            } else {
+                let anchor_ms = (base_buf as u64).min(effective_dur);
+                let rem_bytes = self.video.clen.saturating_sub(exo_byte);
+                let extra_bytes = contig_end.saturating_sub(exo_byte);
+                if rem_bytes == 0 {
+                    effective_dur
+                } else {
+                    let rem_ms = effective_dur.saturating_sub(anchor_ms);
+                    let extra_ms = ((extra_bytes as u128) * (rem_ms as u128) / (rem_bytes as u128)) as u64;
+                    anchor_ms.saturating_add(extra_ms)
+                }
+            }
+        } else {
+            base_buf as u64
+        };
+
+        let clamped = projected_ms.min(effective_dur) as i64;
+        clamped.max(base_buf).min(effective_dur as i64)
+    }
+
+    pub fn stats(&self, generation: i64, exo_video_byte_end: i64) -> [i64; 6] {
+        if generation != self.generation {
+            return [self.generation, 0, 0, 0, 0, 0];
+        }
+        let contig = if exo_video_byte_end >= 0 {
+            self.video.contiguous_end_from(exo_video_byte_end as u64)
+        } else {
+            0
+        };
+        [
+            self.generation,
+            (self.video.total_bytes + self.audio.total_bytes) as i64,
+            self.video.total_bytes as i64,
+            self.audio.total_bytes as i64,
+            contig as i64,
+            self.video.sidx.len() as i64,
+        ]
+    }
+}
+
+fn global_tracker() -> &'static Mutex<StreamSpanTracker> {
+    static TRACKER: OnceLock<Mutex<StreamSpanTracker>> = OnceLock::new();
+    TRACKER.get_or_init(|| Mutex::new(StreamSpanTracker::new()))
+}
+
+pub fn begin_video(video_id: &str) -> i64 {
+    match global_tracker().lock() {
+        Ok(mut t) => t.begin_video(video_id),
+        Err(e) => e.into_inner().begin_video(video_id),
+    }
+}
+
+pub fn clear_tracker() -> i64 {
+    match global_tracker().lock() {
+        Ok(mut t) => t.clear(),
+        Err(e) => e.into_inner().clear(),
+    }
+}
+
+pub fn record_span(
+    generation: i64,
+    is_audio: bool,
+    itag: i32,
+    start: u64,
+    end: u64,
+    clen: u64,
+    dur_ms: u64,
+) -> i64 {
+    match global_tracker().lock() {
+        Ok(mut t) => t.record_span(generation, is_audio, itag, start, end, clen, dur_ms),
+        Err(e) => e.into_inner().record_span(generation, is_audio, itag, start, end, clen, dur_ms),
+    }
+}
+
+pub fn ingest_sidx(
+    generation: i64,
+    is_audio: bool,
+    itag: i32,
+    base_offset: u64,
+    bytes: &[u8],
+) -> i32 {
+    match global_tracker().lock() {
+        Ok(mut t) => t.ingest_sidx(generation, is_audio, itag, base_offset, bytes),
+        Err(e) => e.into_inner().ingest_sidx(generation, is_audio, itag, base_offset, bytes),
+    }
+}
+
+pub fn plan_next_prefetch(
+    generation: i64,
+    is_audio: bool,
+    itag: i32,
+    cursor_byte: u64,
+    max_ahead_bytes: u64,
+    chunk_bytes: u64,
+    total_budget_bytes: u64,
+) -> [i64; 2] {
+    match global_tracker().lock() {
+        Ok(t) => t.plan_next_prefetch(
+            generation,
+            is_audio,
+            itag,
+            cursor_byte,
+            max_ahead_bytes,
+            chunk_bytes,
+            total_budget_bytes,
+        ),
+        Err(e) => e.into_inner().plan_next_prefetch(
+            generation,
+            is_audio,
+            itag,
+            cursor_byte,
+            max_ahead_bytes,
+            chunk_bytes,
+            total_budget_bytes,
+        ),
+    }
+}
+
+pub fn compute_disk_buffered_ms(
+    generation: i64,
+    exo_pos_ms: i64,
+    exo_buffered_ms: i64,
+    duration_ms: i64,
+    exo_video_byte_end: i64,
+) -> i64 {
+    match global_tracker().lock() {
+        Ok(t) => t.compute_disk_buffered_ms(
+            generation,
+            exo_pos_ms,
+            exo_buffered_ms,
+            duration_ms,
+            exo_video_byte_end,
+        ),
+        Err(e) => e.into_inner().compute_disk_buffered_ms(
+            generation,
+            exo_pos_ms,
+            exo_buffered_ms,
+            duration_ms,
+            exo_video_byte_end,
+        ),
+    }
+}
+
+pub fn tracker_stats(generation: i64, exo_video_byte_end: i64) -> [i64; 6] {
+    match global_tracker().lock() {
+        Ok(t) => t.stats(generation, exo_video_byte_end),
+        Err(e) => e.into_inner().stats(generation, exo_video_byte_end),
+    }
+}
+
+// ============================================================================
+// Zero-Regex YouTube `/videoplayback` URL Parser & Canonical Cache Key Builder
+// ============================================================================
+
+#[inline]
+fn is_known_audio_itag(itag: i32) -> bool {
+    matches!(
+        itag,
+        139 | 140 | 141 | 171 | 172 | 249 | 250 | 251 | 256 | 258 | 327 | 328 | 338 | 599 | 600
+    )
+}
+
+#[inline]
+fn parse_u64_ascii(s: &[u8]) -> Option<u64> {
+    if s.is_empty() {
+        return None;
+    }
+    let mut val = 0u64;
+    let mut digits = 0usize;
+    for &b in s {
+        if !b.is_ascii_digit() {
+            break;
+        }
+        val = val.checked_mul(10)?.checked_add((b - b'0') as u64)?;
+        digits += 1;
+    }
+    if digits == 0 {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+/// Parses decimal seconds like `"612.401"` or `"300"` directly into milliseconds without float rounding drift.
+fn parse_seconds_to_ms(s: &[u8]) -> Option<i64> {
+    if s.is_empty() {
+        return None;
+    }
+    let mut whole = 0u64;
+    let mut frac = 0u64;
+    let mut frac_scale = 1u64;
+    let mut seen_dot = false;
+    let mut digits = 0usize;
+    for &b in s {
+        if b == b'.' && !seen_dot {
+            seen_dot = true;
+            continue;
+        }
+        if !b.is_ascii_digit() {
+            break;
+        }
+        digits += 1;
+        let d = (b - b'0') as u64;
+        if !seen_dot {
+            whole = whole.checked_mul(10)?.checked_add(d)?;
+        } else if frac_scale < 1000 {
+            frac = frac * 10 + d;
+            frac_scale *= 10;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    let frac_ms = frac * (1000 / frac_scale);
+    let total = whole.checked_mul(1000)?.checked_add(frac_ms)?;
+    Some(total.min(i64::MAX as u64) as i64)
+}
+
+/// Extracts a parameter value from either `?key=val&...` or YouTube path form `/key/val/`.
+fn find_url_param<'a>(bytes: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let klen = key.len();
+    if bytes.len() <= klen + 1 {
+        return None;
+    }
+    // 1. Query string pass (`?key=val` or `&key=val`)
+    if let Some(qpos) = bytes.iter().position(|&b| b == b'?') {
+        let mut i = qpos + 1;
+        while i < bytes.len() {
+            let start = i;
+            let mut end = bytes.len();
+            let mut eq = None;
+            while i < bytes.len() {
+                if bytes[i] == b'&' || bytes[i] == b'#' {
+                    end = i;
+                    i += 1;
+                    break;
+                }
+                if bytes[i] == b'=' && eq.is_none() {
+                    eq = Some(i);
+                }
+                i += 1;
+            }
+            if let Some(eq_pos) = eq {
+                if eq_pos - start == klen && &bytes[start..eq_pos] == key {
+                    return Some(&bytes[eq_pos + 1..end]);
+                }
+            }
+        }
+    }
+    // 2. Path-segment fallback (`/key/val/`)
+    let path_end = bytes.iter().position(|&b| b == b'?').unwrap_or(bytes.len());
+    let path = &bytes[..path_end];
+    let mut i = 0usize;
+    while i < path.len() {
+        if path[i] == b'/' {
+            let seg_start = i + 1;
+            let seg_end = path[seg_start..]
+                .iter()
+                .position(|&b| b == b'/')
+                .map(|p| seg_start + p)
+                .unwrap_or(path.len());
+            if seg_end - seg_start == klen && &path[seg_start..seg_end] == key && seg_end < path.len() {
+                let val_start = seg_end + 1;
+                let val_end = path[val_start..]
+                    .iter()
+                    .position(|&b| b == b'/')
+                    .map(|p| val_start + p)
+                    .unwrap_or(path.len());
+                if val_end > val_start {
+                    return Some(&path[val_start..val_end]);
+                }
+            }
+            i = seg_end;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+pub fn parse_videoplayback_url(uri: &str) -> ParsedStreamUrl {
+    let bytes = uri.as_bytes();
+    if bytes.is_empty() || !contains_subslice(bytes, b"/videoplayback") {
+        return ParsedStreamUrl::default();
+    }
+    // Never disk-cache subtitles, playlists, manifests, or live sequence streams.
+    if contains_subslice(bytes, b"/api/timedtext")
+        || contains_subslice(bytes, b".m3u8")
+        || contains_subslice(bytes, b".mpd")
+    {
+        return ParsedStreamUrl::default();
+    }
+    let is_live_seq = find_url_param(bytes, b"sq").is_some()
+        || matches!(find_url_param(bytes, b"live"), Some(b"1"))
+        || matches!(find_url_param(bytes, b"source"), Some(b"yt_live_broadcast"));
+    if is_live_seq {
+        return ParsedStreamUrl::default();
+    }
+
+    let itag = find_url_param(bytes, b"itag")
+        .and_then(parse_u64_ascii)
+        .map(|v| v.min(i32::MAX as u64) as i32)
+        .unwrap_or(0);
+    let clen = find_url_param(bytes, b"clen")
+        .and_then(parse_u64_ascii)
+        .map(|v| v.min(i64::MAX as u64) as i64)
+        .unwrap_or(0);
+    let dur_ms = find_url_param(bytes, b"dur")
+        .and_then(parse_seconds_to_ms)
+        .unwrap_or(0);
+    let mime_is_audio = find_url_param(bytes, b"mime")
+        .map(|m| m.starts_with(b"audio%2F") || m.starts_with(b"audio%2f") || m.starts_with(b"audio/"))
+        .unwrap_or(false);
+    let is_audio = mime_is_audio || is_known_audio_itag(itag);
+    let has_explicit_range = find_url_param(bytes, b"range").is_some();
+
+    ParsedStreamUrl {
+        is_cacheable_vod: itag > 0,
+        itag,
+        clen,
+        dur_ms,
+        is_audio,
+        has_explicit_range,
+    }
+}
+
+/// Builds a stable single-video canonical `SimpleCache` key that ignores ephemeral CDN tokens
+/// (`rn`, `rbuf`, `cpn`, `expire`, `ip`) and avoids `exoplayer-amzn-2.10.6`'s
+/// `absoluteStreamPosition` cache-key bug.
+pub fn canonical_cache_key(video_id: &str, uri: &str) -> String {
+    let parsed = parse_videoplayback_url(uri);
+    if parsed.is_cacheable_vod && !video_id.is_empty() && parsed.itag > 0 {
+        if parsed.has_explicit_range {
+            if let Some(range) = find_url_param(uri.as_bytes(), b"range") {
+                if let Ok(rstr) = std::str::from_utf8(range) {
+                    return format!("v_{}_i_{}_r_{}", video_id, parsed.itag, rstr);
+                }
+            }
+        }
+        return format!("v_{}_i_{}", video_id, parsed.itag);
+    }
+    let h = fnv1a_64(uri.as_bytes());
+    if video_id.is_empty() {
+        format!("u_{:016x}", h)
+    } else {
+        format!("v_{}_u_{:016x}", video_id, h)
+    }
+}
+
+// ============================================================================
+// Zero-Alloc ISO BMFF `sidx` Box Parser (MP4 / AV1 / H.264 / AAC)
+// ============================================================================
+
+#[inline]
+fn read_be_u16(b: &[u8], off: usize) -> Option<u16> {
+    let s = b.get(off..off + 2)?;
+    Some(u16::from_be_bytes([s[0], s[1]]))
+}
+
+#[inline]
+fn read_be_u32(b: &[u8], off: usize) -> Option<u32> {
+    let s = b.get(off..off + 4)?;
+    Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+#[inline]
+fn read_be_u64(b: &[u8], off: usize) -> Option<u64> {
+    let s = b.get(off..off + 8)?;
+    Some(u64::from_be_bytes([
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+    ]))
+}
+
+/// Scans an MP4 initialization/index buffer (read starting at `base_offset` in the file) for a
+/// top-level ISO BMFF `sidx` box and extracts exact `(byte_end, time_end_ms)` segment entries.
+pub fn parse_sidx_bytes(data: &[u8], base_offset: u64) -> Vec<SidxEntry> {
+    let len = data.len();
+    if len < 32 {
+        return Vec::new();
+    }
+
+    // Walk top-level ISO BMFF boxes cleanly first; fall back to scanning for `sidx` tag.
+    let mut pos = 0usize;
+    let mut sidx_start = None;
+    let mut sidx_box_end_local = 0usize;
+    let mut sidx_header_size = 8usize;
+
+    while pos + 8 <= len {
+        let size32 = match read_be_u32(data, pos) {
+            Some(v) => v as usize,
+            None => break,
+        };
+        let box_type = &data[pos + 4..pos + 8];
+        let (box_size, hdr_size) = if size32 == 1 {
+            let size64 = match read_be_u64(data, pos + 8) {
+                Some(v) => v as usize,
+                None => break,
+            };
+            (size64, 16usize)
+        } else if size32 == 0 {
+            (len - pos, 8usize)
+        } else {
+            (size32, 8usize)
+        };
+        if box_size < hdr_size || pos + box_size > len {
+            break;
+        }
+        if box_type == b"sidx" {
+            sidx_start = Some(pos);
+            sidx_box_end_local = pos + box_size;
+            sidx_header_size = hdr_size;
+            break;
+        }
+        pos += box_size;
+    }
+
+    let box_pos = match sidx_start {
+        Some(p) => p,
+        None => return Vec::new(),
+    };
+
+    let mut cur = box_pos + sidx_header_size;
+    if cur + 12 > sidx_box_end_local {
+        return Vec::new();
+    }
+    let version = data[cur];
+    cur += 4; // version(1) + flags(3)
+    cur += 4; // reference_ID(4)
+    let timescale = match read_be_u32(data, cur) {
+        Some(t) if t > 0 => t as u64,
+        _ => return Vec::new(),
+    };
+    cur += 4;
+
+    let (earliest_pts, first_offset) = if version == 0 {
+        let ept = match read_be_u32(data, cur) {
+            Some(v) => v as u64,
+            None => return Vec::new(),
+        };
+        let fo = match read_be_u32(data, cur + 4) {
+            Some(v) => v as u64,
+            None => return Vec::new(),
+        };
+        cur += 8;
+        (ept, fo)
+    } else if version == 1 {
+        let ept = match read_be_u64(data, cur) {
+            Some(v) => v,
+            None => return Vec::new(),
+        };
+        let fo = match read_be_u64(data, cur + 8) {
+            Some(v) => v,
+            None => return Vec::new(),
+        };
+        cur += 16;
+        (ept, fo)
+    } else {
+        return Vec::new();
+    };
+
+    if cur + 4 > sidx_box_end_local {
+        return Vec::new();
+    }
+    cur += 2; // reserved(2)
+    let ref_count = match read_be_u16(data, cur) {
+        Some(c) => (c as usize).min(MAX_SIDX_ENTRIES),
+        None => return Vec::new(),
+    };
+    cur += 2;
+
+    if ref_count == 0 || cur + ref_count * 12 > sidx_box_end_local {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(ref_count);
+    let mut byte_cursor = base_offset
+        .saturating_add(sidx_box_end_local as u64)
+        .saturating_add(first_offset);
+    let mut time_ticks = earliest_pts;
+
+    for _ in 0..ref_count {
+        let ref_word = match read_be_u32(data, cur) {
+            Some(v) => v,
+            None => break,
+        };
+        let subseg_dur = match read_be_u32(data, cur + 4) {
+            Some(v) => v as u64,
+            None => break,
+        };
+        cur += 12; // ref_type+size(4), subseg_dur(4), sap_flags(4)
+        let ref_type = (ref_word >> 31) & 1;
+        let ref_size = (ref_word & 0x7FFF_FFFF) as u64;
+        byte_cursor = byte_cursor.saturating_add(ref_size);
+        if ref_type == 0 {
+            time_ticks = time_ticks.saturating_add(subseg_dur);
+            let time_end_ms = ((time_ticks as u128) * 1000u128 / (timescale as u128)) as u64;
+            out.push(SidxEntry {
+                byte_end: byte_cursor,
+                time_end_ms,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_youtube_videoplayback_query_and_path_urls() {
+        let vp9_1440p = "https://rr3---sn-8pxuuxa.googlevideo.com/videoplayback?expire=1796999999&ei=abc&itag=308&source=youtube&clen=482910440&dur=612.401&mime=video%2Fwebm&rn=4&rbuf=12000";
+        let p = parse_videoplayback_url(vp9_1440p);
+        assert!(p.is_cacheable_vod);
+        assert_eq!(p.itag, 308);
+        assert_eq!(p.clen, 482_910_440);
+        assert_eq!(p.dur_ms, 612_401);
+        assert!(!p.is_audio);
+        assert!(!p.has_explicit_range);
+        assert_eq!(canonical_cache_key("dQw4w9WgXcQ", vp9_1440p), "v_dQw4w9WgXcQ_i_308");
+
+        let opus = "https://rr3---sn-8pxuuxa.googlevideo.com/videoplayback?itag=251&clen=9821120&dur=612.4&mime=audio%2Fwebm";
+        let pa = parse_videoplayback_url(opus);
+        assert!(pa.is_cacheable_vod);
+        assert!(pa.is_audio);
+        assert_eq!(pa.itag, 251);
+        assert_eq!(pa.dur_ms, 612_400);
+
+        // Live & subtitles must NOT be cached
+        let live = "https://rr3.googlevideo.com/videoplayback?itag=303&source=yt_live_broadcast&sq=1234";
+        assert!(!parse_videoplayback_url(live).is_cacheable_vod);
+        let sub = "https://www.youtube.com/api/timedtext?v=abc&lang=vi";
+        assert!(!parse_videoplayback_url(sub).is_cacheable_vod);
+    }
+
+    #[test]
+    fn coalesces_spans_plans_gaps_and_enforces_budget() {
+        let mut tracker = StreamSpanTracker::new();
+        let gen = tracker.begin_video("vidA");
+        // Initial read [0..2MB]
+        tracker.record_span(gen, false, 303, 0, 2_000_000, 100_000_000, 200_000);
+        // Simulate an already-cached block further ahead [4MB..6MB]
+        tracker.record_span(gen, false, 303, 4_000_000, 6_000_000, 100_000_000, 200_000);
+
+        // First gap starting at 1MB must be [2MB..3MB] (clamped to 1MB chunk)
+        let plan1 = tracker.plan_next_prefetch(gen, false, 303, 1_000_000, 20_000_000, 1_000_000, 50_000_000);
+        assert_eq!(plan1, [2_000_000, 1_000_000]);
+
+        // Fill [2MB..4MB] -> merges into single contiguous [0..6MB] span!
+        tracker.record_span(gen, false, 303, 2_000_000, 4_000_000, 100_000_000, 200_000);
+        assert_eq!(tracker.video.spans.len(), 1);
+        assert_eq!(tracker.video.spans[0], (0, 6_000_000));
+
+        // Next gap skips cleanly past 6MB
+        let plan2 = tracker.plan_next_prefetch(gen, false, 303, 1_000_000, 20_000_000, 1_000_000, 50_000_000);
+        assert_eq!(plan2, [6_000_000, 1_000_000]);
+
+        // Budget enforcement (sliding ahead of cursor=1MB: 5MB already cached ahead [1MB..6MB]):
+        // Remaining budget ahead is only 250_000 bytes when total_budget_bytes = 5_250_000.
+        let plan3 = tracker.plan_next_prefetch(gen, false, 303, 1_000_000, 20_000_000, 1_000_000, 5_250_000);
+        assert_eq!(plan3, [6_000_000, 250_000]);
+
+        // Ahead budget exhausted (5MB ahead >= 5MB budget)
+        let plan4 = tracker.plan_next_prefetch(gen, false, 303, 1_000_000, 20_000_000, 1_000_000, 5_000_000);
+        assert_eq!(plan4, [-1, 0]);
+
+        // Sliding window: as playhead advances to 4MB, only 2MB [4MB..6MB] remain ahead -> resumes prefetching!
+        let plan5 = tracker.plan_next_prefetch(gen, false, 303, 4_000_000, 20_000_000, 1_000_000, 5_000_000);
+        assert_eq!(plan5, [6_000_000, 1_000_000]);
+    }
+
+    #[test]
+    fn switching_itag_or_video_resets_stale_spans() {
+        let mut tracker = StreamSpanTracker::new();
+        let gen1 = tracker.begin_video("vid1");
+        tracker.record_span(gen1, false, 136, 0, 10_000_000, 50_000_000, 100_000);
+        assert_eq!(tracker.video.total_bytes, 10_000_000);
+
+        // Quality upgrade 720p (136) -> 1440p60 (308) resets old video track spans cleanly
+        tracker.record_span(gen1, false, 308, 2_000_000, 3_000_000, 200_000_000, 100_000);
+        assert_eq!(tracker.video.itag, 308);
+        assert_eq!(tracker.video.total_bytes, 1_000_000);
+
+        // Video switch invalidates old generation
+        let gen2 = tracker.begin_video("vid2");
+        assert!(gen2 > gen1);
+        assert_eq!(tracker.record_span(gen1, false, 308, 0, 1000, 10_000, 10_000), -1);
+        assert_eq!(tracker.plan_next_prefetch(gen1, false, 308, 0, 10_000, 1000, 10_000), [-1, 0]);
+    }
+
+    #[test]
+    fn computes_anchor_residual_and_sidx_disk_buffered_ms() {
+        let mut tracker = StreamSpanTracker::new();
+        let gen = tracker.begin_video("vid_proj");
+        // 10-minute (600_000ms) 1440p60 video, 600 MB total (1 MB/s)
+        // ExoPlayer RAM buffer reached byte 20MB (20_000ms); disk prefetcher cached up to 320MB!
+        tracker.record_span(gen, false, 308, 0, 320_000_000, 600_000_000, 600_000);
+        let ms = tracker.compute_disk_buffered_ms(gen, 5_000, 20_000, 600_000, 20_000_000);
+        // 20_000 + (300/580) * 580_000 = 320_000 ms (5m20s!)
+        assert_eq!(ms, 320_000);
+
+        // Build a synthetic v0 ISO BMFF `sidx` box with 3 x 5s segments of 1_000_000 bytes each
+        let mut box_bytes = Vec::new();
+        // 8 header + 4 ver/flags + 4 refId + 4 timescale + 8 ept/firstOff + 4 res/count + 3*12 = 68 bytes
+        let box_size: u32 = 68;
+        box_bytes.extend_from_slice(&box_size.to_be_bytes());
+        box_bytes.extend_from_slice(b"sidx");
+        box_bytes.extend_from_slice(&0u32.to_be_bytes()); // v0
+        box_bytes.extend_from_slice(&1u32.to_be_bytes()); // refId
+        box_bytes.extend_from_slice(&1000u32.to_be_bytes()); // timescale = 1000 Hz
+        box_bytes.extend_from_slice(&0u32.to_be_bytes()); // earliest_pts = 0
+        box_bytes.extend_from_slice(&0u32.to_be_bytes()); // first_offset = 0
+        box_bytes.extend_from_slice(&0u16.to_be_bytes()); // reserved
+        box_bytes.extend_from_slice(&3u16.to_be_bytes()); // 3 refs
+        for _ in 0..3 {
+            box_bytes.extend_from_slice(&1_000_000u32.to_be_bytes()); // size = 1 MB
+            box_bytes.extend_from_slice(&5_000u32.to_be_bytes()); // dur = 5000 ms
+            box_bytes.extend_from_slice(&0u32.to_be_bytes()); // sap
+        }
+        let gen_mp4 = tracker.begin_video("vid_mp4");
+        tracker.record_span(gen_mp4, false, 137, 0, 2_500_068, 3_000_068, 15_000);
+        let parsed = tracker.ingest_sidx(gen_mp4, false, 137, 0, &box_bytes);
+        assert_eq!(parsed, 3);
+        // Contiguous byte 2_500_068 covers 2 full segments (ends at 2_000_068 -> 10_000 ms)
+        let exact_ms = tracker.compute_disk_buffered_ms(gen_mp4, 1_000, 5_000, 15_000, 1_000_068);
+        assert_eq!(exact_ms, 10_000);
+    }
+}
