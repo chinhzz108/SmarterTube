@@ -786,7 +786,7 @@ public final class TubeTubeRustBridge {
         if (!sNativeLoaded || titles == null || dedupKeyIds == null || titles.length != dedupKeyIds.length) {
             return false;
         }
-        byte[] raw = packSettingsRaw(titles, contexts, summaries, extras);
+        byte[] raw = packSettingsRaw(titles, contexts, summaries, extras, false);
         return nativeSettingsIndexBuild(raw, dedupKeyIds, Math.max(1, uniqueKeyCount));
     }
 
