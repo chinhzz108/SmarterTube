@@ -41,6 +41,31 @@ public class BackgroundAudioPolicyTest {
     }
 
     @Test
+    public void staysVideoReadyForInAppMiniPlayerAndDescriptionScreens() {
+        // Minimised to Mini-Player while TubeTube stays in foreground (browsing Home/Search):
+        // must NOT drop video track / TextureView, so expanding resumes instantly with zero reload!
+        assertFalse(BackgroundAudioPolicy.shouldEnterAudioOnly(
+                true, false, false, false, true, true, false, true));
+        // Opening opaque Description / Video Info / Channel / Queue while TubeTube stays foreground:
+        assertFalse(BackgroundAudioPolicy.shouldEnterAudioOnly(
+                true, false, false, false, false, true, false, true));
+        // Player engine MUST stay alive across in-app screens even if background audio setting is off:
+        assertTrue(BackgroundAudioPolicy.shouldKeepPlayerAliveOnStop(true, false, false, false, true));
+        // Finishing or leaving the app without background sound does NOT force-keep player alive:
+        assertFalse(BackgroundAudioPolicy.shouldKeepPlayerAliveOnStop(true, true, false, false, true));
+        assertFalse(BackgroundAudioPolicy.shouldKeepPlayerAliveOnStop(true, false, false, false, false));
+
+        // Leaving TubeTube completely (Home button / another app) -> enters 131 MB background MP3 mode!
+        assertTrue(BackgroundAudioPolicy.shouldEnterAudioOnly(
+                true, false, false, false, false, true, false, false));
+        assertTrue(BackgroundAudioPolicy.shouldEnterAudioOnly(
+                true, false, false, false, true, true, false, false));
+        // Locking the screen while app is foreground -> enters background MP3 mode!
+        assertTrue(BackgroundAudioPolicy.shouldEnterAudioOnly(
+                true, false, false, false, false, true, true, true));
+    }
+
+    @Test
     public void restoresVideoOnForegroundOrPipAndStaysAudioOnlyWhileMinimisedOrScreenOff() {
         // Returning to expanded visible player -> restore video immediately!
         assertTrue(BackgroundAudioPolicy.shouldRestoreVideo(true, true, false, false, false, false));

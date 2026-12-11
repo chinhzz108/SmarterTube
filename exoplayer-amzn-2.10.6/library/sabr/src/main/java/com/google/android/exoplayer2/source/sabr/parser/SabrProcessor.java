@@ -640,7 +640,7 @@ public class SabrProcessor {
                 "This may cause issues with playback.");
 
         sabrContextUpdates.put(sabrCtxUpdate.getType(), sabrCtxUpdate);
-        if (sabrCtxUpdate.hasSendByDefault()) {
+        if (sabrCtxUpdate.hasSendByDefault() && sabrCtxUpdate.getSendByDefault()) {
             sabrContextsToSend.add(sabrCtxUpdate.getType());
         }
         Log.d(TAG, "Registered SabrContextUpdate %s", sabrCtxUpdate);
@@ -655,17 +655,16 @@ public class SabrProcessor {
         }
 
         for (int stopType : sabrCtxSendingPolicy.getStopPolicyList()) {
-            if (!sabrContextsToSend.contains(stopType)) {
+            if (sabrContextsToSend.contains(stopType)) {
                 Log.d(TAG, "Server requested to disable SABR Context Update for type %s", stopType);
                 sabrContextsToSend.remove(stopType);
             }
         }
 
         for (int discardType : sabrCtxSendingPolicy.getDiscardPolicyList()) {
-            if (!sabrContextsToSend.contains(discardType)) {
-                Log.d(TAG, "Server requested to discard SABR Context Update for type %s", discardType);
-                sabrContextUpdates.remove(discardType);
-            }
+            Log.d(TAG, "Server requested to discard SABR Context Update for type %s", discardType);
+            sabrContextsToSend.remove(discardType);
+            sabrContextUpdates.remove(discardType);
         }
     }
 

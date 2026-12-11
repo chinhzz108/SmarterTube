@@ -71,6 +71,7 @@ import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SheetDragDismissHelper;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SwipePhysicsPolicy;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.TextLinks;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.MobileSettingsActivity;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.main.MobileApplication;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobilePlayerStylePrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileShortsPrefs;
 import com.liskovsoft.smartyoutubetv2.tv.R;
@@ -333,14 +334,45 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         }
     });
 
+    private final Runnable mAppBackgroundCallback = this::onAppEnteredBackground;
+
+    @Override
+    public void onCreate(android.os.Bundle savedInstanceState) {
+        healDisabledVideoFormatPref();
+        resetPersistedVideoScaleForFreshSession();
+        super.onCreate(savedInstanceState);
+    }
+
     @Override
     public void onStart() {
         healDisabledVideoFormatPref();
-        resetPersistedVideoScaleForFreshSession();
         super.onStart();
+        MobileApplication.setAppBackgroundListener(mAppBackgroundCallback);
         mNetworkResume.start();
         exitBackgroundAudioOnlyIfVisible("onStart");
         SingleVideoDiskCache.onPlayerForegroundChanged(!mBackgroundAudioOnly && !MiniPlayerState.isMinimised(), "onStart");
+    }
+
+    /**
+     * Invoked by {@link MobileApplication} the instant ALL TubeTube activities stop (user pressed
+     * Home, switched apps, or locked the screen). Never fires during in-app Mini-Player browsing
+     * or Description/Comments/Channel/Settings screens, keeping return playback 0ms instant!
+     */
+    private void onAppEnteredBackground() {
+        Activity act = getActivity();
+        boolean inPip = isInPIPMode();
+        boolean finishing = act == null || act.isFinishing();
+        boolean changingConfig = act != null && act.isChangingConfigurations();
+        boolean screenOff = act != null && Utils.isHardScreenOff(act);
+        if (BackgroundAudioPolicy.shouldEnterAudioOnly(
+                isEngineInitialized(), inPip, finishing, changingConfig,
+                MiniPlayerState.isMinimised(), true, screenOff, false)) {
+            enterBackgroundAudioOnly(MiniPlayerState.isMinimised()
+                    ? "mini_player_bg" : (screenOff ? "screen_off" : "background_home"));
+        } else if (!inPip && !MiniPlayerState.isMinimised() && !isEngineBlocked() && isEngineInitialized()) {
+            // App left foreground with background audio disabled/paused: release idle engine cleanly.
+            super.maybeReleasePlayer();
+        }
     }
 
     /**
@@ -445,6 +477,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     void onQualityModeChanged(boolean autoMode) {
         mAdaptiveQuality.onQualityModeChanged(autoMode);
+    }
+
+    FormatItem resolveInitialAutoFormat() {
+        Context ctx = getContext();
+        return ctx != null ? mAdaptiveQuality.resolveInitialAutoPreset(ctx) : null;
     }
 
     // Cached single-pass Rust NEON description scan result to avoid scanning 3x per metadata load.
@@ -656,6 +693,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     @Override
     public void onDestroy() {
         // Not onStop: background audio / mini-player must keep recovering while stopped.
+        MobileApplication.setAppBackgroundListener(null);
         mAdaptiveQuality.stop();
         Activity act = getActivity();
         if (act == null || !act.isChangingConfigurations()) {
@@ -790,15 +828,22 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     }
 
     /**
-     * Mini-player (#96): never release the engine while the player is minimised, whatever the
-     * block flag says (the flag is cleared by several unrelated resume paths).
+     * Keep ExoPlayer alive across in-app transitions (Mini-Player browsing Home, Description /
+     * Video Info, Comments, Channel, Settings) so returning never destroys & reloads the video!
      */
     @Override
     public void maybeReleasePlayer() {
+        Activity act = getActivity();
         boolean minimised = MiniPlayerState.isMinimised();
+        boolean appForeground = MobileApplication.isAppInForeground();
+        boolean finishing = act == null || act.isFinishing();
+        boolean changingConfig = act != null && act.isChangingConfigurations();
+        boolean keepAlive = BackgroundAudioPolicy.shouldKeepPlayerAliveOnStop(
+                minimised, appForeground, finishing, changingConfig);
         android.util.Log.d("MiniPlayer", "maybeReleasePlayer(): minimised=" + minimised
-                + " blocked=" + isEngineBlocked() + (minimised ? " -> kept" : ""));
-        if (minimised) {
+                + " appFg=" + appForeground + " blocked=" + isEngineBlocked()
+                + (keepAlive ? " -> kept" : ""));
+        if (keepAlive) {
             return;
         }
         super.maybeReleasePlayer();
@@ -821,6 +866,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (mProfileSheetDrag != null) mProfileSheetDrag.cancel();
         if (mPlaylistSheetDrag != null) mPlaylistSheetDrag.cancel();
         mStripDownInVideo = false;
+        mStripDownInHeader = false;
         mStripAllowUp = false;
         mStripDragging = false;
         mStripDragDir = 0;
@@ -841,11 +887,14 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         boolean finishing = act == null || act.isFinishing();
         boolean changingConfig = act != null && act.isChangingConfigurations();
         boolean screenOff = act != null && Utils.isHardScreenOff(act);
+        boolean appInForeground = MobileApplication.isAppInForeground();
+        // While TubeTube itself stays in foreground (Mini-Player, Description/Video Info, Comments,
+        // Channel, Settings), NEVER drop video track or detach TextureView. Full app backgrounding
+        // triggers enterBackgroundAudioOnly via MobileApplication's mAppBackgroundCallback.
         if (BackgroundAudioPolicy.shouldEnterAudioOnly(
                 isEngineInitialized(), inPip, finishing, changingConfig,
-                MiniPlayerState.isMinimised(), true, screenOff)) {
-            enterBackgroundAudioOnly(MiniPlayerState.isMinimised()
-                    ? "mini_player" : (screenOff ? "screen_off" : "background_home"));
+                MiniPlayerState.isMinimised(), true, screenOff, appInForeground)) {
+            enterBackgroundAudioOnly(screenOff ? "screen_off" : "background_home");
         }
     }
 
@@ -1041,6 +1090,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (mHoldSpeed != null) mHoldSpeed.release();
         resetPinchZoom();
         mStripDownInVideo = false;
+        mStripDownInHeader = false;
         mStripAllowUp = false;
         mStripDragging = false;
         mStripDragDir = 0;
@@ -1291,7 +1341,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         }
         mVideoWidth = 0; // new video: size unknown until its first frame size arrives
         mVideoHeight = 0;
+        boolean wasUprightFs = mUprightFullscreen;
         mUprightFullscreen = false;
+        if (wasUprightFs && getActivity() instanceof MobilePlaybackActivity) {
+            ((MobilePlaybackActivity) getActivity()).reapplyFullscreen();
+        }
 
         // Every newly opened video starts in crisp default Original/Fit — never inheriting
         // Fill screen, pinch-zoom, stretch, or custom aspect ratio from the previous video.
@@ -1948,7 +2002,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             if (mSwipe.isActive()) {
                 return mSwipe.handle(event, this::replayTouch);
             }
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && swipeCanStart(event, playerView)) {
+            boolean swipeSettingAllowed = mSwipeEnabled && (mStyle.isModern() || !isSuggestionsShown());
+            if (swipeSettingAllowed
+                    && event.getActionMasked() == MotionEvent.ACTION_DOWN
+                    && swipeCanStart(event, playerView)) {
                 boolean fullscreen = mLayoutState == 0;
                 boolean volumeAllowed = fullscreen && mSwipeEnabled;
                 boolean brightnessAllowed = fullscreen && mSwipeEnabled
@@ -1991,6 +2048,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private float mStripDownY;
     private float mStripOriginY;
     private boolean mStripDownInVideo;
+    private boolean mStripDownInHeader;
     private boolean mStripAllowUp;
     private boolean mStripDragging;
     private int mStripDragDir; // +1 = down (minimize), -1 = up (fullscreen)
@@ -2074,6 +2132,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 boolean inHeader = !isInPipMode() && !inVideo && hitsPortraitHeader(activity, mStripDownX, mStripDownY);
 
                 mStripDownInVideo = (inVideo && !onSeekBar) || inHeader;
+                mStripDownInHeader = inHeader;
                 mStripAllowUp = inVideo && !onSeekBar && mStyle.isModern();
                 if (mStripDownInVideo) {
                     mStripVelocity = VelocityTracker.obtain();
@@ -2098,7 +2157,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                         mStripDownInVideo = false;
                         return false;
                     }
-                    if (dy > slop && dy > Math.abs(dx) * 0.75f) {
+                    // On Title/Info/Channel header require a more deliberate downward pull (2.2x slop)
+                    // so tapping Title/Description never trips interactive minimize or translucency.
+                    float downSlop = mStripDownInHeader ? (slop * 2.2f) : slop;
+                    float slopeRatio = mStripDownInHeader ? 1.4f : 0.75f;
+                    if (dy > downSlop && dy > Math.abs(dx) * slopeRatio) {
                         mStripDragging = true;
                         mStripDragDir = 1;
                         mStripOriginY = event.getRawY();
@@ -2263,13 +2326,22 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         return mLayoutState == 0 && !isInPipMode();
     }
 
+    @Override
+    public void setResizeMode(int resizeMode) {
+        super.setResizeMode(resizeMode);
+        mFillScreen = resizeMode == com.google.android.exoplayer2.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM;
+        if (mModernChrome != null) {
+            mModernChrome.update();
+        }
+    }
+
     boolean isFillScreen() {
         return mFillScreen;
     }
 
     void toggleFillScreen() {
         mFillScreen = !mFillScreen;
-        applyFillResizeMode();
+        applyFillResizeMode(true);
         if (mPinch != null) {
             mPinch.showStatus(getString(mFillScreen ? R.string.mobile_zoom_fill : R.string.mobile_zoom_fit));
         }
@@ -2278,13 +2350,17 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private void resetFillScreen() {
         if (mFillScreen) {
             mFillScreen = false;
-            applyFillResizeMode();
+            applyFillResizeMode(true);
         }
     }
 
-    private void applyFillResizeMode() {
+    private void applyFillResizeMode(boolean resetPinchGesture) {
         if (mPinch != null) {
-            mPinch.reset(false);
+            if (resetPinchGesture) {
+                mPinch.reset(false);
+            } else {
+                mPinch.resetTransformOnly();
+            }
         }
         super.setZoomPercents(-1);
         setResize(mFillScreen
@@ -2342,7 +2418,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
         @Override
         public void exitFillScreenFromPinch() {
-            resetFillScreen();
+            if (mFillScreen) {
+                mFillScreen = false;
+                // Keep PinchZoom's active gesture & unfilled guard intact until fingers lift.
+                applyFillResizeMode(false);
+            }
             if (mModernChrome != null) {
                 mModernChrome.update();
             }
@@ -2360,7 +2440,14 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private boolean replayTouch(MotionEvent event) {
         mReplayingTouch = true;
         try {
-            return interceptPlayerTouch(event);
+            boolean handled = interceptPlayerTouch(event);
+            if (!handled && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                Activity act = getActivity();
+                if (act != null) {
+                    act.getWindow().superDispatchTouchEvent(event);
+                }
+            }
+            return handled;
         } finally {
             mReplayingTouch = false;
         }
@@ -2443,7 +2530,8 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 boolean exitCandidate = mOverlaySwipeExitCandidate;
                 mOverlaySwipeExitCandidate = false;
                 boolean tap = mOverlayTapCandidate
-                        && android.os.SystemClock.uptimeMillis() - mTouchDownTime < 350;
+                        && (event.getEventTime() - event.getDownTime()) < 350L
+                        && Math.hypot(dx, dy) < mDragThresholdPx;
                 mOverlayTapCandidate = false;
                 if (playerView.getScaleX() != 1f) {
                     playerView.animate().scaleX(1f).scaleY(1f).setDuration(170)
@@ -2666,8 +2754,12 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         // Strip mode now also covers Shorts: the player becomes a top-aligned aspect-ratio strip
         // instead of a vertically-centered full-screen surface. Regular videos get a 16:9 strip with
         // the up-next panel below; a Short gets a 9:16 strip with the Shorts info bar + action rail.
+        boolean prevUprightFs = mUprightFullscreen;
         mUprightFullscreen = VerticalFullscreenPolicy.stillValid(mUprightFullscreen, portrait, isShorts,
                 isVideoVertical());
+        if (prevUprightFs && !mUprightFullscreen && getActivity() instanceof MobilePlaybackActivity) {
+            ((MobilePlaybackActivity) getActivity()).reapplyFullscreen();
+        }
         boolean strip = portrait && !inPip && video != null && !mUprightFullscreen;
         boolean showPanel = strip && !isShorts;
         String ratio = isShorts ? "H,9:16" : "H,16:9";
@@ -2692,7 +2784,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         // A pinch / fill zoom (#85) belongs to fullscreen only; PIP and portrait strips show the full frame.
         if (layoutState != 0 || inPip) {
             resetPinchZoom();
-            resetFillScreen();
+            if (mFillScreen || getResizeMode() != com.google.android.exoplayer2.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+                mFillScreen = false;
+                applyFillResizeMode(true);
+            }
         }
         // #30: on a portrait screen wider than ~10:16 (tablets, foldables) a full-width 9:16 strip
         // is taller than the screen and the Short gets cropped. Fit it instead: size the strip from
@@ -3863,7 +3958,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         // Keep the Shorts button rows and strip decor (title/quality/date) hidden across glue
         // rebuilds (#50). Outside Shorts both are handled by the layout/overlay paths already.
         mGlobalLayoutListener = () -> {
-            anchorSeekBarToVideo();
+            if (!(mLayoutState == 1 && mStyle.isModern())) {
+                anchorSeekBarToVideo();
+            }
             updateExitFullscreenButton(); // the control row is inflated lazily and rebound by glue rebuilds
             if (mLayoutState != 2) return;
             applyShortsDocks();

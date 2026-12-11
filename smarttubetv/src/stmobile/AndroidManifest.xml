@@ -53,20 +53,25 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:largeHeap="false"
+        android:resizeableActivity="true"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         tools:replace="android:name,android:icon,android:roundIcon,android:largeHeap">
 
-        <!-- SplashActivity (launcher) is left as-is: it finishes itself right after
-             delegating, so its transient task is harmless. The splash THEME gives
-             a branded launch experience (Android-12 splash API on v31+, layered
-             window background pre-v31; see values-v31/themes.xml and values/themes.xml). -->
+        <!-- SplashActivity (launcher) shares the app's single task (singleTop, resizeable, unlocked
+             orientation) so launching TubeTube from a Gaming Sidebar / Freeform floating window or
+             Split-Screen keeps MobileBrowseActivity inside the floating window instead of breaking
+             out fullscreen into a separate task. The splash THEME gives a branded launch experience
+             (Android-12 splash API on v31+, layered window background pre-v31). -->
         <activity
             android:name="com.liskovsoft.smartyoutubetv2.tv.ui.main.SplashActivity"
-            android:screenOrientation="portrait"
+            android:launchMode="singleTop"
+            android:screenOrientation="unspecified"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
             android:theme="@style/Theme.SmarterTube.Splash"
             tools:node="merge"
-            tools:replace="android:screenOrientation,android:theme" />
+            tools:replace="android:launchMode,android:screenOrientation,android:theme,android:configChanges" />
         <activity
             android:name="com.liskovsoft.smartyoutubetv2.tv.ui.browse.BrowseActivity"
             android:screenOrientation="portrait"
@@ -239,6 +244,34 @@
             tools:node="remove" />
         <receiver
             android:name="com.liskovsoft.leanbackassistant.channels.UpdateChannelsReceiver"
+            tools:node="remove" />
+        <!-- Strip inherited TV-only exported shortcut launcher activities (singleInstance) -->
+        <activity
+            android:name="com.liskovsoft.smartyoutubetv2.tv.launchers.HomeLauncherActivity"
+            tools:node="remove" />
+        <activity
+            android:name="com.liskovsoft.smartyoutubetv2.tv.launchers.NewsLauncherActivity"
+            tools:node="remove" />
+        <activity
+            android:name="com.liskovsoft.smartyoutubetv2.tv.launchers.MusicLauncherActivity"
+            tools:node="remove" />
+        <activity
+            android:name="com.liskovsoft.smartyoutubetv2.tv.launchers.GamesLauncherActivity"
+            tools:node="remove" />
+        <activity
+            android:name="com.liskovsoft.smartyoutubetv2.tv.launchers.ChannelsLauncherActivity"
+            tools:node="remove" />
+        <activity
+            android:name="com.liskovsoft.smartyoutubetv2.tv.launchers.SubscriptionsLauncherActivity"
+            tools:node="remove" />
+        <activity
+            android:name="com.liskovsoft.smartyoutubetv2.tv.launchers.HistoryLauncherActivity"
+            tools:node="remove" />
+        <activity
+            android:name="com.liskovsoft.smartyoutubetv2.tv.launchers.PlaylistsLauncherActivity"
+            tools:node="remove" />
+        <activity
+            android:name="com.liskovsoft.smartyoutubetv2.tv.launchers.SearchLauncherActivity"
             tools:node="remove" />
 
         <!-- Media notification for the player's MediaSession (shade, lockscreen, media

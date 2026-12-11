@@ -58,6 +58,10 @@ public class UpdateInstallPolicyTest {
         assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("http://github.com/chinhzz108/SmarterTube/releases"));
         assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://evil.example.com/fake.apk"));
         assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://github.com.evil.com/fake.apk"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://github.com/attacker/FakeRepo/releases/download/v1/app.apk"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://api.github.com/repos/attacker/FakeRepo/releases"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://github.com/chinhzz108/SmarterTube/../attacker/app.apk"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://github.com/chinhzz108/SmarterTube/%2e%2e/attacker/app.apk"));
         assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://user@github.com/file.apk"));
         assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("file:///sdcard/evil.apk"));
         assertFalse(UpdateInstallPolicy.isTrustedGithubUrl(null));

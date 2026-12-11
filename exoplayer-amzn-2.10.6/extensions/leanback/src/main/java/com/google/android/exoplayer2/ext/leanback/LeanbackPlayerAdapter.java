@@ -140,8 +140,11 @@ public final class LeanbackPlayerAdapter extends PlayerAdapter implements Runnab
     maybeNotifyPreparedStateChanged(callback);
   }
 
+  private boolean progressUpdatingEnabled;
+
   @Override
   public void setProgressUpdatingEnabled(boolean enabled) {
+    progressUpdatingEnabled = enabled;
     handler.removeCallbacks(this);
     if (enabled) {
       handler.post(this);
@@ -152,7 +155,8 @@ public final class LeanbackPlayerAdapter extends PlayerAdapter implements Runnab
   public boolean isPlaying() {
     int playbackState = player.getPlaybackState();
     return playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED
-        && player.getPlayWhenReady();
+        && player.getPlayWhenReady()
+        && player.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE;
   }
 
   @Override
@@ -225,6 +229,10 @@ public final class LeanbackPlayerAdapter extends PlayerAdapter implements Runnab
     if (videoComponent != null) {
       videoComponent.setVideoSurface(surface);
     }
+    if (hasSurface && progressUpdatingEnabled) {
+      handler.removeCallbacks(this);
+      handler.post(this);
+    }
     maybeNotifyPreparedStateChanged(getCallback());
   }
 
@@ -276,6 +284,11 @@ public final class LeanbackPlayerAdapter extends PlayerAdapter implements Runnab
 
     @Override
     public void onPlayerStateChanged(boolean playWhenReady, int playbackState) {
+      notifyStateChanged();
+    }
+
+    @Override
+    public void onPlaybackSuppressionReasonChanged(int playbackSuppressionReason) {
       notifyStateChanged();
     }
 

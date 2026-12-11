@@ -8,6 +8,7 @@ use crate::json_scan::Scanner;
 
 const TTGH_MAGIC: &[u8; 4] = b"TTGH";
 const TTGH_VERSION: u8 = 1;
+const MAX_RELEASES: usize = 200;
 
 struct ReleaseRec {
     tag: String,
@@ -34,7 +35,7 @@ pub fn parse_github_releases_json(json: &[u8]) -> Vec<u8> {
         }
         if sc.peek() == Some(b'{') {
             if let Some(rec) = parse_release_obj(&mut sc) {
-                if !rec.tag.is_empty() {
+                if !rec.tag.is_empty() && releases.len() < MAX_RELEASES {
                     releases.push(rec);
                 }
             } else {
@@ -197,11 +198,18 @@ fn parse_asset_obj(sc: &mut Scanner<'_>, out: &mut Vec<(String, String)>) -> Opt
     }
 }
 
+fn clamp_utf8_len(s: &str, max_bytes: usize) -> usize {
+    let mut len = s.len().min(max_bytes);
+    while len > 0 && !s.is_char_boundary(len) {
+        len -= 1;
+    }
+    len
+}
+
 fn write_str16(out: &mut Vec<u8>, s: &str) {
-    let bytes = s.as_bytes();
-    let len = bytes.len().min(u16::MAX as usize);
+    let len = clamp_utf8_len(s, u16::MAX as usize);
     out.extend_from_slice(&(len as u16).to_le_bytes());
-    out.extend_from_slice(&bytes[..len]);
+    out.extend_from_slice(&s.as_bytes()[..len]);
 }
 
 fn write_opt_str16(out: &mut Vec<u8>, s: Option<&str>) {
@@ -218,10 +226,9 @@ fn write_opt_str32(out: &mut Vec<u8>, s: Option<&str>) {
     match s {
         Some(v) => {
             out.push(1);
-            let bytes = v.as_bytes();
-            let len = bytes.len().min(4 * 1024 * 1024);
+            let len = clamp_utf8_len(v, 4 * 1024 * 1024);
             out.extend_from_slice(&(len as u32).to_le_bytes());
-            out.extend_from_slice(&bytes[..len]);
+            out.extend_from_slice(&v.as_bytes()[..len]);
         }
         None => out.push(0),
     }

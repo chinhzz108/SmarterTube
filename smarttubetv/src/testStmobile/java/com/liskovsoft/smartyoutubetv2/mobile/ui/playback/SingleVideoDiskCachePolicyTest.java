@@ -105,6 +105,17 @@ public class SingleVideoDiskCachePolicyTest {
         assertEquals("v_abc123XYZ00_i_308", TubeTubeRustBridge.canonicalStreamCacheKey("abc123XYZ00", url1));
         assertEquals("v_abc123XYZ00_i_308", TubeTubeRustBridge.canonicalStreamCacheKey("abc123XYZ00", url2));
 
+        // Multi-language / dubbed audio streams sharing an itag but differing in xtags MUST NOT collide!
+        String audioEn = "https://rr1---sn.googlevideo.com/videoplayback?itag=251&clen=12000000&dur=600.0&mime=audio%2Fwebm&xtags=acont%3Doriginal%3Alang%3Den&rn=1";
+        String audioVi = "https://rr1---sn.googlevideo.com/videoplayback?itag=251&clen=12000000&dur=600.0&mime=audio%2Fwebm&xtags=acont%3Ddubbed%3Alang%3Dvi&rn=2";
+        String audioEn2 = "https://rr9---sn.googlevideo.com/videoplayback?itag=251&clen=12000000&dur=600.0&mime=audio%2Fwebm&xtags=acont%3Doriginal%3Alang%3Den&rn=8";
+        String keyEn = TubeTubeRustBridge.canonicalStreamCacheKey("abc123XYZ00", audioEn);
+        String keyVi = TubeTubeRustBridge.canonicalStreamCacheKey("abc123XYZ00", audioVi);
+        String keyEn2 = TubeTubeRustBridge.canonicalStreamCacheKey("abc123XYZ00", audioEn2);
+        assertEquals(keyEn, keyEn2);
+        assertFalse("Different xtags must yield distinct cache keys", keyEn.equals(keyVi));
+        assertTrue(keyEn.startsWith("v_abc123XYZ00_i_251_x_"));
+
         // Live & subtitle URLs rejected
         assertEquals(0L, TubeTubeRustBridge.parseStreamUrl("https://rr1.googlevideo.com/videoplayback?itag=303&sq=100")[0]);
         assertEquals(0L, TubeTubeRustBridge.parseStreamUrl("https://www.youtube.com/api/timedtext?v=abc")[0]);
@@ -114,6 +125,12 @@ public class SingleVideoDiskCachePolicyTest {
         TubeTubeRustBridge.streamCacheRecordSpan(gen, false, 308, 0L, 20L * MB, 600L * MB, 600_000L);
         long[] plan1 = TubeTubeRustBridge.streamCachePlanPrefetch(gen, false, 308, 10L * MB, 360L * MB, 1L * MB, 360L * MB);
         assertArrayEquals(new long[]{20L * MB, 1L * MB}, plan1);
+
+        // Simulate LRU eviction of [15 MB, 20 MB) -> removeSpan syncs tracker so planner re-fetches evicted gap!
+        TubeTubeRustBridge.streamCacheRemoveSpan(gen, false, 308, 15L * MB, 20L * MB);
+        long[] afterEvict = TubeTubeRustBridge.streamCachePlanPrefetch(gen, false, 308, 10L * MB, 360L * MB, 1L * MB, 360L * MB);
+        assertArrayEquals(new long[]{15L * MB, 1L * MB}, afterEvict);
+        TubeTubeRustBridge.streamCacheRecordSpan(gen, false, 308, 15L * MB, 20L * MB, 600L * MB, 600_000L);
 
         // Simulate 320 MB cached contiguously on Flash while ExoPlayer RAM cursor is at 20 MB (20s)
         TubeTubeRustBridge.streamCacheRecordSpan(gen, false, 308, 20L * MB, 320L * MB, 600L * MB, 600_000L);

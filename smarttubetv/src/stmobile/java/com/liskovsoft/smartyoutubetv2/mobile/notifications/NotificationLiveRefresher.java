@@ -70,6 +70,7 @@ public final class NotificationLiveRefresher {
             return;
         }
 
+        final long accountEpoch = MobileNotificationPrefs.currentAccountEpoch();
         final AtomicBoolean finished = new AtomicBoolean(false);
         final Disposable[] sub = new Disposable[1];
         final Runnable timeout = () -> {
@@ -96,7 +97,9 @@ public final class NotificationLiveRefresher {
                     sIo.execute(() -> {
                         boolean updated = false;
                         try {
-                            if (snapshot != null && !snapshot.isEmpty()) {
+                            if (accountEpoch != MobileNotificationPrefs.currentAccountEpoch()) {
+                                Log.d(TAG, "Account switched during live notification refresh - discarding");
+                            } else if (snapshot != null && !snapshot.isEmpty()) {
                                 List<Video> videos = new ArrayList<>();
                                 List<String> seenIds = new ArrayList<>();
                                 for (MediaItem item : snapshot) {
@@ -108,14 +111,16 @@ public final class NotificationLiveRefresher {
                                         videos.add(Video.from(item));
                                     }
                                 }
-                                if (!videos.isEmpty()) {
-                                    // Foreground refresh while viewing Notifications: preserve existing
-                                    // timestamps and don't re-light the unread dot.
-                                    updated = MobileNotificationPrefs.addToHistory(app, videos, false);
-                                }
-                                if (!seenIds.isEmpty()) {
-                                    LinkedHashSet<String> prevSeen = MobileNotificationPrefs.getSeenIds(app);
-                                    MobileNotificationPrefs.saveSeenIds(app, seenIds, prevSeen);
+                                if (accountEpoch == MobileNotificationPrefs.currentAccountEpoch()) {
+                                    if (!videos.isEmpty()) {
+                                        // Foreground refresh while viewing Notifications: preserve existing
+                                        // timestamps and don't re-light the unread dot.
+                                        updated = MobileNotificationPrefs.addToHistory(app, videos, false);
+                                    }
+                                    if (!seenIds.isEmpty()) {
+                                        LinkedHashSet<String> prevSeen = MobileNotificationPrefs.getSeenIds(app);
+                                        MobileNotificationPrefs.saveSeenIds(app, seenIds, prevSeen);
+                                    }
                                 }
                             }
                         } catch (Exception e) {

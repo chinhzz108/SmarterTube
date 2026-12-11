@@ -182,6 +182,43 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
     }
 
     /**
+     * Replaces cached/off-heap Video stubs with live network-hydrated Video instances (restoring
+     * {@code mediaItem} and {@code group} back-references for pagination & context menus) without
+     * firing {@code notifyDataSetChanged()}, eliminating thumbnail flicker on SWR refreshes.
+     */
+    public boolean replaceVideoRefsInPlace(List<Video> live) {
+        if (live == null || live.size() != mVideos.size()) {
+            return false;
+        }
+        for (int i = 0; i < live.size(); i++) {
+            Video cur = mVideos.get(i);
+            Video fresh = live.get(i);
+            if (cur == null || fresh == null) {
+                return false;
+            }
+            if (cur.videoId != null || fresh.videoId != null) {
+                if (cur.videoId == null || !cur.videoId.equals(fresh.videoId)) {
+                    return false;
+                }
+            } else if (!cur.equals(fresh)) {
+                return false;
+            }
+        }
+        for (int i = 0; i < live.size(); i++) {
+            mVideos.set(i, live.get(i));
+        }
+        return true;
+    }
+
+    private Video currentVideoFor(ViewHolder holder) {
+        int pos = holder.getAdapterPosition();
+        if (pos >= 0 && pos < mVideos.size()) {
+            return mVideos.get(pos);
+        }
+        return holder.boundVideo;
+    }
+
+    /**
      * Append a continuation's new tail with a range-insert instead of a full
      * {@code notifyDataSetChanged}. Used by shelves so a horizontally-scrolled row keeps
      * its scroll position when more items page in — a full reset (or re-setting the
@@ -279,21 +316,24 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         holder.thumbFrame.getLayoutParams().height = thumbHeight(viewType, mCardWidth);
         KakashiMotion.clipRounded(holder.thumbFrame, viewType == STYLE_SHORT ? 16f : 14f);
         holder.itemView.setOnClickListener(v -> {
-            if (mClick != null && holder.boundVideo != null) {
-                mClick.onVideo(holder.boundVideo);
+            Video current = currentVideoFor(holder);
+            if (mClick != null && current != null) {
+                mClick.onVideo(current);
             }
         });
         holder.itemView.setOnLongClickListener(v -> {
-            if (mLongClick != null && holder.boundVideo != null) {
-                mLongClick.onVideo(holder.boundVideo);
+            Video current = currentVideoFor(holder);
+            if (mLongClick != null && current != null) {
+                mLongClick.onVideo(current);
             }
             return true;
         });
         if (holder.more != null) {
             holder.more.setOnClickListener(v -> {
                 KakashiMotion.hapticTick(v);
-                if (mLongClick != null && holder.boundVideo != null) {
-                    mLongClick.onVideo(holder.boundVideo);
+                Video current = currentVideoFor(holder);
+                if (mLongClick != null && current != null) {
+                    mLongClick.onVideo(current);
                 }
             });
         }

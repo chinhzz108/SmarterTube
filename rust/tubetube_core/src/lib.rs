@@ -2581,8 +2581,10 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
                 return std::ptr::null_mut();
             }
         };
-        let indices = settings_index::settings_index_query(&q, max_results.max(0) as usize);
-        to_jint_array(&mut env, &indices)
+        match settings_index::settings_index_query(&q, max_results.max(0) as usize) {
+            Some(indices) => to_jint_array(&mut env, &indices),
+            None => std::ptr::null_mut(),
+        }
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -2601,8 +2603,17 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     _class: JClass,
     uri: JString,
 ) -> jlongArray {
+    if uri.is_null() {
+        return std::ptr::null_mut();
+    }
     let res = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-        let u: String = env.get_string(&uri).map(|s| s.into()).unwrap_or_default();
+        let u: String = match env.get_string(&uri) {
+            Ok(s) => s.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
         let p = stream_cache::parse_videoplayback_url(&u);
         let arr = [
             if p.is_cacheable_vod { 1i64 } else { 0i64 },
@@ -2611,12 +2622,7 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
             p.dur_ms,
             if p.is_audio { 1i64 } else { 0i64 },
         ];
-        if let Ok(jarr) = env.new_long_array(5) {
-            if env.set_long_array_region(&jarr, 0, &arr).is_ok() {
-                return jarr.into_raw();
-            }
-        }
-        std::ptr::null_mut()
+        to_jlong_array(&mut env, &arr)
     }));
     res.unwrap_or(std::ptr::null_mut())
 }
@@ -2632,17 +2638,33 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
         let vid: String = if video_id.is_null() {
             String::new()
         } else {
-            env.get_string(&video_id).map(|s| s.into()).unwrap_or_default()
+            match env.get_string(&video_id) {
+                Ok(s) => s.into(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    return std::ptr::null_mut();
+                }
+            }
         };
         let u: String = if uri.is_null() {
             String::new()
         } else {
-            env.get_string(&uri).map(|s| s.into()).unwrap_or_default()
+            match env.get_string(&uri) {
+                Ok(s) => s.into(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    return std::ptr::null_mut();
+                }
+            }
         };
         let key = stream_cache::canonical_cache_key(&vid, &u);
-        env.new_string(key)
-            .map(|s| s.into_raw())
-            .unwrap_or(std::ptr::null_mut())
+        match env.new_string(key) {
+            Ok(s) => s.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
     }));
     res.unwrap_or(std::ptr::null_mut())
 }
@@ -2657,7 +2679,13 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
         let vid: String = if video_id.is_null() {
             String::new()
         } else {
-            env.get_string(&video_id).map(|s| s.into()).unwrap_or_default()
+            match env.get_string(&video_id) {
+                Ok(s) => s.into(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    return 0;
+                }
+            }
         };
         stream_cache::begin_video(&vid)
     }));
@@ -2702,8 +2730,27 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeStreamCacheRemoveSpan(
+    _env: JNIEnv,
+    _class: JClass,
+    generation: jlong,
+    is_audio: jboolean,
+    itag: jint,
+    start: jlong,
+    end: jlong,
+) -> jlong {
+    if start < 0 || end <= start {
+        return -1;
+    }
+    let res = panic::catch_unwind(|| {
+        stream_cache::remove_span(generation, is_audio != 0, itag, start as u64, end as u64)
+    });
+    res.unwrap_or(-1)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeStreamCacheIngestSidx(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     generation: jlong,
     is_audio: jboolean,
@@ -2717,7 +2764,10 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     let res = panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let buf = match env.convert_byte_array(&bytes) {
             Ok(b) => b,
-            Err(_) => return 0,
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
         };
         stream_cache::ingest_sidx(generation, is_audio != 0, itag, base_offset as u64, &buf)
     }));
@@ -2726,7 +2776,7 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
 
 #[no_mangle]
 pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeStreamCachePlanPrefetch(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     generation: jlong,
     is_audio: jboolean,
@@ -2750,12 +2800,7 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
                 total_budget_bytes as u64,
             )
         };
-        if let Ok(jarr) = env.new_long_array(2) {
-            if env.set_long_array_region(&jarr, 0, &plan).is_ok() {
-                return jarr.into_raw();
-            }
-        }
-        std::ptr::null_mut()
+        to_jlong_array(&mut env, &plan)
     }));
     res.unwrap_or(std::ptr::null_mut())
 }
@@ -2784,19 +2829,14 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
 
 #[no_mangle]
 pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeStreamCacheStats(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     generation: jlong,
     exo_video_byte_end: jlong,
 ) -> jlongArray {
     let res = panic::catch_unwind(panic::AssertUnwindSafe(|| {
         let stats = stream_cache::tracker_stats(generation, exo_video_byte_end);
-        if let Ok(jarr) = env.new_long_array(6) {
-            if env.set_long_array_region(&jarr, 0, &stats).is_ok() {
-                return jarr.into_raw();
-            }
-        }
-        std::ptr::null_mut()
+        to_jlong_array(&mut env, &stats)
     }));
     res.unwrap_or(std::ptr::null_mut())
 }
@@ -2808,19 +2848,19 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     path: JString,
     expected_itag: jint,
 ) -> jlongArray {
+    if path.is_null() {
+        return std::ptr::null_mut();
+    }
     let res = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-        let p: String = if path.is_null() {
-            String::new()
-        } else {
-            env.get_string(&path).map(|s| s.into()).unwrap_or_default()
+        let p: String = match env.get_string(&path) {
+            Ok(s) => s.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
         };
         let meta = stream_cache::scan_ump_file(&p, expected_itag);
-        if let Ok(jarr) = env.new_long_array(9) {
-            if env.set_long_array_region(&jarr, 0, &meta).is_ok() {
-                return jarr.into_raw();
-            }
-        }
-        std::ptr::null_mut()
+        to_jlong_array(&mut env, &meta)
     }));
     res.unwrap_or(std::ptr::null_mut())
 }
@@ -3630,9 +3670,37 @@ mod tests {
             }
         }
         assert!(settings_index::settings_index_build(&packed, &[0, 1], 2));
-        assert_eq!(settings_index::settings_index_query("chat luong", 10), vec![0]);
-        assert_eq!(settings_index::settings_index_query("ban dem", 10), vec![1]);
+        assert_eq!(settings_index::settings_index_query("chat luong", 10), Some(vec![0]));
+        assert_eq!(settings_index::settings_index_query("ban dem", 10), Some(vec![1]));
         settings_index::settings_index_clear();
+        assert_eq!(settings_index::settings_index_query("chat luong", 10), None);
+        // Clamping extreme unique_key_count must not panic/OOM
+        assert!(settings_index::settings_index_build(&packed, &[0, 1], 10_000_000));
+        assert_eq!(settings_index::settings_index_query("chat luong", 10), Some(vec![0]));
+        settings_index::settings_index_clear();
+
+        // Escaped Vietnamese/emoji UTF-8 fast decoding & lone high surrogate handling in json_scan
+        let vi_json = "{\"msg\":\"Xin ch\\u00e0o Vi\\u1ec7t Nam \\\"tiếng Việt\\\" \\uD800\\u0041 🔥\"}".as_bytes();
+        assert_eq!(
+            json_scan::extract_json_string_field(vi_json, "msg").as_deref(),
+            Some("Xin chào Việt Nam \"tiếng Việt\" \u{FFFD}A 🔥")
+        );
+
+        // ttfc_has_records must reject 22-byte header-only file and bad flags
+        let hdr_only = dir.join("hdr_only.ttfc");
+        let mut hdr = [0u8; 22];
+        hdr[0..4].copy_from_slice(b"TTFC");
+        hdr[4] = 1;
+        hdr[5] = 0;
+        hdr[14..18].copy_from_slice(&128u32.to_le_bytes());
+        std::fs::write(&hdr_only, hdr).unwrap();
+        assert!(!notif_store::ttfc_has_records(hdr_only.to_str().unwrap()));
+        let bad_flags = dir.join("bad_flags.ttfc");
+        let mut bad = Vec::from(hdr);
+        bad[5] = 0xFE;
+        bad.extend_from_slice(b"payload");
+        std::fs::write(&bad_flags, bad).unwrap();
+        assert!(!notif_store::ttfc_has_records(bad_flags.to_str().unwrap()));
 
         // JSON field & error message zero-DOM extractors
         let next_json = br#"{"x":"\"createCommentParams\":\"fake\"","nested":{"createCommentParams":"Eg0SC2FiYzEyMzQ1Njc4"}}"#;

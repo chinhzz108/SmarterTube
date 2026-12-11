@@ -357,17 +357,20 @@ public final class OfflineStore {
 
     private static SavedVideo readRecFlat(byte[] b, int[] pos) {
         String videoId = readOptStr16(b, pos);
-        if (videoId == null || videoId.isEmpty()) return null;
+        if (pos[0] < 0 || videoId == null || videoId.isEmpty()) return null;
         SavedVideo v = new SavedVideo();
         v.videoId = videoId;
         v.title = readOptStr16(b, pos);
+        if (pos[0] < 0) return null;
         v.author = readOptStr16(b, pos);
-        if (pos[0] + 8 > b.length) return null;
+        if (pos[0] < 0 || 8 > b.length - pos[0]) return null;
         v.durationSec = readLongLE(b, pos);
         String st = readOptStr16(b, pos);
+        if (pos[0] < 0) return null;
         v.state = st != null ? st : SavedVideo.QUEUED;
         v.reason = readOptStr16(b, pos);
-        if (pos[0] + 32 > b.length) return null;
+        // Reads 3 longs (24 bytes) + 3 ints (12 bytes) = 36 bytes total.
+        if (pos[0] < 0 || 36 > b.length - pos[0]) return null;
         v.totalBytes = readLongLE(b, pos);
         v.itag = readIntLE(b, pos);
         v.maxHeight = readIntLE(b, pos);
@@ -375,7 +378,7 @@ public final class OfflineStore {
         v.audioItag = readIntLE(b, pos);
         v.audioBytes = readLongLE(b, pos);
         v.qualityLabel = readOptStr16(b, pos);
-        if (pos[0] + 16 > b.length) return null;
+        if (pos[0] < 0 || 16 > b.length - pos[0]) return null;
         v.createdAt = readLongLE(b, pos);
         v.positionMs = readLongLE(b, pos);
         return v;
@@ -395,12 +398,21 @@ public final class OfflineStore {
     }
 
     private static String readOptStr16(byte[] b, int[] pos) {
-        if (pos[0] >= b.length) return null;
+        if (pos[0] < 0 || pos[0] >= b.length) {
+            pos[0] = -1;
+            return null;
+        }
         if (b[pos[0]++] == 0) return null;
-        if (pos[0] + 2 > b.length) return null;
+        if (2 > b.length - pos[0]) {
+            pos[0] = -1;
+            return null;
+        }
         int len = (b[pos[0]] & 0xFF) | ((b[pos[0] + 1] & 0xFF) << 8);
         pos[0] += 2;
-        if (pos[0] + len > b.length) return null;
+        if (len > b.length - pos[0]) {
+            pos[0] = -1;
+            return null;
+        }
         String s = new String(b, pos[0], len, UTF8);
         pos[0] += len;
         return s;

@@ -168,11 +168,13 @@ public final class RustFeedCache {
                 if (payload.length == 0) return;
                 String ttfcPath = (ttfcKey != null && !ttfcKey.isEmpty())
                         ? cacheFile(app, ttfcKey).getAbsolutePath() : "";
-                if (!TubeTubeRustBridge.sectionArenaPutAndSaveTtfc(
-                        arenaKey != null ? arenaKey : "", ttfcPath, payload, fingerprint, savedAtMs)) {
-                    if (!ttfcPath.isEmpty()) {
-                        byte[] blob = TubeTubeRustBridge.packFeedBlob(savedAtMs, payload);
-                        writeFileAtomic(new File(ttfcPath), blob);
+                synchronized (sFileLock) {
+                    if (!TubeTubeRustBridge.sectionArenaPutAndSaveTtfc(
+                            arenaKey != null ? arenaKey : "", ttfcPath, payload, fingerprint, savedAtMs)) {
+                        if (!ttfcPath.isEmpty()) {
+                            byte[] blob = TubeTubeRustBridge.packFeedBlob(savedAtMs, payload);
+                            writeFileAtomic(new File(ttfcPath), blob);
+                        }
                     }
                 }
             } catch (Exception e) {
@@ -199,11 +201,13 @@ public final class RustFeedCache {
                 if (payload.length == 0) return;
                 String ttfcPath = (ttfcKey != null && !ttfcKey.isEmpty())
                         ? cacheFile(app, ttfcKey).getAbsolutePath() : "";
-                if (!TubeTubeRustBridge.sectionArenaPutAndSaveTtfc(
-                        arenaKey != null ? arenaKey : "", ttfcPath, payload, fingerprint, savedAtMs)) {
-                    if (!ttfcPath.isEmpty()) {
-                        byte[] blob = TubeTubeRustBridge.packFeedBlob(savedAtMs, payload);
-                        writeFileAtomic(new File(ttfcPath), blob);
+                synchronized (sFileLock) {
+                    if (!TubeTubeRustBridge.sectionArenaPutAndSaveTtfc(
+                            arenaKey != null ? arenaKey : "", ttfcPath, payload, fingerprint, savedAtMs)) {
+                        if (!ttfcPath.isEmpty()) {
+                            byte[] blob = TubeTubeRustBridge.packFeedBlob(savedAtMs, payload);
+                            writeFileAtomic(new File(ttfcPath), blob);
+                        }
                     }
                 }
             } catch (Exception e) {

@@ -50,6 +50,7 @@ import com.liskovsoft.smartyoutubetv2.mobile.ui.channel.MobileChannelActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.channeluploads.MobileChannelUploadsActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.dialogs.MobileAppDialogActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.dialogs.MobileCommentComposer;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerState;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerTasks;
 import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 import com.liskovsoft.smartyoutubetv2.mobile.notifications.NotificationPollWorker;
@@ -107,13 +108,31 @@ public class MobileApplication extends MainApplication {
     private static final int GLIDE_MAX_BITMAP_POOL_BYTES = 6 * 1024 * 1024;
     private static final int GLIDE_ARRAY_POOL_BYTES = 1 * 1024 * 1024;
 
+    private static volatile MobileApplication sInstance;
+
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private java.lang.ref.WeakReference<Activity> mForeground;
+    private java.lang.ref.WeakReference<Activity> mActiveSplash;
+    private java.lang.ref.WeakReference<Runnable> mAppBackgroundListener;
     private boolean mForegroundStopped;
     private boolean mSplashActive;
     private int mHomeTaskId = -1;
     private int mStartedActivityCount;
     private boolean mBackgroundTrimmed;
+
+    /** True while at least one TubeTube activity is started (e.g. Home, Description, Comments, Player). */
+    public static boolean isAppInForeground() {
+        MobileApplication app = sInstance;
+        return app != null && app.mStartedActivityCount > 0;
+    }
+
+    /** Registers a weak callback invoked the instant the entire TubeTube app enters background. */
+    public static void setAppBackgroundListener(Runnable listener) {
+        MobileApplication app = sInstance;
+        if (app != null) {
+            app.mAppBackgroundListener = listener != null ? new java.lang.ref.WeakReference<>(listener) : null;
+        }
+    }
 
     private final Runnable mBackgroundTrimRunnable = () -> {
         if (mStartedActivityCount <= 0 && !mBackgroundTrimmed) {
@@ -135,6 +154,7 @@ public class MobileApplication extends MainApplication {
 
     @Override
     public void onCreate() {
+        sInstance = this;
         // Apply the persisted Theme choice (System / Light / Dark) before any activity
         // is created so the first frame uses the correct values/ vs values-night/ tokens
         // - avoids a recreate-flicker on cold start.
@@ -186,6 +206,7 @@ public class MobileApplication extends MainApplication {
             public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
                 if (activity instanceof SplashActivity) {
                     mSplashActive = true;
+                    mActiveSplash = new java.lang.ref.WeakReference<>(activity);
                 } else if (activity instanceof MobileBrowseActivity) {
                     mHomeTaskId = activity.getTaskId();
                 }
@@ -212,6 +233,13 @@ public class MobileApplication extends MainApplication {
                 if (mStartedActivityCount == 0 && !activity.isChangingConfigurations()) {
                     // Stop foreground single-video Flash prefetching immediately on leaving the app.
                     SingleVideoDiskCache.onAppBackgrounded();
+                    // Notify active player that the entire app has now left foreground so it can
+                    // transition cleanly to 131 MB background MP3 mode (never during in-app Mini-Player
+                    // or Description/Comments screens where mStartedActivityCount stays >= 1).
+                    Runnable bgListener = mAppBackgroundListener != null ? mAppBackgroundListener.get() : null;
+                    if (bgListener != null) {
+                        bgListener.run();
+                    }
                     // Android 15 often withholds TRIM_MEMORY_UI_HIDDEN while MediaNotificationService
                     // holds a mediaPlayback foreground service. Schedule a debounced trim so
                     // background MP3 mode still sheds Java browse graphs + Glide bitmaps right away.
@@ -224,6 +252,9 @@ public class MobileApplication extends MainApplication {
             public void onActivityDestroyed(Activity activity) {
                 if (activity instanceof SplashActivity) {
                     mSplashActive = false;
+                    if (mActiveSplash != null && mActiveSplash.get() == activity) {
+                        mActiveSplash = null;
+                    }
                 }
                 if (activity instanceof MobileActivity && ((MobileActivity) activity).isMiniPlayerHost()) {
                     MiniPlayerTasks.onBrowseActivityDestroyed(activity.getClass());
@@ -233,18 +264,36 @@ public class MobileApplication extends MainApplication {
                 }
             }
         });
-        ViewManager.instance(this).setForegroundActivityProvider(() -> {
+        ViewManager viewManager = ViewManager.instance(this);
+        viewManager.setForegroundActivityProvider(() -> {
+            // Launch directly from SplashActivity while it is running onCreate() so Android keeps
+            // the exact windowing mode (Freeform / Gaming Sidebar floating window / Split-Screen)
+            // instead of falling back to ApplicationContext + FLAG_ACTIVITY_NEW_TASK (fullscreen).
+            Activity splash = mActiveSplash != null ? mActiveSplash.get() : null;
+            if (splash != null && !splash.isFinishing()) {
+                return splash;
+            }
             Activity a = mForeground != null ? mForeground.get() : null;
             if (a == null || a.isFinishing()) {
                 return null;
             }
-            // Relaunching from the launcher while the app is backgrounded: return null so
-            // ViewManager uses FLAG_ACTIVITY_NEW_TASK to bring our single existing task forward
-            // cleanly as one atomic unit (Home + Player stay stacked together).
             if (mForegroundStopped && mSplashActive) {
                 return null;
             }
             return a;
+        });
+        viewManager.setIntentModifier((foreground, intent) -> {
+            if (intent != null && intent.getComponent() != null
+                    && getPackageName().equals(intent.getComponent().getPackageName())) {
+                String target = intent.getComponent().getClassName();
+                if (MiniPlayerTasks.isSingleTaskReusableTarget(target)
+                        && (intent.getFlags() & android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP) == 0) {
+                    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                }
+                if (target.endsWith("MobilePlaybackActivity")) {
+                    MiniPlayerState.setMinimised(false);
+                }
+            }
         });
 
         // Configure default phone sections: keep public Music/Gaming feeds & Notifications;
@@ -406,15 +455,18 @@ public class MobileApplication extends MainApplication {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
+        boolean appBackgrounded = mStartedActivityCount <= 0;
         boolean uiHidden = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN;
         boolean severePressure = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
                 || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
                 || level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE;
         if (severePressure) {
             mMainHandler.removeCallbacks(mBackgroundTrimRunnable);
-            mBackgroundTrimmed = true;
+            if (appBackgrounded) {
+                mBackgroundTrimmed = true;
+            }
             performBackgroundMemoryTrim("onTrimMemory_" + level, true);
-        } else if (uiHidden) {
+        } else if (uiHidden && appBackgrounded) {
             mMainHandler.removeCallbacks(mBackgroundTrimRunnable);
             if (!mBackgroundTrimmed) {
                 mBackgroundTrimmed = true;
@@ -424,27 +476,36 @@ public class MobileApplication extends MainApplication {
     }
 
     private void performBackgroundMemoryTrim(String reason, boolean severePressure) {
+        boolean appBackgrounded = mStartedActivityCount <= 0;
         SectionMemoryCache.compactAllActiveToOffHeap();
         ChannelAvatarLoader.trimMemory();
         MobileCommentComposer.trimMemory();
-        TubeTubeRustBridge.settingsIndexClear();
+        if (appBackgrounded) {
+            TubeTubeRustBridge.settingsIndexClear();
+        }
         try {
             // Release decoded thumbnail bitmaps from RAM immediately (Glide disk cache stays warm
             // so returning to TubeTube restores visible thumbnails in milliseconds).
             Glide.get(this).clearMemory();
         } catch (Throwable ignored) {
         }
-        try {
-            // Drop idle TLS 1.3 sockets & Conscrypt SSL buffers while backgrounded.
-            OkHttpManager.instance().getClient().connectionPool().evictAll();
-        } catch (Throwable ignored) {
+        if (appBackgrounded) {
+            // Drop idle TLS 1.3 sockets & Conscrypt SSL buffers off the main thread while backgrounded.
+            new Thread(() -> {
+                try {
+                    if (mStartedActivityCount <= 0) {
+                        OkHttpManager.instance().getClient().connectionPool().evictAll();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }, "TubeTube-NetTrim").start();
+            // Release hidden WebPoToken Chromium WebView while preserving cached streamingPot/visitorData.
+            releaseIdlePoTokenWebView();
         }
-        // Release hidden WebPoToken Chromium WebView while preserving cached streamingPot/visitorData.
-        releaseIdlePoTokenWebView();
         // Trim Rust off-heap arena (tabs remain safely persisted in .ttfc on disk).
         TubeTubeRustBridge.sectionArenaTrim(severePressure ? 128 * 1024 : 256 * 1024);
         MobileCardAvatarPrefs.trimMemory(this, severePressure ? 250 : 500);
-        if (mStartedActivityCount <= 0) {
+        if (appBackgrounded) {
             mMainHandler.removeCallbacks(mBackgroundGcRunnable);
             mMainHandler.postDelayed(mBackgroundGcRunnable, BACKGROUND_GC_DELAY_MS);
         }

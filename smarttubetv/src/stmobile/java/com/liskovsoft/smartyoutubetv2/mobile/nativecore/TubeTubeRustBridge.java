@@ -649,7 +649,7 @@ public final class TubeTubeRustBridge {
         if (arenaKey != null && !arenaKey.isEmpty()) {
             sectionArenaPut(arenaKey, rawPayload, fingerprint, savedAtMs);
         }
-        return true;
+        return ttfcPath == null || ttfcPath.isEmpty();
     }
 
     /**
@@ -1531,6 +1531,18 @@ public final class TubeTubeRustBridge {
         return JavaStreamSpanFallback.recordSpan(generation, isAudio, itag, start, end, clen, durMs);
     }
 
+    /** Removes an evicted byte range {@code [start, end)} from the off-heap interval map. */
+    public static long streamCacheRemoveSpan(
+            long generation, boolean isAudio, int itag, long start, long end) {
+        if (start < 0L || end <= start || itag <= 0) {
+            return -1L;
+        }
+        if (sNativeLoaded) {
+            return nativeStreamCacheRemoveSpan(generation, isAudio, itag, start, end);
+        }
+        return JavaStreamSpanFallback.removeSpan(generation, isAudio, itag, start, end);
+    }
+
     /** Parses an MP4 ISO BMFF {@code sidx} box from init/index bytes for exact segment timestamps. */
     public static int streamCacheIngestSidx(
             long generation, boolean isAudio, int itag, long baseOffset, byte[] bytes) {
@@ -1624,11 +1636,15 @@ public final class TubeTubeRustBridge {
     static String canonicalStreamCacheKeyJava(String videoId, String uri) {
         long[] p = parseStreamUrlJava(uri);
         if (p[0] == 1L && videoId != null && !videoId.isEmpty() && p[1] > 0L) {
+            String xtags = findUrlParamJava(uri, "xtags");
+            String xtagsSuffix = (xtags != null && !xtags.isEmpty())
+                    ? ("_x_" + String.format(Locale.US, "%016x", fnv1a64Java(xtags)))
+                    : "";
             String range = findUrlParamJava(uri, "range");
             if (range != null && !range.isEmpty()) {
-                return "v_" + videoId + "_i_" + p[1] + "_r_" + range;
+                return "v_" + videoId + "_i_" + p[1] + xtagsSuffix + "_r_" + range;
             }
-            return "v_" + videoId + "_i_" + p[1];
+            return "v_" + videoId + "_i_" + p[1] + xtagsSuffix;
         }
         long h = fnv1a64Java(uri != null ? uri : "");
         String hex = String.format(Locale.US, "%016x", h);
@@ -1752,6 +1768,40 @@ public final class TubeTubeRustBridge {
                     if (clen > 0) sVideoClen = clen;
                     if (durMs > 0) sVideoDurMs = durMs;
                     sVideoBytes = mergeSpan(spans, start, end);
+                }
+                return sVideoBytes + sAudioBytes;
+            }
+        }
+
+        static long removeSpan(long gen, boolean isAudio, int itag, long remStart, long remEnd) {
+            synchronized (LOCK) {
+                if (gen != sGen || itag <= 0 || remEnd <= remStart) return -1L;
+                int activeItag = isAudio ? sAudioItag : sVideoItag;
+                if (activeItag != itag) return sVideoBytes + sAudioBytes;
+                List<long[]> spans = isAudio ? sAudioSpans : sVideoSpans;
+                List<long[]> out = new ArrayList<>(spans.size() + 1);
+                long total = 0L;
+                for (long[] sp : spans) {
+                    if (sp[1] <= remStart || sp[0] >= remEnd) {
+                        out.add(sp);
+                        total += (sp[1] - sp[0]);
+                    } else {
+                        if (sp[0] < remStart) {
+                            out.add(new long[]{sp[0], remStart});
+                            total += (remStart - sp[0]);
+                        }
+                        if (sp[1] > remEnd) {
+                            out.add(new long[]{remEnd, sp[1]});
+                            total += (sp[1] - remEnd);
+                        }
+                    }
+                }
+                spans.clear();
+                spans.addAll(out);
+                if (isAudio) {
+                    sAudioBytes = total;
+                } else {
+                    sVideoBytes = total;
                 }
                 return sVideoBytes + sAudioBytes;
             }
@@ -1915,6 +1965,7 @@ public final class TubeTubeRustBridge {
     private static native long nativeStreamCacheBeginVideo(String videoId);
     private static native long nativeStreamCacheClear();
     private static native long nativeStreamCacheRecordSpan(long generation, boolean isAudio, int itag, long start, long end, long clen, long durMs);
+    private static native long nativeStreamCacheRemoveSpan(long generation, boolean isAudio, int itag, long start, long end);
     private static native int nativeStreamCacheIngestSidx(long generation, boolean isAudio, int itag, long baseOffset, byte[] bytes);
     private static native long[] nativeStreamCachePlanPrefetch(long generation, boolean isAudio, int itag, long cursorByte, long maxAheadBytes, long chunkBytes, long totalBudgetBytes);
     private static native long nativeStreamCacheDiskBufferedMs(long generation, long exoPosMs, long exoBufferedMs, long durationMs, long exoVideoByteEnd);

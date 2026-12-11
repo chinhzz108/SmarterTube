@@ -1,5 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.mobile.offline;
 
+import android.app.Dialog;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
@@ -30,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 /** "Saved videos": the offline library, with live progress for downloads in flight. */
 public class MobileOfflineActivity extends AppCompatActivity {
@@ -61,8 +63,33 @@ public class MobileOfflineActivity extends AppCompatActivity {
     private View mEmpty;
     private boolean mResumed;
     private boolean mRefreshQueued;
+    @Nullable
+    private Dialog mActiveDialog;
 
     private final Runnable mRefresh = this::refreshAsync;
+
+    private boolean runIo(Runnable task) {
+        if (mIo.isShutdown()) {
+            return false;
+        }
+        try {
+            mIo.execute(task);
+            return true;
+        } catch (RejectedExecutionException ignored) {
+            return false;
+        }
+    }
+
+    private void dismissActiveDialog() {
+        Dialog d = mActiveDialog;
+        mActiveDialog = null;
+        if (d != null && d.isShowing()) {
+            try {
+                d.dismiss();
+            } catch (Exception ignored) {
+            }
+        }
+    }
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -86,7 +113,7 @@ public class MobileOfflineActivity extends AppCompatActivity {
         wifi.setChecked(OfflinePrefs.isWifiOnly(this));
         wifi.setOnCheckedChangeListener((b, checked) -> {
             OfflinePrefs.setWifiOnly(this, checked);
-            mIo.execute(() -> OfflineDownloads.reapplyWifiConstraint(getApplicationContext()));
+            runIo(() -> OfflineDownloads.reapplyWifiConstraint(getApplicationContext()));
         });
 
         RecyclerView list = findViewById(R.id.offline_list);
@@ -112,6 +139,7 @@ public class MobileOfflineActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        dismissActiveDialog();
         super.onDestroy();
         mHandler.removeCallbacksAndMessages(null);
         mIo.shutdownNow();
@@ -122,41 +150,53 @@ public class MobileOfflineActivity extends AppCompatActivity {
             return;
         }
         mRefreshQueued = true;
-        mIo.execute(() -> {
-            OfflineStore.LibrarySnapshot snap = mStore.scanLibrary();
-            List<SavedVideo> fresh = snap.items;
-            List<RowItem> rows = new ArrayList<>(fresh.size());
-            boolean hasActive = false;
-            for (int i = 0; i < fresh.size(); i++) {
-                SavedVideo v = fresh.get(i);
-                long onDisk = snap.bytesOnDisk[i];
-                File thumb = snap.hasThumb[i] ? mStore.thumbFile(v.videoId) : null;
-                rows.add(new RowItem(v, onDisk, thumb));
-                if (SavedVideo.QUEUED.equals(v.state) || SavedVideo.DOWNLOADING.equals(v.state)) {
-                    hasActive = true;
+        boolean queued = runIo(() -> {
+            boolean posted = false;
+            try {
+                OfflineStore.LibrarySnapshot snap = mStore.scanLibrary();
+                List<SavedVideo> fresh = snap.items;
+                List<RowItem> rows = new ArrayList<>(fresh.size());
+                boolean hasActive = false;
+                for (int i = 0; i < fresh.size(); i++) {
+                    SavedVideo v = fresh.get(i);
+                    long onDisk = snap.bytesOnDisk[i];
+                    File thumb = snap.hasThumb[i] ? mStore.thumbFile(v.videoId) : null;
+                    rows.add(new RowItem(v, onDisk, thumb));
+                    if (SavedVideo.QUEUED.equals(v.state) || SavedVideo.DOWNLOADING.equals(v.state)) {
+                        hasActive = true;
+                    }
+                }
+                long used = snap.totalUsedBytes;
+                long free = OfflinePrefs.freeBytes(getApplicationContext());
+                final boolean keepPolling = hasActive;
+                posted = mHandler.post(() -> {
+                    mRefreshQueued = false;
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    mItems.clear();
+                    mItems.addAll(rows);
+                    mAdapter.notifyDataSetChanged();
+                    mEmpty.setVisibility(mItems.isEmpty() ? View.VISIBLE : View.GONE);
+                    mUsage.setText(getString(R.string.mobile_offline_usage,
+                            OfflineFormat.bytes(used),
+                            OfflineFormat.bytes(free)));
+                    mHandler.removeCallbacks(mRefresh);
+                    if (mResumed && keepPolling) {
+                        mHandler.postDelayed(mRefresh, REFRESH_MS);
+                    }
+                });
+            } catch (Throwable ignored) {
+                // Keep UI alive; reset flag below so polling never jams permanently.
+            } finally {
+                if (!posted) {
+                    mHandler.post(() -> mRefreshQueued = false);
                 }
             }
-            long used = snap.totalUsedBytes;
-            long free = OfflinePrefs.freeBytes(getApplicationContext());
-            final boolean keepPolling = hasActive;
-            mHandler.post(() -> {
-                mRefreshQueued = false;
-                if (isFinishing() || isDestroyed()) {
-                    return;
-                }
-                mItems.clear();
-                mItems.addAll(rows);
-                mAdapter.notifyDataSetChanged();
-                mEmpty.setVisibility(mItems.isEmpty() ? View.VISIBLE : View.GONE);
-                mUsage.setText(getString(R.string.mobile_offline_usage,
-                        OfflineFormat.bytes(used),
-                        OfflineFormat.bytes(free)));
-                mHandler.removeCallbacks(mRefresh);
-                if (mResumed && keepPolling) {
-                    mHandler.postDelayed(mRefresh, REFRESH_MS);
-                }
-            });
         });
+        if (!queued) {
+            mRefreshQueued = false;
+        }
     }
 
     private void onRowClick(SavedVideo v) {
@@ -168,7 +208,7 @@ public class MobileOfflineActivity extends AppCompatActivity {
         }
         final String id = v.videoId;
         final boolean shouldResume = SavedVideo.PAUSED.equals(v.state) || SavedVideo.FAILED.equals(v.state);
-        mIo.execute(() -> {
+        runIo(() -> {
             if (shouldResume) {
                 OfflineDownloads.resume(getApplicationContext(), id);
             } else {
@@ -179,9 +219,11 @@ public class MobileOfflineActivity extends AppCompatActivity {
     }
 
     private void confirmDelete(SavedVideo v) {
-        OfflineDialogs.builder(this)
+        if (isFinishing() || isDestroyed()) return;
+        dismissActiveDialog();
+        mActiveDialog = OfflineDialogs.builder(this)
                 .setMessage(getString(R.string.mobile_offline_delete_one, v.title != null ? v.title : v.videoId))
-                .setPositiveButton(R.string.mobile_offline_delete, (d, w) -> mIo.execute(() -> {
+                .setPositiveButton(R.string.mobile_offline_delete, (d, w) -> runIo(() -> {
                     OfflineDownloads.delete(getApplicationContext(), v.videoId);
                     mHandler.post(this::refreshAsync);
                 }))
@@ -190,10 +232,11 @@ public class MobileOfflineActivity extends AppCompatActivity {
     }
 
     private void confirmDeleteAll() {
-        if (mItems.isEmpty()) return;
-        OfflineDialogs.builder(this)
+        if (mItems.isEmpty() || isFinishing() || isDestroyed()) return;
+        dismissActiveDialog();
+        mActiveDialog = OfflineDialogs.builder(this)
                 .setMessage(R.string.mobile_offline_delete_all_confirm)
-                .setPositiveButton(R.string.mobile_offline_delete, (d, w) -> mIo.execute(() -> {
+                .setPositiveButton(R.string.mobile_offline_delete, (d, w) -> runIo(() -> {
                     OfflineDownloads.deleteAll(getApplicationContext());
                     mHandler.post(this::refreshAsync);
                 }))

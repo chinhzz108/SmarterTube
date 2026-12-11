@@ -84,9 +84,13 @@ public final class UpdateInstallPolicy {
         return "TubeTube-" + sanitized + ".apk";
     }
 
+    private static final String REPO_GITHUB_PREFIX = "/chinhzz108/smartertube";
+    private static final String REPO_API_PREFIX = "/repos/chinhzz108/smartertube/";
+
     /**
-     * Allows only HTTPS URLs pointing to GitHub's official release/API/asset CDN hosts with no
-     * embedded credentials or non-standard ports. Blocks HTTP downgrade and arbitrary-host MITM.
+     * Allows only HTTPS URLs pointing to this fork's official GitHub repo/API endpoints or
+     * GitHub's signed release-asset CDN hosts, with no embedded credentials, non-standard ports,
+     * or path-traversal segments. Blocks HTTP downgrade, third-party GitHub repos, and MITM.
      */
     public static boolean isTrustedGithubUrl(@Nullable String rawUrl) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
@@ -106,7 +110,23 @@ public final class UpdateInstallPolicy {
             if (port != -1 && port != 443) {
                 return false;
             }
-            return TRUSTED_GITHUB_HOSTS.contains(host.toLowerCase(Locale.ROOT));
+            String lowerHost = host.toLowerCase(Locale.ROOT);
+            if (!TRUSTED_GITHUB_HOSTS.contains(lowerHost)) {
+                return false;
+            }
+            String rawPath = uri.getRawPath();
+            if (rawPath != null && (rawPath.contains("..") || rawPath.contains("\\") || rawPath.contains("%2e") || rawPath.contains("%2E"))) {
+                return false;
+            }
+            String normalizedPath = uri.normalize().getPath();
+            String lowerPath = normalizedPath != null ? normalizedPath.toLowerCase(Locale.ROOT) : "";
+            if ("github.com".equals(lowerHost)) {
+                return lowerPath.equals(REPO_GITHUB_PREFIX) || lowerPath.startsWith(REPO_GITHUB_PREFIX + "/");
+            }
+            if ("api.github.com".equals(lowerHost)) {
+                return lowerPath.startsWith(REPO_API_PREFIX);
+            }
+            return true;
         } catch (IllegalArgumentException e) {
             return false;
         }

@@ -34,13 +34,20 @@ pub fn ttfc_has_records(path: &str) -> bool {
     if f.read_exact(&mut hdr).is_err() {
         return false;
     }
-    if &hdr[0..4] != TTFC_MAGIC || hdr[4] != 1 {
+    if &hdr[0..4] != TTFC_MAGIC || hdr[4] != 1 || (hdr[5] & !1) != 0 {
+        return false;
+    }
+    let file_len = match f.metadata() {
+        Ok(m) if m.is_file() => m.len(),
+        _ => return false,
+    };
+    if file_len <= TTFC_HEADER_LEN as u64 {
         return false;
     }
     // raw_len is at bytes 14..18 in TTFC v1 header (magic 4 + ver 1 + flags 1 + ts 8 = 14)
     let raw_len = u32::from_le_bytes(hdr[14..18].try_into().unwrap()) as usize;
     // Empty Binary-v2 flat-video payload is 6 bytes ("TTV2" + u16 count=0); >= 12 bytes means >=1 record.
-    raw_len >= 12
+    raw_len >= 12 && raw_len <= 8 * 1024 * 1024
 }
 
 /// Loads newline-delimited seen video IDs from a `TTNS` binary file.

@@ -31,10 +31,52 @@ public final class BackgroundAudioPolicy {
             boolean minimisedToBar,
             boolean activityStopped,
             boolean screenOff) {
+        return shouldEnterAudioOnly(
+                engineInitialized, inPip, finishing, changingConfig,
+                minimisedToBar, activityStopped, screenOff, false);
+    }
+
+    /**
+     * Full policy including whether TubeTube itself still has a foreground activity visible
+     * (e.g. Mini-Player browsing Home, Description / Video Info, Comments, Channel, Settings).
+     * Never drops video / detaches TextureView while TubeTube is still in the foreground —
+     * returning from Mini-Player or Description stays 0ms instant with zero reload/stutter.
+     */
+    public static boolean shouldEnterAudioOnly(
+            boolean engineInitialized,
+            boolean inPip,
+            boolean finishing,
+            boolean changingConfig,
+            boolean minimisedToBar,
+            boolean activityStopped,
+            boolean screenOff,
+            boolean appInForeground) {
         if (!engineInitialized || inPip || finishing || changingConfig) {
             return false;
         }
-        return activityStopped || screenOff;
+        if (screenOff) {
+            return true;
+        }
+        if (appInForeground) {
+            return false;
+        }
+        return activityStopped;
+    }
+
+    /**
+     * True when {@code MobilePlaybackFragment.maybeReleasePlayer()} should keep ExoPlayer alive
+     * across an activity stop because either the video is docked in the Mini-Player OR another
+     * in-app screen (Description/Video Info, Comments, Channel, Settings) is temporarily on top.
+     */
+    public static boolean shouldKeepPlayerAliveOnStop(
+            boolean minimisedToBar,
+            boolean appInForeground,
+            boolean finishing,
+            boolean changingConfig) {
+        if (minimisedToBar) {
+            return true;
+        }
+        return appInForeground && !finishing && !changingConfig;
     }
 
     /**

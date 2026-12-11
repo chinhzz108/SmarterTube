@@ -405,6 +405,14 @@ public class TrackSelectorManager implements TrackSelectorCallback {
 
         mSelectedTracks[rendererIndex] = track;
 
+        // If the renderer was previously disabled (e.g. background NO_VIDEO) and track groups have
+        // not finished preparing yet, immediately re-enable the renderer in DefaultTrackSelector
+        // parameters so RestoreTrackSelector never keeps video permanently black!
+        if (mTrackSelector != null && !track.isEmpty()
+                && mTrackSelector.getParameters().getRendererDisabled(rendererIndex)) {
+            mTrackSelector.setParameters(mTrackSelector.buildUponParameters().setRendererDisabled(rendererIndex, false));
+        }
+
         if (mRenderers[rendererIndex] == null || mRenderers[rendererIndex].mediaTracks == null || mRenderers[rendererIndex].sortedTracks == null) {
             Log.e(TAG, "Renderer isn't initialized. Waiting for later selection...");
             return;

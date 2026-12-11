@@ -32,6 +32,7 @@ public final class AdaptiveQualityPolicy {
     static final long STEP_UP_BACKOFF_COOLDOWN_MS = 35_000L;
     static final long POST_STALL_UP_QUIET_MS = 25_000L;
     static final long STEP_UP_MIN_BUFFER_MS = 22_000L;
+    static final long LIVE_STEP_UP_MIN_BUFFER_MS = 8_000L;
     static final long SEEK_GRACE_MS = 3_500L;
     static final long NEAR_END_GUARD_MS = 12_000L;
 
@@ -130,6 +131,15 @@ public final class AdaptiveQualityPolicy {
      * never poisons initial throughput down to 144p/240p on fast connections.
      */
     public int recordBytesSample(long deltaBytes, long deltaMs, boolean isStalling) {
+        return recordBytesSample(deltaBytes, deltaMs, isStalling, 0L);
+    }
+
+    /**
+     * Buffer-aware throughput sampling: when forward buffer is already healthy (>= 15s) and not
+     * stalling, ExoPlayer naturally idles between chunks; never let low burst deltas decay
+     * {@code mEwmaKbps} downward during idle buffer-full periods.
+     */
+    public int recordBytesSample(long deltaBytes, long deltaMs, boolean isStalling, long bufferAheadMs) {
         if (deltaMs < 400L || deltaMs > 6_000L || deltaBytes < 0L) {
             return mEwmaKbps;
         }
@@ -143,6 +153,9 @@ public final class AdaptiveQualityPolicy {
         if (mEwmaKbps <= 0) {
             mEwmaKbps = Math.max(120, sampleKbps);
         } else {
+            if (bufferAheadMs >= 15_000L && !isStalling && sampleKbps < mEwmaKbps) {
+                return mEwmaKbps;
+            }
             // React quickly when network degrades (alpha 0.45), conservatively when improving (0.22).
             double alpha = sampleKbps < mEwmaKbps ? 0.45 : 0.22;
             mEwmaKbps = clampKbps((int) Math.round(alpha * sampleKbps + (1.0 - alpha) * mEwmaKbps));
@@ -259,6 +272,20 @@ public final class AdaptiveQualityPolicy {
                              boolean playWhenReady, boolean isPlaying, boolean isLoading,
                              float playbackSpeed, boolean isWifi, boolean isMetered,
                              int linkDownKbps) {
+        return evaluate(nowMs, tiers, currentIndex, positionMs, durationMs, bufferAheadMs,
+                playWhenReady, isPlaying, isLoading, playbackSpeed, isWifi, isMetered,
+                linkDownKbps, false);
+    }
+
+    /**
+     * Periodic (1 Hz) evaluation with live-stream awareness: live streams stay near the live edge
+     * (never suppressed by {@code nearEnd}) and use a lower 8s step-up buffer floor.
+     */
+    public Decision evaluate(long nowMs, List<Tier> tiers, int currentIndex,
+                             long positionMs, long durationMs, long bufferAheadMs,
+                             boolean playWhenReady, boolean isPlaying, boolean isLoading,
+                             float playbackSpeed, boolean isWifi, boolean isMetered,
+                             int linkDownKbps, boolean isLive) {
         if (tiers == null || tiers.size() <= 1 || currentIndex < 0 || currentIndex >= tiers.size()) {
             return Decision.KEEP;
         }
@@ -287,7 +314,7 @@ public final class AdaptiveQualityPolicy {
         mHasPrevPosition = true;
 
         boolean inSeekGrace = nowMs < mSeekGraceUntilMs;
-        boolean nearEnd = durationMs > 0L && (durationMs - positionMs) <= NEAR_END_GUARD_MS;
+        boolean nearEnd = !isLive && durationMs > 0L && (durationMs - positionMs) <= NEAR_END_GUARD_MS;
         long clampedBufferMs = Math.max(0L, bufferAheadMs);
 
         long bufDeltaMs = mHasPrevBuffer ? (clampedBufferMs - mPrevBufferAheadMs) : 0L;
@@ -354,8 +381,9 @@ public final class AdaptiveQualityPolicy {
 
         // Rule C: Conservative single-step upgrade when buffer & throughput have strong headroom.
         long upCooldown = mStepDownCount >= 2 ? STEP_UP_BACKOFF_COOLDOWN_MS : STEP_UP_COOLDOWN_MS;
+        long minUpBuf = isLive ? LIVE_STEP_UP_MIN_BUFFER_MS : STEP_UP_MIN_BUFFER_MS;
         if (isPlaying && !nearEnd && !inSeekGrace && currentIndex > 0
-                && clampedBufferMs >= STEP_UP_MIN_BUFFER_MS
+                && clampedBufferMs >= minUpBuf
                 && mBufferDrainStreak == 0
                 && (nowMs - mLastSwitchMs) >= upCooldown
                 && (nowMs - mLastStallMs) >= POST_STALL_UP_QUIET_MS) {

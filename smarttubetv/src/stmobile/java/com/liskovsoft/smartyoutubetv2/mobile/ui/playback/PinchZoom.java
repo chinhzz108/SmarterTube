@@ -179,6 +179,17 @@ final class PinchZoom {
     void reset(boolean showLabel) {
         mActive = false;
         mUnfilledThisGesture = false;
+        resetTransformOnly();
+        mHandler.removeCallbacks(mHideLabel);
+        if (showLabel) {
+            showLabel(mLabel.getContext().getString(R.string.mobile_zoom_fit));
+        } else {
+            mLabel.setVisibility(View.GONE);
+        }
+    }
+
+    /** Resets view scale/pan transform to 1x WITHOUT aborting an in-progress pinch gesture. */
+    void resetTransformOnly() {
         mScale = 1f;
         View video = mVideo != null ? mVideo : mTarget.video();
         if (video != null) {
@@ -194,12 +205,6 @@ final class PinchZoom {
                 video.setPivotX(video.getWidth() / 2f);
                 video.setPivotY(video.getHeight() / 2f);
             }
-        }
-        mHandler.removeCallbacks(mHideLabel);
-        if (showLabel) {
-            showLabel(mLabel.getContext().getString(R.string.mobile_zoom_fit));
-        } else {
-            mLabel.setVisibility(View.GONE);
         }
     }
 

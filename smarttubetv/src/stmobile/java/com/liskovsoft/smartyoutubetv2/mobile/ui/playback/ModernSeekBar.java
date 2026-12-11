@@ -95,10 +95,39 @@ public class ModernSeekBar extends SeekBar {
                         || !(segment.startProgress >= 0f && segment.startProgress < 1f && segment.endProgress >= 0f)) {
                     continue;
                 }
-                mMarks.add(new Mark(segment.startProgress, Math.min(segment.endProgress, 1f), segment.color));
+                float s = segment.startProgress;
+                float e = Math.min(segment.endProgress, 1f);
+                if (!containsMark(s, e, segment.color)) {
+                    mMarks.add(new Mark(s, e, segment.color));
+                }
             }
         }
         invalidate();
+    }
+
+    /** Removes only SponsorBlock range marks (end > start), keeping chapter boundary ticks intact. */
+    public void clearRangeSegments() {
+        boolean removed = false;
+        for (int i = mMarks.size() - 1; i >= 0; i--) {
+            Mark m = mMarks.get(i);
+            if (m.end - m.start > 0.0005f) {
+                mMarks.remove(i);
+                removed = true;
+            }
+        }
+        if (removed) {
+            invalidate();
+        }
+    }
+
+    private boolean containsMark(float start, float end, int color) {
+        for (int i = 0, n = mMarks.size(); i < n; i++) {
+            Mark m = mMarks.get(i);
+            if (m.color == color && Math.abs(m.start - start) < 0.0005f && Math.abs(m.end - end) < 0.0005f) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean hasSegments() {

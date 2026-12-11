@@ -189,4 +189,32 @@ public class AdaptiveQualityPolicyTest {
         assertTrue("Expected trickle during stall to decay EWMA below 12000, got " + decayed,
                 decayed < 12_000 && decayed > 1_000);
     }
+
+    @Test
+    public void fullBufferTrickleDoesNotDecayEwmaAndLiveStreamAdaptsNearLiveEdge() {
+        List<AdaptiveQualityPolicy.Tier> tiers = sampleTiers();
+        AdaptiveQualityPolicy policy = new AdaptiveQualityPolicy();
+        policy.seedThroughputKbps(15_000);
+
+        // With 25s buffered ahead and not stalling, a low-rate trickle (e.g. ExoPlayer pacing)
+        // must NOT drag EWMA downward!
+        assertEquals(15_000, policy.recordBytesSample(64_000L, 1_000L, false, 25_000L));
+
+        // Live stream near live edge (duration - position = 2s): nearEnd guard must NOT disable ABR!
+        policy.resetForNewVideo();
+        policy.seedThroughputKbps(15_000);
+        // Live stream stalling at live edge -> rescues promptly
+        policy.evaluate(10_000L, tiers, 1, 58_000L, 60_000L, 400L, true, false, true, 1.0f, true, false, 0, true);
+        policy.evaluate(11_000L, tiers, 1, 58_000L, 60_000L, 400L, true, false, true, 1.0f, true, false, 0, true);
+        AdaptiveQualityPolicy.Decision liveRescue = policy.evaluate(
+                12_000L, tiers, 1, 58_000L, 60_000L, 400L, true, false, true, 1.0f, true, false, 0, true);
+        assertEquals(AdaptiveQualityPolicy.Action.STEP_DOWN, liveRescue.action);
+
+        // Live stream with healthy 9s live buffer & 18 Mbps Wi-Fi can step up (uses 8s live floor)
+        AdaptiveQualityPolicy liveUpPolicy = new AdaptiveQualityPolicy();
+        liveUpPolicy.seedThroughputKbps(18_000);
+        AdaptiveQualityPolicy.Decision liveUp = liveUpPolicy.evaluate(
+                30_000L, tiers, 3, 51_000L, 60_000L, 9_000L, true, true, false, 1.0f, true, false, 50_000, true);
+        assertEquals(AdaptiveQualityPolicy.Action.STEP_UP, liveUp.action);
+    }
 }

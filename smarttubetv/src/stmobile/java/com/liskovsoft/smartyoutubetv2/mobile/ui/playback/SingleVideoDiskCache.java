@@ -23,10 +23,13 @@ import com.google.android.exoplayer2.upstream.DataSpec;
 import com.google.android.exoplayer2.upstream.DefaultHttpDataSourceFactory;
 import com.google.android.exoplayer2.upstream.FileDataSourceFactory;
 import com.google.android.exoplayer2.upstream.TransferListener;
+import com.google.android.exoplayer2.upstream.cache.Cache;
 import com.google.android.exoplayer2.upstream.cache.CacheDataSinkFactory;
 import com.google.android.exoplayer2.upstream.cache.CacheDataSource;
 import com.google.android.exoplayer2.upstream.cache.CacheDataSourceFactory;
+import com.google.android.exoplayer2.upstream.cache.CacheEvictor;
 import com.google.android.exoplayer2.upstream.cache.CacheKeyFactory;
+import com.google.android.exoplayer2.upstream.cache.CacheSpan;
 import com.google.android.exoplayer2.upstream.cache.CacheUtil;
 import com.google.android.exoplayer2.upstream.cache.LeastRecentlyUsedCacheEvictor;
 import com.google.android.exoplayer2.upstream.cache.SimpleCache;
@@ -119,6 +122,7 @@ public final class SingleVideoDiskCache {
 
     private static final class TrackCursor {
         int itag;
+        String trackKey;
         String uri;
         long clen;
         long durMs;
@@ -128,6 +132,7 @@ public final class SingleVideoDiskCache {
 
         void reset() {
             itag = 0;
+            trackKey = null;
             uri = null;
             clen = 0L;
             durMs = 0L;
@@ -142,20 +147,89 @@ public final class SingleVideoDiskCache {
         maybeStartPrefetchWorker();
     };
 
-    private static final CacheKeyFactory sKeyFactory = new CacheKeyFactory() {
-        @Override
-        public String buildCacheKey(DataSpec dataSpec) {
-            if (dataSpec == null || dataSpec.uri == null) {
-                return "empty";
+    private static CacheKeyFactory newBoundKeyFactory(final String boundVideoId) {
+        return new CacheKeyFactory() {
+            @Override
+            public String buildCacheKey(DataSpec dataSpec) {
+                if (dataSpec == null || dataSpec.uri == null) {
+                    return "empty";
+                }
+                if (dataSpec.key != null && dataSpec.key.startsWith("v_")) {
+                    return dataSpec.key;
+                }
+                return TubeTubeRustBridge.canonicalStreamCacheKey(boundVideoId, dataSpec.uri.toString());
             }
-            return TubeTubeRustBridge.canonicalStreamCacheKey(sActiveVideoId, dataSpec.uri.toString());
+
+            @Override
+            public int maxDownloadParallelSegments() {
+                return 1;
+            }
+        };
+    }
+
+    private static final class SpanTrackingCacheEvictor implements CacheEvictor {
+        private final LeastRecentlyUsedCacheEvictor mDelegate;
+
+        SpanTrackingCacheEvictor(long maxBytes) {
+            mDelegate = new LeastRecentlyUsedCacheEvictor(maxBytes);
         }
 
         @Override
-        public int maxDownloadParallelSegments() {
-            return 1;
+        public boolean requiresCacheSpanTouches() {
+            return mDelegate.requiresCacheSpanTouches();
         }
-    };
+
+        @Override
+        public void onCacheInitialized() {
+            mDelegate.onCacheInitialized();
+        }
+
+        @Override
+        public void onStartFile(Cache cache, String key, long position, long length) {
+            mDelegate.onStartFile(cache, key, position, length);
+        }
+
+        @Override
+        public void onSpanAdded(Cache cache, CacheSpan span) {
+            mDelegate.onSpanAdded(cache, span);
+        }
+
+        @Override
+        public void onSpanRemoved(Cache cache, CacheSpan span) {
+            mDelegate.onSpanRemoved(cache, span);
+            onSimpleCacheSpanRemoved(span);
+        }
+
+        @Override
+        public void onSpanTouched(Cache cache, CacheSpan oldSpan, CacheSpan newSpan) {
+            mDelegate.onSpanTouched(cache, oldSpan, newSpan);
+        }
+    }
+
+    private static void onSimpleCacheSpanRemoved(@Nullable CacheSpan span) {
+        if (span == null || span.key == null || span.length <= 0L) {
+            return;
+        }
+        long gen = sGeneration.get();
+        boolean matched = false;
+        boolean isAudio = false;
+        int itag = 0;
+        synchronized (sTrackLock) {
+            if (span.key.equals(sVideoTrack.trackKey) && sVideoTrack.itag > 0) {
+                matched = true;
+                isAudio = false;
+                itag = sVideoTrack.itag;
+            } else if (span.key.equals(sAudioTrack.trackKey) && sAudioTrack.itag > 0) {
+                matched = true;
+                isAudio = true;
+                itag = sAudioTrack.itag;
+            }
+        }
+        if (matched) {
+            TubeTubeRustBridge.streamCacheRemoveSpan(
+                    gen, isAudio, itag, span.position, span.position + span.length);
+        }
+    }
 
     private SingleVideoDiskCache() {}
 
@@ -175,7 +249,8 @@ public final class SingleVideoDiskCache {
 
         PlaybackBufferHooks.sMediaDataSourceDecorator = (ctx, upstream) -> {
             sUpstreamFactory = upstream;
-            return new ObservingCacheDataSourceFactory(ctx.getApplicationContext(), upstream);
+            return new ObservingCacheDataSourceFactory(
+                    ctx.getApplicationContext(), upstream, sActiveVideoId, sGeneration.get());
         };
 
         PlaybackBufferHooks.sMediaSourceListener = new PlaybackBufferHooks.MediaSourceListener() {
@@ -258,6 +333,7 @@ public final class SingleVideoDiskCache {
     /** Called when player screen is explicitly closed/destroyed (not merely paused for bg MP3). */
     public static void onPlayerDestroyed() {
         sForegroundVisible = false;
+        sBackgroundAudioOnly = false;
         SabrVodDiskCache.resetAndWipe("player_destroyed");
         cancelPrefetchImmediate("player_destroyed");
         sDiskCacheActiveForSource = false;
@@ -384,6 +460,7 @@ public final class SingleVideoDiskCache {
     }
 
     private static void handlePlayerReleased() {
+        sBackgroundAudioOnly = false;
         SabrVodDiskCache.resetAndWipe("player_released");
         cancelPrefetchImmediate("player_released");
         // Keep cached spans only if background audio-only isn't tearing down the app;
@@ -442,18 +519,18 @@ public final class SingleVideoDiskCache {
                 }
                 sSimpleCache = new SimpleCache(
                         dir,
-                        new LeastRecentlyUsedCacheEvictor(SingleVideoDiskCachePolicy.SIMPLE_CACHE_EVICTOR_MAX_BYTES),
+                        new SpanTrackingCacheEvictor(SingleVideoDiskCachePolicy.SIMPLE_CACHE_EVICTOR_MAX_BYTES),
                         new ExoDatabaseProvider(app));
                 return sSimpleCache;
             } catch (Throwable firstErr) {
                 Log.w(TAG, "SimpleCache init failed, resetting folder once: " + firstErr.getMessage());
-                deleteRecursive(dir);
+                SimpleCache.delete(dir, new ExoDatabaseProvider(app));
                 try {
                     //noinspection ResultOfMethodCallIgnored
                     dir.mkdirs();
                     sSimpleCache = new SimpleCache(
                             dir,
-                            new LeastRecentlyUsedCacheEvictor(SingleVideoDiskCachePolicy.SIMPLE_CACHE_EVICTOR_MAX_BYTES),
+                            new SpanTrackingCacheEvictor(SingleVideoDiskCachePolicy.SIMPLE_CACHE_EVICTOR_MAX_BYTES),
                             new ExoDatabaseProvider(app));
                     return sSimpleCache;
                 } catch (Throwable secondErr) {
@@ -473,16 +550,17 @@ public final class SingleVideoDiskCache {
         SimpleCache cache;
         synchronized (sCacheLock) {
             cache = sSimpleCache;
-        }
-        if (cache == null) {
-            // Cold-start cleanup before SimpleCache is even opened: delete stale dir files directly.
-            if (keepPrefix == null && sAppContext != null) {
-                File dir = new File(sAppContext.getCacheDir(), CACHE_DIR_NAME);
-                if (dir.exists()) {
-                    deleteRecursive(dir);
+            if (cache == null) {
+                // Cold-start cleanup inside sCacheLock so it never races getOrCreateSimpleCache()
+                // and properly drops ExoDatabaseProvider SQLite metadata tables.
+                if (keepPrefix == null && sAppContext != null) {
+                    File dir = new File(sAppContext.getCacheDir(), CACHE_DIR_NAME);
+                    if (dir.exists()) {
+                        SimpleCache.delete(dir, new ExoDatabaseProvider(sAppContext));
+                    }
                 }
+                return;
             }
-            return;
         }
         try {
             Set<String> keys = cache.getKeys();
@@ -548,21 +626,30 @@ public final class SingleVideoDiskCache {
     private static final class ObservingCacheDataSourceFactory implements DataSource.Factory {
         private final Context mContext;
         private final DataSource.Factory mUpstreamFactory;
+        private final String mBoundVideoId;
+        private final long mBoundGen;
 
-        ObservingCacheDataSourceFactory(Context context, DataSource.Factory upstreamFactory) {
+        ObservingCacheDataSourceFactory(
+                Context context, DataSource.Factory upstreamFactory, String boundVideoId, long boundGen) {
             mContext = context;
             mUpstreamFactory = upstreamFactory;
+            mBoundVideoId = boundVideoId != null ? boundVideoId : "";
+            mBoundGen = boundGen;
         }
 
         @Override
         public DataSource createDataSource() {
-            return new ObservingCacheDataSource(mContext, mUpstreamFactory.createDataSource());
+            return new ObservingCacheDataSource(
+                    mContext, mUpstreamFactory.createDataSource(), mBoundVideoId, mBoundGen);
         }
     }
 
     private static final class ObservingCacheDataSource implements DataSource {
         private final Context mContext;
         private final DataSource mUpstream;
+        private final String mBoundVideoId;
+        private final long mBoundGen;
+        private final CacheKeyFactory mBoundKeyFactory;
         private final List<TransferListener> mListeners = new ArrayList<>(2);
         private CacheDataSource mCacheDataSource;
         private DataSource mActiveDelegate;
@@ -571,6 +658,7 @@ public final class SingleVideoDiskCache {
         private long mOpenGen;
         private boolean mOpenIsAudio;
         private int mOpenItag;
+        private String mOpenTrackKey;
         private long mOpenClen;
         private long mOpenDurMs;
         private long mOpenStartByte;
@@ -578,9 +666,12 @@ public final class SingleVideoDiskCache {
         private long mLastRecordedEndByte;
         private ByteArrayOutputStream mSidxCapture;
 
-        ObservingCacheDataSource(Context context, DataSource upstream) {
+        ObservingCacheDataSource(Context context, DataSource upstream, String boundVideoId, long boundGen) {
             mContext = context;
             mUpstream = upstream;
+            mBoundVideoId = boundVideoId != null ? boundVideoId : "";
+            mBoundGen = boundGen;
+            mBoundKeyFactory = !mBoundVideoId.isEmpty() ? newBoundKeyFactory(mBoundVideoId) : null;
         }
 
         @Override
@@ -596,12 +687,14 @@ public final class SingleVideoDiskCache {
 
         private CacheDataSource getOrCreateCacheDataSource(SimpleCache cache) {
             if (mCacheDataSource == null) {
+                // Never pass FLAG_BLOCK_ON_CACHE on ExoPlayer's playback reader so seeking never
+                // stalls waiting on a concurrent prefetcher write lock.
                 CacheDataSourceFactory factory = new CacheDataSourceFactory(
                         cache,
                         () -> mUpstream,
                         new FileDataSourceFactory(),
                         new CacheDataSinkFactory(cache, CACHE_FRAGMENT_SIZE_BYTES),
-                        CacheDataSource.FLAG_BLOCK_ON_CACHE | CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR,
+                        CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR,
                         new CacheDataSource.EventListener() {
                             @Override
                             public void onCachedBytesRead(long cacheSizeBytes, long cachedBytesRead) {
@@ -612,7 +705,7 @@ public final class SingleVideoDiskCache {
                             public void onCacheIgnored(int reason) {
                             }
                         },
-                        sKeyFactory);
+                        mBoundKeyFactory);
                 mCacheDataSource = factory.createDataSource();
                 for (TransferListener l : mListeners) {
                     mCacheDataSource.addTransferListener(l);
@@ -624,7 +717,11 @@ public final class SingleVideoDiskCache {
         @Override
         public long open(DataSpec dataSpec) throws IOException {
             resetTracking();
-            SimpleCache cache = (sDiskCacheActiveForSource && !sCurrentSourceLive
+            boolean sourceMatchesActive = mBoundGen > 0L
+                    && mBoundGen == sGeneration.get()
+                    && !mBoundVideoId.isEmpty()
+                    && mBoundVideoId.equals(sActiveVideoId);
+            SimpleCache cache = (sourceMatchesActive && sDiskCacheActiveForSource && !sCurrentSourceLive
                     && dataSpec != null && dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET
                     && dataSpec.uri != null)
                     ? getOrCreateSimpleCache(mContext)
@@ -639,14 +736,15 @@ public final class SingleVideoDiskCache {
                 long durMs = parsed[3];
                 boolean isAudio = parsed[4] == 1L;
 
-                if (isCacheable && itag > 0) {
-                    long gen = sGeneration.get();
-                    onExoStreamChunkOpened(gen, uriStr, isAudio, itag, clen, durMs, dataSpec.position, dataSpec.length);
+                if (isCacheable && itag > 0 && mBoundGen == sGeneration.get()) {
+                    String trackKey = TubeTubeRustBridge.canonicalStreamCacheKey(mBoundVideoId, uriStr);
+                    onExoStreamChunkOpened(mBoundGen, trackKey, uriStr, isAudio, itag, clen, durMs, dataSpec.position, dataSpec.length);
 
                     mTracking = true;
-                    mOpenGen = gen;
+                    mOpenGen = mBoundGen;
                     mOpenIsAudio = isAudio;
                     mOpenItag = itag;
+                    mOpenTrackKey = trackKey;
                     mOpenClen = clen;
                     mOpenDurMs = durMs;
                     mOpenStartByte = Math.max(0L, dataSpec.position);
@@ -657,7 +755,7 @@ public final class SingleVideoDiskCache {
                             && dataSpec.length > 0L && dataSpec.length <= SIDX_CAPTURE_MAX_BYTES) {
                         boolean needSidx;
                         synchronized (sTrackLock) {
-                            needSidx = sVideoTrack.itag == itag && !sVideoTrack.sidxIngested;
+                            needSidx = trackKey.equals(sVideoTrack.trackKey) && !sVideoTrack.sidxIngested;
                         }
                         if (needSidx) {
                             mSidxCapture = new ByteArrayOutputStream((int) Math.min(dataSpec.length, SIDX_CAPTURE_MAX_BYTES));
@@ -744,7 +842,7 @@ public final class SingleVideoDiskCache {
             mLastRecordedEndByte = endByte;
             synchronized (sTrackLock) {
                 TrackCursor tc = mOpenIsAudio ? sAudioTrack : sVideoTrack;
-                if (tc.itag == mOpenItag) {
+                if (mOpenTrackKey != null && mOpenTrackKey.equals(tc.trackKey)) {
                     if (endByte > tc.exoReadEndByte) {
                         tc.exoReadEndByte = endByte;
                     }
@@ -755,6 +853,7 @@ public final class SingleVideoDiskCache {
 
         private void resetTracking() {
             mTracking = false;
+            mOpenTrackKey = null;
             mBytesRead = 0L;
             mLastRecordedEndByte = 0L;
             mSidxCapture = null;
@@ -762,7 +861,7 @@ public final class SingleVideoDiskCache {
     }
 
     private static void onExoStreamChunkOpened(
-            long gen, String uriStr, boolean isAudio, int itag, long clen, long durMs, long pos, long len) {
+            long gen, String trackKey, String uriStr, boolean isAudio, int itag, long clen, long durMs, long pos, long len) {
         if (gen != sGeneration.get()) {
             return;
         }
@@ -770,11 +869,9 @@ public final class SingleVideoDiskCache {
         boolean jumped = false;
         synchronized (sTrackLock) {
             TrackCursor tc = isAudio ? sAudioTrack : sVideoTrack;
-            if (tc.itag != 0 && tc.itag != itag) {
-                // Quality switched (e.g. 720p -> 1440p60): drop old track key & reset cursor cleanly.
-                if (!sActiveVideoId.isEmpty()) {
-                    evictedKey = "v_" + sActiveVideoId + "_i_" + tc.itag;
-                }
+            if (tc.trackKey != null && !tc.trackKey.equals(trackKey)) {
+                // Quality or audio language/DRC xtags switched: drop old track key & reset cursor cleanly.
+                evictedKey = tc.trackKey;
                 tc.reset();
                 sLastLoggedMilestoneBytes = 0L;
             }
@@ -783,6 +880,7 @@ public final class SingleVideoDiskCache {
                 jumped = true;
             }
             tc.itag = itag;
+            tc.trackKey = trackKey;
             tc.uri = uriStr;
             if (clen > 0L) {
                 tc.clen = clen;
@@ -841,7 +939,11 @@ public final class SingleVideoDiskCache {
     }
 
     private static void runPrefetchLoop(Context app, AtomicBoolean cancelToken) {
+        final String loopVideoId = sActiveVideoId;
         final long gen = sGeneration.get();
+        if (loopVideoId == null || loopVideoId.isEmpty() || !loopVideoId.equals(sActiveVideoId)) {
+            return;
+        }
         SimpleCache cache = getOrCreateSimpleCache(app);
         if (cache == null) {
             return;
@@ -853,14 +955,15 @@ public final class SingleVideoDiskCache {
         if (upstreamFactory == null) {
             upstreamFactory = new DefaultHttpDataSourceFactory("TubeTube");
         }
+        final CacheKeyFactory loopKeyFactory = newBoundKeyFactory(loopVideoId);
         CacheDataSourceFactory cacheDsFactory = new CacheDataSourceFactory(
                 cache,
                 upstreamFactory,
                 new FileDataSourceFactory(),
                 new CacheDataSinkFactory(cache, CACHE_FRAGMENT_SIZE_BYTES),
-                CacheDataSource.FLAG_BLOCK_ON_CACHE | CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR,
+                CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR,
                 null,
-                sKeyFactory);
+                loopKeyFactory);
         CacheDataSource cacheDs = cacheDsFactory.createDataSource();
 
         int consecutiveErrors = 0;
@@ -914,7 +1017,7 @@ public final class SingleVideoDiskCache {
             long videoContigEnd = stats[4];
             long audioContigEnd = audioCursor;
             if (audioItag > 0 && audioClen > 0L) {
-                String audioKey = TubeTubeRustBridge.canonicalStreamCacheKey(sActiveVideoId, audioUri);
+                String audioKey = TubeTubeRustBridge.canonicalStreamCacheKey(loopVideoId, audioUri);
                 long cachedAudioAhead = cache.getCachedLength(audioKey, audioCursor, Math.max(0L, audioClen - audioCursor));
                 if (cachedAudioAhead > 0L) {
                     audioContigEnd = audioCursor + cachedAudioAhead;
@@ -952,11 +1055,15 @@ public final class SingleVideoDiskCache {
                     sLastLoggedMilestoneBytes = stats[1];
                     long projMs = TubeTubeRustBridge.streamCacheDiskBufferedMs(
                             gen, 0L, 0L, videoDurMs, videoCursor);
-                    Log.i(TAG, "Prefetch COMPLETE videoId=" + sActiveVideoId + " itag=" + videoItag
+                    Log.i(TAG, "Prefetch COMPLETE videoId=" + loopVideoId + " itag=" + videoItag
                             + " diskCached=" + totalMb + "MB/" + (net.budgetBytes / SingleVideoDiskCachePolicy.MB)
                             + "MB (~" + (projMs / 1000L) + "s) cacheHits="
                             + (sTotalCacheHitBytes / SingleVideoDiskCachePolicy.MB) + "MB");
                 }
+                return;
+            }
+
+            if (cancelToken.get() || gen != sGeneration.get()) {
                 return;
             }
 
@@ -966,14 +1073,14 @@ public final class SingleVideoDiskCache {
             String targetUri = fetchAudio ? audioUri : videoUri;
             long targetClen = fetchAudio ? audioClen : videoClen;
             long targetDurMs = fetchAudio ? audioDurMs : videoDurMs;
-            String cacheKey = TubeTubeRustBridge.canonicalStreamCacheKey(sActiveVideoId, targetUri);
+            String cacheKey = TubeTubeRustBridge.canonicalStreamCacheKey(loopVideoId, targetUri);
 
             DataSpec spec = new DataSpec(Uri.parse(targetUri), gapStart, gapLen, cacheKey);
             try {
                 CacheUtil.cache(
                         spec,
                         cache,
-                        sKeyFactory,
+                        loopKeyFactory,
                         cacheDs,
                         scratch,
                         /* priorityTaskManager= */ null,
@@ -982,6 +1089,9 @@ public final class SingleVideoDiskCache {
                         cancelToken,
                         /* enableEOFException= */ false);
 
+                if (gen != sGeneration.get()) {
+                    return;
+                }
                 long actuallyCached = cache.getCachedLength(cacheKey, gapStart, gapLen);
                 if (actuallyCached > 0L) {
                     long totalBytes = TubeTubeRustBridge.streamCacheRecordSpan(
@@ -991,7 +1101,7 @@ public final class SingleVideoDiskCache {
                         sLastLoggedMilestoneBytes = totalBytes;
                         long projMs = TubeTubeRustBridge.streamCacheDiskBufferedMs(
                                 gen, 0L, 0L, videoDurMs, videoCursor);
-                        Log.i(TAG, "Prefetched videoId=" + sActiveVideoId + " itag=" + videoItag
+                        Log.i(TAG, "Prefetched videoId=" + loopVideoId + " itag=" + videoItag
                                 + " disk=" + (totalBytes / SingleVideoDiskCachePolicy.MB) + "MB/"
                                 + (net.budgetBytes / SingleVideoDiskCachePolicy.MB) + "MB"
                                 + " horizon=~" + (projMs / 1000L) + "s");

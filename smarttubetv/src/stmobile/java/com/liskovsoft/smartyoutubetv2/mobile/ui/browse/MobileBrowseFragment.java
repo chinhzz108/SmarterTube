@@ -555,6 +555,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         SectionMemoryCache.Snapshot memSnap = canUseL1FastPath
                 ? mMemoryCache.getFresh(acctTag, section.getId(), System.currentTimeMillis())
                 : null;
+        boolean restoredFromOffHeap = false;
         if (memSnap != null) {
             boolean restored = false;
             if (memSnap.isRowSection && mShelfAdapter != null && memSnap.shelves != null) {
@@ -583,16 +584,28 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                     }
                 }
                 double switchMs = (System.nanoTime() - switchStartNs) / 1_000_000.0;
+                if (!memSnap.fromOffHeap) {
+                    Log.i("TubeTubeNav", String.format(java.util.Locale.US,
+                            "L1 instant switch section=%d (%s) latencyMs=%.2f",
+                            section.getId(), section.getTitle(), switchMs));
+                    return;
+                }
+                // Off-heap snapshot restored in <1ms, but its Video/VideoGroup objects lack live
+                // MediaItem/continuation handles: render instantly and hydrate via SWR in background.
+                restoredFromOffHeap = true;
+                mShowingCachedSnapshot = true;
+                mAwaitingLiveSwrSwap = true;
+                mCachedSnapshotSectionId = section.getId();
+                mCachedSnapshotFingerprint = memSnap.fingerprint;
                 Log.i("TubeTubeNav", String.format(java.util.Locale.US,
-                        "L1 instant switch section=%d (%s) latencyMs=%.2f",
+                        "L1.5 off-heap SWR render section=%d (%s) latencyMs=%.2f",
                         section.getId(), section.getTitle(), switchMs));
-                return;
             }
         }
 
         // Tier 2 (L2 Rust TTFC Disk Cache): instant <5ms cold-switch render while network refreshes.
         boolean signedIn = MediaServiceManager.instance().getSelectedAccount() != null;
-        if (!requiresSignedInAccount(section.getId()) || signedIn) {
+        if (!restoredFromOffHeap && (!requiresSignedInAccount(section.getId()) || signedIn)) {
             if (section.getType() == BrowseSection.TYPE_ROW && isCacheableRowSection(section.getId())) {
                 tryRestoreCachedShelves(section.getId());
             } else if (section.getType() != BrowseSection.TYPE_ROW && isCacheableGridSection(section.getId())) {
@@ -1019,6 +1032,8 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                         if (prevState != null && mContentList.getLayoutManager() != null) {
                             mContentList.getLayoutManager().onRestoreInstanceState(prevState);
                         }
+                    } else if (!mGridAdapter.replaceVideoRefsInPlace(clean)) {
+                        mGridAdapter.setVideos(clean);
                     }
                     recordLiveGridForCache(clean);
                 }

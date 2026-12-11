@@ -49,6 +49,7 @@ public final class SectionMemoryCache {
         final List<Video> gridVideos;
         final long fingerprint;
         final long savedAtMs;
+        final boolean fromOffHeap;
         Parcelable layoutState;
 
         Snapshot(boolean isRowSection,
@@ -57,12 +58,23 @@ public final class SectionMemoryCache {
                  long fingerprint,
                  long savedAtMs,
                  Parcelable layoutState) {
+            this(isRowSection, shelves, gridVideos, fingerprint, savedAtMs, layoutState, false);
+        }
+
+        Snapshot(boolean isRowSection,
+                 List<VideoGroup> shelves,
+                 List<Video> gridVideos,
+                 long fingerprint,
+                 long savedAtMs,
+                 Parcelable layoutState,
+                 boolean fromOffHeap) {
             this.isRowSection = isRowSection;
             this.shelves = shelves;
             this.gridVideos = gridVideos;
             this.fingerprint = fingerprint;
             this.savedAtMs = savedAtMs;
             this.layoutState = layoutState;
+            this.fromOffHeap = fromOffHeap;
         }
 
         boolean isEmpty() {
@@ -308,11 +320,11 @@ public final class SectionMemoryCache {
         if (isRow) {
             List<VideoGroup> shelves = RustFeedCache.decodeShelvesPayload(raw);
             if (shelves.isEmpty()) return null;
-            restored = new Snapshot(true, shelves, null, meta[0], meta[1], state);
+            restored = new Snapshot(true, shelves, null, meta[0], meta[1], state, true);
         } else {
             List<Video> grid = RustFeedCache.decodeGridPayload(raw);
             if (grid.isEmpty()) return null;
-            restored = new Snapshot(false, null, grid, meta[0], meta[1], state);
+            restored = new Snapshot(false, null, grid, meta[0], meta[1], state, true);
         }
         // Promote back into hot Java slot (which automatically demotes the oldest hot entry).
         mHotEntries.put(key, restored);

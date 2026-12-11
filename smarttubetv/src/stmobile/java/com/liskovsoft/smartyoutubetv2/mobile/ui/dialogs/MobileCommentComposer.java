@@ -104,13 +104,14 @@ public final class MobileCommentComposer {
                     return;
                 }
                 String pageId = ytAccount.getPageIdToken();
+                String cacheKey = createParamsCacheKey(ytAccount, pageId, videoId);
                 boolean isReply = !TextUtils.isEmpty(parentCommentId);
 
                 String params;
                 if (isReply) {
                     params = TubeTubeRustBridge.encodeCreateReplyParams(videoId, parentCommentId);
                 } else {
-                    params = resolveCreateCommentParams(videoId, authHeader, pageId);
+                    params = resolveCreateCommentParams(cacheKey, videoId, authHeader, pageId);
                 }
 
                 PostOutcome outcome = submitCommentRequest(isReply, params, text, authHeader, pageId, false);
@@ -124,8 +125,9 @@ public final class MobileCommentComposer {
                 }
                 if (!outcome.ok && (outcome.httpCode == 400 || outcome.httpCode == 403)) {
                     if (!isReply && outcome.httpCode == 400) {
-                        // Cached dynamic createCommentParams may have expired; evict before retry.
-                        sCreateParamsCache.remove(videoId);
+                        // Cached dynamic createCommentParams may have expired; evict and re-fetch fresh params before retry.
+                        sCreateParamsCache.remove(cacheKey);
+                        params = resolveCreateCommentParams(cacheKey, videoId, authHeader, pageId);
                     }
                     // Retry with TV client context (matches SmartTube TV OAuth token client)
                     PostOutcome tvOutcome = submitCommentRequest(isReply, params, text, authHeader, pageId, true);
@@ -206,8 +208,14 @@ public final class MobileCommentComposer {
         sCreateParamsCache.clear();
     }
 
-    private static String resolveCreateCommentParams(String videoId, String authHeader, @Nullable String pageId) {
-        String cached = sCreateParamsCache.get(videoId);
+    private static String createParamsCacheKey(YouTubeAccount account, @Nullable String pageId, String videoId) {
+        String refresh = account.getRefreshToken();
+        int refreshHash = refresh != null ? refresh.hashCode() : 0;
+        return refreshHash + "|" + (pageId != null ? pageId : "") + "|" + videoId;
+    }
+
+    private static String resolveCreateCommentParams(String cacheKey, String videoId, String authHeader, @Nullable String pageId) {
+        String cached = sCreateParamsCache.get(cacheKey);
         if (!TextUtils.isEmpty(cached)) {
             return cached;
         }
@@ -233,7 +241,7 @@ public final class MobileCommentComposer {
                         if (sCreateParamsCache.size() >= 128) {
                             sCreateParamsCache.clear();
                         }
-                        sCreateParamsCache.put(videoId, extracted);
+                        sCreateParamsCache.put(cacheKey, extracted);
                         return extracted;
                     }
                 }

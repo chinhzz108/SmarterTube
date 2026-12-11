@@ -191,10 +191,20 @@ public class ViewManager {
         Activity get();
     }
 
+    /** MOD (phone): optional intent decorator for same-task launches (preserves Freeform/Floating Window). */
+    public interface IntentModifier {
+        void modify(Activity foreground, Intent intent);
+    }
+
     private ForegroundActivityProvider mForegroundActivityProvider;
+    private IntentModifier mIntentModifier;
 
     public void setForegroundActivityProvider(ForegroundActivityProvider provider) {
         mForegroundActivityProvider = provider;
+    }
+
+    public void setIntentModifier(IntentModifier modifier) {
+        mIntentModifier = modifier;
     }
 
     private void startActivity(Class<?> activityClass) {
@@ -204,10 +214,15 @@ public class ViewManager {
         mPendingActivityClass = activityClass;
 
         // MOD (phone): a flavor may ask for child screens to start from the foreground activity so
-        // they join its task. Unset (TV, upstream) = the original path below, unchanged.
+        // they join its task (preserving Freeform / Gaming Sidebar floating windows). Unset (TV)
+        // keeps the original path below unchanged.
         Activity foreground = mForegroundActivityProvider != null ? mForegroundActivityProvider.get() : null;
         if (foreground != null) {
-            safeStartActivity(foreground, new Intent(foreground, activityClass));
+            Intent intent = new Intent(foreground, activityClass);
+            if (mIntentModifier != null) {
+                mIntentModifier.modify(foreground, intent);
+            }
+            safeStartActivity(foreground, intent);
             return;
         }
 

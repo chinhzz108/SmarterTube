@@ -214,10 +214,37 @@ public abstract class MobileActivity extends MotherActivity {
      * {@code screenOrientation="behind"} (the settings dialog, playback) keep their own
      * orientation behaviour untouched.
      */
+    private boolean isInMultiWindowCompat() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode();
+    }
+
     private void allowLandscapeOnTablets() {
+        if (isInMultiWindowCompat()) {
+            // Never lock portrait inside Freeform / Gaming Sidebar floating windows or Split-Screen.
+            if (getRequestedOrientation() == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            }
+            return;
+        }
         boolean isTablet = getResources().getConfiguration().smallestScreenWidthDp >= 600;
         if (isTablet && getRequestedOrientation() == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER);
+        }
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean isInMultiWindowMode) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode);
+        if (isInMultiWindowMode) {
+            if (getRequestedOrientation() == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            }
+        } else {
+            allowLandscapeOnTablets();
+            if (showsSystemBars()) {
+                ImmersiveBars.showSystemBars(this);
+                applyKakashiSystemBars();
+            }
         }
     }
 
@@ -236,7 +263,7 @@ public abstract class MobileActivity extends MotherActivity {
         if (mMiniPlayerBar != null) {
             mMiniPlayerBar.onResume();
         }
-        if (showsSystemBars()) {
+        if (showsSystemBars() && !isInMultiWindowCompat()) {
             ImmersiveBars.showSystemBars(this);
             applyKakashiSystemBars();
         }
@@ -269,7 +296,7 @@ public abstract class MobileActivity extends MotherActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && showsSystemBars()) {
+        if (hasFocus && showsSystemBars() && !isInMultiWindowCompat()) {
             ImmersiveBars.showSystemBars(this);
             applyKakashiSystemBars();
         }

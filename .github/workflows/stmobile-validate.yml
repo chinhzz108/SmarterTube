@@ -54,6 +54,14 @@ jobs:
           grep -E 'protected\s+void\s+setupViewManager' \
             smarttubetv/src/main/java/com/liskovsoft/smartyoutubetv2/tv/ui/main/MainApplication.java
 
+      - name: Verify Gaming Sidebar / Freeform manifest configuration
+        run: |
+          grep -E 'android:resizeableActivity="true"' smarttubetv/src/stmobile/AndroidManifest.xml
+          grep -E 'android:launchMode="singleTop"' smarttubetv/src/stmobile/AndroidManifest.xml
+
+      - name: Run Rust native core unit tests (cargo test)
+        run: cargo test --manifest-path rust/tubetube_core/Cargo.toml
+
       - name: Determine build matrix & signing availability
         id: signing
         env:

@@ -1,5 +1,6 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.base;
 
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -295,14 +296,27 @@ public final class TextLinks {
             }
             String lowerHost = host.toLowerCase(Locale.ROOT);
             Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-            // YouTube links open in this app (it has the intent filter), everything else externally.
-            if (lowerHost.equals("youtu.be") || lowerHost.equals("youtube.com") || lowerHost.endsWith(".youtube.com")) {
+            // Pin only the exact YouTube hosts handled by SplashActivity's <intent-filter> so
+            // music.youtube.com / studio.youtube.com / support.youtube.com still open externally.
+            boolean internalYoutubeHost = lowerHost.equals("youtu.be")
+                    || lowerHost.equals("youtube.com")
+                    || lowerHost.equals("www.youtube.com")
+                    || lowerHost.equals("m.youtube.com");
+            if (internalYoutubeHost) {
                 intent.setPackage(context.getPackageName());
             } else {
                 intent.addCategory(Intent.CATEGORY_BROWSABLE);
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent);
+            try {
+                context.startActivity(intent);
+            } catch (ActivityNotFoundException e) {
+                if (internalYoutubeHost) {
+                    intent.setPackage(null);
+                    intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                    context.startActivity(intent);
+                }
+            }
         } catch (Exception e) {
             // No handler for the link — nothing sensible to do.
         }

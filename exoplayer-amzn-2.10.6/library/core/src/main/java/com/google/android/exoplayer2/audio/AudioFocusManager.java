@@ -201,6 +201,7 @@ public final class AudioFocusManager {
     if (CallAudioFocusPolicy.shouldResetFocusLossOnUserPlay(
         sAllowPlaybackDuringCall,
         audioFocusState == AUDIO_FOCUS_STATE_LOSS_TRANSIENT
+            || audioFocusState == AUDIO_FOCUS_STATE_LOSS_TRANSIENT_DUCK
             || audioFocusState == AUDIO_FOCUS_STATE_LOST_FOCUS)) {
       abandonAudioFocus(/* forceAbandon= */ true);
     }
@@ -307,6 +308,7 @@ public final class AudioFocusManager {
         abandonAudioFocusDefault();
       }
       audioFocusState = AUDIO_FOCUS_STATE_NO_FOCUS;
+      setVolumeMultiplierIfNeeded(VOLUME_MULTIPLIER_DEFAULT);
     }
   }
 

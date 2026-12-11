@@ -414,10 +414,12 @@ fn write_opt_str16(out: &mut Vec<u8>, s: Option<&str>) {
     match s {
         Some(v) => {
             out.push(1);
-            let b = v.as_bytes();
-            let len = b.len().min(u16::MAX as usize);
+            let mut len = v.len().min(u16::MAX as usize);
+            while len > 0 && !v.is_char_boundary(len) {
+                len -= 1;
+            }
             out.extend_from_slice(&(len as u16).to_le_bytes());
-            out.extend_from_slice(&b[..len]);
+            out.extend_from_slice(&v.as_bytes()[..len]);
         }
         None => out.push(0),
     }

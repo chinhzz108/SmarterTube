@@ -41,6 +41,7 @@ public final class MobileLowRamLoadControl extends DefaultLoadControl {
     private final boolean mHasAtLeast4GbRam;
     private final boolean mIsLowBufferMode;
     private boolean mHadVideo;
+    private int mLastTargetBufferBytes;
 
     public static MobileLowRamLoadControl create(int bufferType, boolean hasAtLeast4GbRam) {
         boolean isLow = bufferType == PlayerData.BUFFER_LOW;
@@ -110,11 +111,28 @@ public final class MobileLowRamLoadControl extends DefaultLoadControl {
     }
 
     @Override
+    public boolean shouldContinueLoading(long bufferedDurationUs, float playbackSpeed) {
+        if (bufferedDurationUs < C.msToUs(VOD_BUFFER_FOR_PLAYBACK_MS)) {
+            // Prevent multi-track byte-cap deadlock: when one track fills the tight 8/12/16 MB
+            // RAM cap while the peer track has < 1.5s buffered, allow loading up to a 2x safety
+            // ceiling so ExoPlayer never stalls permanently in STATE_BUFFERING.
+            long safetyCap = mLastTargetBufferBytes > 0
+                    ? (long) mLastTargetBufferBytes * 2L
+                    : 32L * 1024L * 1024L;
+            if (getAllocator().getTotalBytesAllocated() < safetyCap) {
+                return true;
+            }
+        }
+        return super.shouldContinueLoading(bufferedDurationUs, playbackSpeed);
+    }
+
+    @Override
     protected int calculateTargetBufferSize(Renderer[] renderers, TrackSelectionArray trackSelectionArray) {
         boolean hasVideo = hasVideoTrack(renderers, trackSelectionArray);
         boolean diskActive = SingleVideoDiskCache.isDiskCacheActiveForCurrentSource();
         int target = SingleVideoDiskCachePolicy.computeRamTargetBytes(
                 hasVideo, mHasAtLeast4GbRam, diskActive, mIsLowBufferMode);
+        mLastTargetBufferBytes = target;
         Log.i(TAG, "RAM targetBuffer=" + (target / (1024 * 1024)) + "MB (hasVideo=" + hasVideo
                 + ", diskBacked=" + diskActive + ", ram4g=" + mHasAtLeast4GbRam + ", low=" + mIsLowBufferMode + ")");
         return target;

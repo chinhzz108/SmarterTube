@@ -145,4 +145,14 @@ public class SettingsSearchIndexTest {
         assertTrue(SettingsSearchIndex.filter(sample(), "\u0301 \u0301").isEmpty());
         assertTrue(SettingsSearchIndex.filter(sample(), "\u0300\u0301\u0302").isEmpty());
     }
+
+    @Test
+    public void compiledIndexRecoversCleanlyAfterNativeClear() {
+        SettingsSearchIndex.CompiledIndex idx = SettingsSearchIndex.compile(sample());
+        idx.release();
+        // Even if native index was cleared (e.g. background memory trim), searching recovers seamlessly.
+        List<SettingsSearchIndex.Entry> hits = idx.filter("subtitles");
+        assertEquals(1, hits.size());
+        assertEquals("Subtitles", hits.get(0).title);
+    }
 }

@@ -51,11 +51,12 @@ impl ResidentSettingsIndex {
             }
             title_ranges.push((t_start, t_end));
         }
+        let max_keys = count.max(1);
         Some(Self {
             folded_flat: folded_vec.into_boxed_slice(),
             title_ranges: title_ranges.into_boxed_slice(),
             dedup_key_ids: dedup_key_ids.to_vec().into_boxed_slice(),
-            unique_key_count: unique_key_count.max(1),
+            unique_key_count: unique_key_count.clamp(1, max_keys),
             entry_count: count,
         })
     }
@@ -137,13 +138,10 @@ pub fn settings_index_build(
     }
 }
 
-pub fn settings_index_query(query: &str, max_results: usize) -> Vec<i32> {
+pub fn settings_index_query(query: &str, max_results: usize) -> Option<Vec<i32>> {
     match global_settings_index().lock() {
-        Ok(g) => match g.as_ref() {
-            Some(idx) => idx.query(query, max_results),
-            None => Vec::new(),
-        },
-        Err(_) => Vec::new(),
+        Ok(g) => g.as_ref().map(|idx| idx.query(query, max_results)),
+        Err(_) => None,
     }
 }
 

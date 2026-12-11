@@ -17,6 +17,7 @@ public class TextureViewWrapper implements SurfaceWrapper {
     private int mState = SURFACE_NOT_CREATED;
     private final TextureView mVideoSurface;
     private SurfaceHolder.Callback mMediaPlaybackCallback;
+    private Surface mSurface;
 
     @SuppressLint("WrongConstant")
     public TextureViewWrapper(Context context, ViewGroup root) {
@@ -25,24 +26,31 @@ public class TextureViewWrapper implements SurfaceWrapper {
         mVideoSurface.setSurfaceTextureListener(new SurfaceTextureListener() {
             @Override
             public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+                releaseCachedSurface();
+                mSurface = new Surface(surface);
                 if (mMediaPlaybackCallback != null) {
-                    mMediaPlaybackCallback.surfaceCreated(new TextureViewSurfaceHolder(new Surface(surface)));
+                    mMediaPlaybackCallback.surfaceCreated(new TextureViewSurfaceHolder(mSurface));
                 }
                 mState = SURFACE_CREATED;
             }
 
             @Override
             public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+                if (mSurface == null || !mSurface.isValid()) {
+                    releaseCachedSurface();
+                    mSurface = new Surface(surface);
+                }
                 if (mMediaPlaybackCallback != null) {
-                    mMediaPlaybackCallback.surfaceChanged(new TextureViewSurfaceHolder(new Surface(surface)), 4, width, height);
+                    mMediaPlaybackCallback.surfaceChanged(new TextureViewSurfaceHolder(mSurface), 4, width, height);
                 }
             }
 
             @Override
             public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
                 if (mMediaPlaybackCallback != null) {
-                    mMediaPlaybackCallback.surfaceDestroyed(new TextureViewSurfaceHolder(new Surface(surface)));
+                    mMediaPlaybackCallback.surfaceDestroyed(new TextureViewSurfaceHolder(mSurface));
                 }
+                releaseCachedSurface();
                 mState = SURFACE_NOT_CREATED;
 
                 return true;
@@ -55,6 +63,16 @@ public class TextureViewWrapper implements SurfaceWrapper {
         });
     }
 
+    private void releaseCachedSurface() {
+        if (mSurface != null) {
+            try {
+                mSurface.release();
+            } catch (Throwable ignored) {
+            }
+            mSurface = null;
+        }
+    }
+
     /**
      * Adds {@link SurfaceHolder.Callback} to {@link SurfaceView}.
      */
@@ -63,7 +81,13 @@ public class TextureViewWrapper implements SurfaceWrapper {
 
         if (callback != null) {
             if (mState == SURFACE_CREATED) {
-                mMediaPlaybackCallback.surfaceCreated(new TextureViewSurfaceHolder(new Surface(mVideoSurface.getSurfaceTexture())));
+                if ((mSurface == null || !mSurface.isValid()) && mVideoSurface.getSurfaceTexture() != null) {
+                    releaseCachedSurface();
+                    mSurface = new Surface(mVideoSurface.getSurfaceTexture());
+                }
+                if (mSurface != null) {
+                    mMediaPlaybackCallback.surfaceCreated(new TextureViewSurfaceHolder(mSurface));
+                }
             }
         }
     }

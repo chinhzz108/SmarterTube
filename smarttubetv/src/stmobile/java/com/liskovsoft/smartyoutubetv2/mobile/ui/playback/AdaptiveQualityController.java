@@ -239,10 +239,12 @@ final class AdaptiveQualityController {
             return;
         }
 
-        // 4. Sample real media-chunk receive throughput once playback/buffering is underway.
+        // 4. Sample real media-chunk receive throughput ONLY while actively loading/playing.
         long rxNow = readUidRxBytes();
-        if (mLastRxBytes >= 0L && rxNow >= mLastRxBytes && mLastSampleMs > 0L) {
-            int updatedKbps = mPolicy.recordBytesSample(rxNow - mLastRxBytes, nowMs - mLastSampleMs, isStalling);
+        if (playWhenReady && (isLoading || isStalling)
+                && mLastRxBytes >= 0L && rxNow >= mLastRxBytes && mLastSampleMs > 0L) {
+            int updatedKbps = mPolicy.recordBytesSample(
+                    rxNow - mLastRxBytes, nowMs - mLastSampleMs, isStalling, bufferAheadMs);
             if (updatedKbps > 0) {
                 sSessionEwmaKbps = updatedKbps;
                 sSessionEwmaUpdatedMs = nowMs;
@@ -252,11 +254,12 @@ final class AdaptiveQualityController {
         mLastSampleMs = nowMs;
 
         // 5. Continuous anti-rebuffer & step-up evaluation.
+        boolean isLive = video != null && video.isLive;
         AdaptiveQualityPolicy.Decision decision = mPolicy.evaluate(
                 nowMs, tiers, currentIdx,
                 positionMs, durationMs, bufferAheadMs,
                 playWhenReady, isPlaying, isLoading,
-                mHost.getSpeed(), net.isWifi, net.isMetered, net.linkDownKbps);
+                mHost.getSpeed(), net.isWifi, net.isMetered, net.linkDownKbps, isLive);
         if (decision.action != AdaptiveQualityPolicy.Action.KEEP && decision.target != null) {
             applyDecision(decision, tiers.get(currentIdx), bufferAheadMs, net);
         }

@@ -650,7 +650,13 @@ pub fn avatar_flush_file(path: &str) -> bool {
         }
         Err(_) => return false,
     };
-    write_file_atomic(Path::new(path), &blob)
+    let ok = write_file_atomic(Path::new(path), &blob);
+    if !ok {
+        if let Ok(mut g) = global_avatar_store().lock() {
+            g.dirty = true;
+        }
+    }
+    ok
 }
 
 pub fn avatar_trim(max_entries: usize) {
@@ -696,6 +702,9 @@ pub fn load_ttfc_file(path: &str) -> Option<(i64, Vec<u8>)> {
 }
 
 pub(crate) fn write_file_atomic(dest: &Path, data: &[u8]) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             if fs::create_dir_all(parent).is_err() {
@@ -705,7 +714,8 @@ pub(crate) fn write_file_atomic(dest: &Path, data: &[u8]) -> bool {
     }
     let mut tmp = PathBuf::from(dest.as_os_str());
     let pid = std::process::id();
-    let suffix = format!(".{}.tmp", pid);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let suffix = format!(".{}.{}.tmp", pid, seq);
     tmp.as_mut_os_string().push(suffix);
 
     if fs::write(&tmp, data).is_err() {

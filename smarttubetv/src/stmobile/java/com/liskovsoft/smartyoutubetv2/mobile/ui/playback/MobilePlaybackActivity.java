@@ -698,6 +698,12 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     @Override
     protected void onDestroy() {
         Log.d(TAG_MINI, "player onDestroy: minimised=" + MiniPlayerState.isMinimised() + " finishing=" + isFinishing());
+        View decor = getWindow() != null ? getWindow().getDecorView() : null;
+        if (decor != null) {
+            decor.removeCallbacks(mReassertFullscreen);
+            decor.setOnSystemUiVisibilityChangeListener(null);
+            ViewCompat.setOnApplyWindowInsetsListener(decor, null);
+        }
         if (isFinishing()) {
             SleepTimerController.cancel();
         }
@@ -941,6 +947,9 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
+            if (mMobileFragment != null) {
+                mMobileFragment.exitBackgroundAudioOnlyIfVisible("windowFocus");
+            }
             reapplyFullscreen();
         }
     }
@@ -996,9 +1005,24 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         return orientation == Configuration.ORIENTATION_LANDSCAPE;
     }
 
+    private boolean isInMultiWindowCompat() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode();
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean isInMultiWindowMode) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode);
+        syncDisplayMetricsToWindow(null);
+        applyOrientationForCurrentVideo();
+        reapplyFullscreen();
+        if (mMobileFragment != null) {
+            mMobileFragment.applyMobileLayout();
+        }
+    }
+
     /** True only when watching edge-to-edge fullscreen video (landscape or upright fullscreen). */
     public boolean isFullscreenPlayer() {
-        if (isInPipMode()) {
+        if (isInPipMode() || isInMultiWindowCompat()) {
             return false;
         }
         boolean landscape = isLandscapeOrientation();
@@ -1007,7 +1031,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     }
 
     public void reapplyFullscreen() {
-        if (isInPipMode()) {
+        if (isInPipMode() || isInMultiWindowCompat()) {
             return;
         }
         if (isFullscreenPlayer()) {
@@ -1040,6 +1064,9 @@ public class MobilePlaybackActivity extends PlaybackActivity {
             dm.scaledDensity = cached.scaledDensity;
             dm.densityDpi = cached.densityDpi;
         }
+        if (isInMultiWindowCompat()) {
+            return;
+        }
         int orientation = config != null && config.orientation != Configuration.ORIENTATION_UNDEFINED
                 ? config.orientation
                 : (mCurrentOrientation != Configuration.ORIENTATION_UNDEFINED
@@ -1067,7 +1094,10 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     }
 
     private void reassertFullscreen() {
-        if (!isInPipMode() && isFullscreenPlayer()) {
+        if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) {
+            return;
+        }
+        if (!isInPipMode() && !isInMultiWindowCompat() && isFullscreenPlayer()) {
             ImmersiveBars.reassertFullscreenPlayer(this);
         }
     }
@@ -1105,6 +1135,12 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     }
 
     void applyOrientationForCurrentVideo() {
+        if (isInMultiWindowCompat()) {
+            // Preserve Freeform / Gaming Sidebar floating window without forcing host game rotation.
+            stopOrientationWatch();
+            mForcedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+            return;
+        }
         Video video = PlaybackPresenter.instance(this).getVideo();
 
         if (video != null && video.isShorts) {

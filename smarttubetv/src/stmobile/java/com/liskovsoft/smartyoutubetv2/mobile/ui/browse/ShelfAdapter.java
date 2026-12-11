@@ -163,6 +163,8 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
             } else {
                 adapter.setVideos(all);
             }
+        } else if (!adapter.replaceVideoRefsInPlace(all)) {
+            adapter.setVideos(all);
         }
         if (titleChanged) {
             notifyItemChanged(index);

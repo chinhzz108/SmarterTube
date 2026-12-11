@@ -159,7 +159,13 @@ public final class ChannelAvatarLoader {
     private void pump(Context context) {
         while (mRunning.size() < MAX_CONCURRENT && !mQueue.isEmpty()) {
             Video video = mQueue.pollLast(); // newest first: what is on screen now
+            if (video == null) {
+                continue;
+            }
             String channelId = keyOf(video);
+            if (channelId == null || mRunning.contains(channelId)) {
+                continue;
+            }
             List<Callback> list = mWaiting.get(channelId);
             if (list == null || list.isEmpty()) {
                 mWaiting.remove(channelId); // scrolled past; may be re-requested later
@@ -167,7 +173,8 @@ public final class ChannelAvatarLoader {
             }
             MediaItemService service = YouTubeServiceManager.instance().getMediaItemService();
             if (service == null) {
-                finish(context, channelId, null);
+                // Transiently unavailable service: drop waiting list without permanently poisoning negative cache.
+                mWaiting.remove(channelId);
                 continue;
             }
             mRunning.add(channelId);
@@ -178,17 +185,19 @@ public final class ChannelAvatarLoader {
                             : service.getMetadataObserve(video.videoId, video.getPlaylistId(),
                                     video.playlistIndex, video.playlistParams),
                     (MediaItemMetadata metadata) -> {
-                        mActions.remove(holder[0]);
+                        if (holder[0] != null) mActions.remove(holder[0]);
                         if (metadata != null && metadata.getChannelId() != null && channelId.startsWith("a:")) {
                             MobileCardAvatarPrefs.putUrl(context, "id_" + channelId, metadata.getChannelId());
                         }
                         finish(context, channelId, metadata != null ? metadata.getAuthorImageUrl() : null);
                     },
                     error -> {
-                        mActions.remove(holder[0]);
+                        if (holder[0] != null) mActions.remove(holder[0]);
                         finish(context, channelId, null);
                     });
-            mActions.add(holder[0]);
+            if (holder[0] != null && !holder[0].isDisposed()) {
+                mActions.add(holder[0]);
+            }
         }
     }
 

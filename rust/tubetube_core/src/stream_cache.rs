@@ -105,6 +105,32 @@ impl TrackState {
         self.total_bytes = total;
     }
 
+    /// Subtracts `[rem_start, rem_end)` from tracked spans (called when SimpleCache LRU evicts a span).
+    fn remove_span(&mut self, rem_start: u64, rem_end: u64) {
+        if rem_end <= rem_start || self.spans.is_empty() {
+            return;
+        }
+        let mut out: Vec<(u64, u64)> = Vec::with_capacity(self.spans.len() + 1);
+        let mut total = 0u64;
+        for &(s, e) in &self.spans {
+            if e <= rem_start || s >= rem_end {
+                out.push((s, e));
+                total += e - s;
+            } else {
+                if s < rem_start {
+                    out.push((s, rem_start));
+                    total += rem_start - s;
+                }
+                if e > rem_end && out.len() < MAX_SPANS_PER_TRACK {
+                    out.push((rem_end, e));
+                    total += e - rem_end;
+                }
+            }
+        }
+        self.spans = out;
+        self.total_bytes = total;
+    }
+
     /// Returns the end byte offset of the contiguous cached region starting at (or covering) `from_byte`.
     /// If `from_byte` lies just slightly ahead of the end of a span (within 256 KiB alignment),
     /// or inside a span, returns the span's end; otherwise returns `from_byte`.
@@ -251,6 +277,44 @@ impl StreamSpanTracker {
         (self.video.total_bytes + self.audio.total_bytes) as i64
     }
 
+    pub fn remove_span(
+        &mut self,
+        generation: i64,
+        is_audio: bool,
+        itag: i32,
+        start: u64,
+        end: u64,
+    ) -> i64 {
+        if generation != self.generation || itag <= 0 || end <= start {
+            return -1;
+        }
+        let track = if is_audio { &mut self.audio } else { &mut self.video };
+        if track.itag != itag {
+            return (self.video.total_bytes + self.audio.total_bytes) as i64;
+        }
+        track.remove_span(start, end);
+        (self.video.total_bytes + self.audio.total_bytes) as i64
+    }
+
+    pub fn ingest_sidx_entries(
+        &mut self,
+        generation: i64,
+        is_audio: bool,
+        itag: i32,
+        entries: Vec<SidxEntry>,
+    ) -> i32 {
+        if generation != self.generation || itag <= 0 || entries.is_empty() {
+            return 0;
+        }
+        let track = if is_audio { &mut self.audio } else { &mut self.video };
+        if track.itag != itag {
+            track.reset(itag);
+        }
+        let count = entries.len() as i32;
+        track.sidx = entries;
+        count
+    }
+
     pub fn ingest_sidx(
         &mut self,
         generation: i64,
@@ -263,16 +327,7 @@ impl StreamSpanTracker {
             return 0;
         }
         let entries = parse_sidx_bytes(bytes, base_offset);
-        if entries.is_empty() {
-            return 0;
-        }
-        let track = if is_audio { &mut self.audio } else { &mut self.video };
-        if track.itag != itag {
-            track.reset(itag);
-        }
-        let count = entries.len() as i32;
-        track.sidx = entries;
-        count
+        self.ingest_sidx_entries(generation, is_audio, itag, entries)
     }
 
     pub fn plan_next_prefetch(
@@ -428,6 +483,19 @@ pub fn record_span(
     }
 }
 
+pub fn remove_span(
+    generation: i64,
+    is_audio: bool,
+    itag: i32,
+    start: u64,
+    end: u64,
+) -> i64 {
+    match global_tracker().lock() {
+        Ok(mut t) => t.remove_span(generation, is_audio, itag, start, end),
+        Err(e) => e.into_inner().remove_span(generation, is_audio, itag, start, end),
+    }
+}
+
 pub fn ingest_sidx(
     generation: i64,
     is_audio: bool,
@@ -435,9 +503,18 @@ pub fn ingest_sidx(
     base_offset: u64,
     bytes: &[u8],
 ) -> i32 {
+    if itag <= 0 || bytes.len() < 32 {
+        return 0;
+    }
+    // Parse untrusted ISO BMFF bytes BEFORE acquiring global_tracker() lock so UI SeekBar
+    // ticks can never block behind sidx parsing.
+    let entries = parse_sidx_bytes(bytes, base_offset);
+    if entries.is_empty() {
+        return 0;
+    }
     match global_tracker().lock() {
-        Ok(mut t) => t.ingest_sidx(generation, is_audio, itag, base_offset, bytes),
-        Err(e) => e.into_inner().ingest_sidx(generation, is_audio, itag, base_offset, bytes),
+        Ok(mut t) => t.ingest_sidx_entries(generation, is_audio, itag, entries),
+        Err(e) => e.into_inner().ingest_sidx_entries(generation, is_audio, itag, entries),
     }
 }
 
@@ -693,14 +770,18 @@ pub fn parse_videoplayback_url(uri: &str) -> ParsedStreamUrl {
 pub fn canonical_cache_key(video_id: &str, uri: &str) -> String {
     let parsed = parse_videoplayback_url(uri);
     if parsed.is_cacheable_vod && !video_id.is_empty() && parsed.itag > 0 {
+        let xtags_suffix = match find_url_param(uri.as_bytes(), b"xtags") {
+            Some(xt) if !xt.is_empty() => format!("_x_{:016x}", fnv1a_64(xt)),
+            _ => String::new(),
+        };
         if parsed.has_explicit_range {
             if let Some(range) = find_url_param(uri.as_bytes(), b"range") {
                 if let Ok(rstr) = std::str::from_utf8(range) {
-                    return format!("v_{}_i_{}_r_{}", video_id, parsed.itag, rstr);
+                    return format!("v_{}_i_{}{}_r_{}", video_id, parsed.itag, xtags_suffix, rstr);
                 }
             }
         }
-        return format!("v_{}_i_{}", video_id, parsed.itag);
+        return format!("v_{}_i_{}{}", video_id, parsed.itag, xtags_suffix);
     }
     let h = fnv1a_64(uri.as_bytes());
     if video_id.is_empty() {
@@ -748,15 +829,15 @@ pub fn parse_sidx_bytes(data: &[u8], base_offset: u64) -> Vec<SidxEntry> {
     let mut sidx_box_end_local = 0usize;
     let mut sidx_header_size = 8usize;
 
-    while pos + 8 <= len {
+    while pos.checked_add(8).map_or(false, |end| end <= len) {
         let size32 = match read_be_u32(data, pos) {
             Some(v) => v as usize,
             None => break,
         };
         let box_type = &data[pos + 4..pos + 8];
         let (box_size, hdr_size) = if size32 == 1 {
-            let size64 = match read_be_u64(data, pos + 8) {
-                Some(v) => v as usize,
+            let size64 = match read_be_u64(data, pos + 8).and_then(|v| usize::try_from(v).ok()) {
+                Some(v) => v,
                 None => break,
             };
             (size64, 16usize)
@@ -765,16 +846,20 @@ pub fn parse_sidx_bytes(data: &[u8], base_offset: u64) -> Vec<SidxEntry> {
         } else {
             (size32, 8usize)
         };
-        if box_size < hdr_size || pos + box_size > len {
+        let box_end = match pos.checked_add(box_size) {
+            Some(end) => end,
+            None => break,
+        };
+        if box_size < hdr_size || box_end > len {
             break;
         }
         if box_type == b"sidx" {
             sidx_start = Some(pos);
-            sidx_box_end_local = pos + box_size;
+            sidx_box_end_local = box_end;
             sidx_header_size = hdr_size;
             break;
         }
-        pos += box_size;
+        pos = box_end;
     }
 
     let box_pos = match sidx_start {
@@ -882,8 +967,9 @@ pub const UMP_FLAG_ERROR: i64 = 2;
 pub const UMP_FLAG_RELOAD: i64 = 4;
 pub const UMP_FLAG_END_OF_TRACK: i64 = 8;
 
-/// Reads a YouTube UMP variable-length integer (1..5 bytes, matching `UMPDecoder.java`).
-fn read_ump_varint<R: Read>(r: &mut R) -> Option<u32> {
+/// Reads a YouTube UMP variable-length integer (1..5 bytes, matching `UMPDecoder.java`)
+/// and returns `(value, bytes_consumed)`.
+fn read_ump_varint_counted<R: Read>(r: &mut R) -> Option<(u32, u64)> {
     let mut first = [0u8; 1];
     if r.read_exact(&mut first).is_err() {
         return None;
@@ -918,7 +1004,7 @@ fn read_ump_varint<R: Read>(r: &mut R) -> Option<u32> {
             shift += 8;
         }
     }
-    Some(result)
+    Some((result, size as u64))
 }
 
 /// Reads a standard protobuf base-128 varint from `buf[*pos..]`.
@@ -950,10 +1036,11 @@ fn skip_proto_field(buf: &[u8], pos: &mut usize, wire_type: u32) -> bool {
         }
         2 => {
             if let Some(len) = read_proto_varint(buf, pos) {
-                let l = len as usize;
-                if l <= buf.len().saturating_sub(*pos) {
-                    *pos += l;
-                    return true;
+                if let Ok(l) = usize::try_from(len) {
+                    if l <= buf.len().saturating_sub(*pos) {
+                        *pos += l;
+                        return true;
+                    }
                 }
             }
             false
@@ -1034,13 +1121,16 @@ fn parse_media_header_proto(buf: &[u8]) -> ParsedMediaHeader {
             }
             (15, 2) => {
                 if let Some(len) = read_proto_varint(buf, &mut pos) {
-                    let l = len as usize;
-                    if l <= buf.len().saturating_sub(pos) {
-                        let (st, dt, ts) = parse_time_range(&buf[pos..pos + l]);
-                        h.tr_start_ticks = st;
-                        h.tr_dur_ticks = dt;
-                        h.tr_timescale = ts;
-                        pos += l;
+                    if let Ok(l) = usize::try_from(len) {
+                        if l <= buf.len().saturating_sub(pos) {
+                            let (st, dt, ts) = parse_time_range(&buf[pos..pos + l]);
+                            h.tr_start_ticks = st;
+                            h.tr_dur_ticks = dt;
+                            h.tr_timescale = ts;
+                            pos += l;
+                        } else {
+                            break;
+                        }
                     } else {
                         break;
                     }
@@ -1100,22 +1190,46 @@ pub fn scan_ump_file(path: &str, expected_itag: i32) -> [i64; 9] {
     let mut backoff_ms = 0i64;
     let mut control_flags = 0i64;
     let mut scratch = Vec::with_capacity(256);
+    let mut pos = 0u64;
 
     loop {
-        let part_id = match read_ump_varint(&mut reader) {
+        if pos >= file_len {
+            break;
+        }
+        let (part_id, id_bytes) = match read_ump_varint_counted(&mut reader) {
             Some(v) => v,
-            None => break,
+            None => {
+                control_flags |= UMP_FLAG_ERROR;
+                break;
+            }
         };
-        let part_size = match read_ump_varint(&mut reader) {
-            Some(v) => v as u64,
-            None => break,
+        pos = pos.saturating_add(id_bytes);
+        let (part_size_u32, size_bytes) = match read_ump_varint_counted(&mut reader) {
+            Some(v) => v,
+            None => {
+                control_flags |= UMP_FLAG_ERROR;
+                break;
+            }
+        };
+        pos = pos.saturating_add(size_bytes);
+        let part_size = part_size_u32 as u64;
+        // Strict EOF check: POSIX lseek(SEEK_CUR) silently succeeds past EOF, which would
+        // otherwise validate truncated SABR .ump files and crash ExoPlayer with EOFException.
+        let part_end = match pos.checked_add(part_size) {
+            Some(end) if end <= file_len => end,
+            _ => {
+                control_flags |= UMP_FLAG_ERROR;
+                break;
+            }
         };
         match part_id {
             UMP_MEDIA_HEADER if part_size <= 4096 => {
                 scratch.resize(part_size as usize, 0);
                 if reader.read_exact(&mut scratch).is_err() {
+                    control_flags |= UMP_FLAG_ERROR;
                     break;
                 }
+                pos = part_end;
                 let mh = parse_media_header_proto(&scratch);
                 if !mh.is_init_seg && (expected_itag <= 0 || mh.itag == expected_itag) {
                     let start_ms = if mh.has_start_ms {
@@ -1155,8 +1269,10 @@ pub fn scan_ump_file(path: &str, expected_itag: i32) -> [i64; 9] {
             UMP_NEXT_REQUEST_POLICY if part_size <= 4096 => {
                 scratch.resize(part_size as usize, 0);
                 if reader.read_exact(&mut scratch).is_err() {
+                    control_flags |= UMP_FLAG_ERROR;
                     break;
                 }
+                pos = part_end;
                 let b = parse_next_request_policy_backoff_ms(&scratch);
                 if b > backoff_ms {
                     backoff_ms = b;
@@ -1165,32 +1281,41 @@ pub fn scan_ump_file(path: &str, expected_itag: i32) -> [i64; 9] {
             UMP_SABR_REDIRECT => {
                 control_flags |= UMP_FLAG_REDIRECT;
                 if reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
+                    control_flags |= UMP_FLAG_ERROR;
                     break;
                 }
+                pos = part_end;
             }
             UMP_SABR_ERROR => {
                 control_flags |= UMP_FLAG_ERROR;
                 if reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
                     break;
                 }
+                pos = part_end;
             }
             UMP_RELOAD_PLAYER_RESPONSE => {
                 control_flags |= UMP_FLAG_RELOAD;
                 if reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
+                    control_flags |= UMP_FLAG_ERROR;
                     break;
                 }
+                pos = part_end;
             }
             UMP_END_OF_TRACK => {
                 control_flags |= UMP_FLAG_END_OF_TRACK;
                 if reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
+                    control_flags |= UMP_FLAG_ERROR;
                     break;
                 }
+                pos = part_end;
             }
             _ => {
                 // Fast seek straight past multi-MB MEDIA payloads (partId == 21) & unknown parts!
                 if reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
+                    control_flags |= UMP_FLAG_ERROR;
                     break;
                 }
+                pos = part_end;
             }
         }
     }
@@ -1417,6 +1542,45 @@ mod tests {
         let wrong = scan_ump_file(&fpath.to_string_lossy(), 251);
         assert_eq!(wrong[0], 0);
 
+        // Regression test [P0-3/P1-3]: truncated MEDIA payload must set UMP_FLAG_ERROR
+        let trunc_path = dir.join("trunc_303.ump");
+        std::fs::write(&trunc_path, &ump[..ump.len() - 500]).unwrap();
+        let trunc_meta = scan_ump_file(&trunc_path.to_string_lossy(), 303);
+        assert_ne!(trunc_meta[8] & UMP_FLAG_ERROR, 0);
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_sidx_rejects_overflowing_size64_without_infinite_loop() {
+        let mut malicious = Vec::new();
+        // ftyp box of size 16
+        malicious.extend_from_slice(&16u32.to_be_bytes());
+        malicious.extend_from_slice(b"ftyp");
+        malicious.extend_from_slice(&[0u8; 8]);
+        // free box with size32=1, size64=u64::MAX - 15 (would wrap pos+size to 0 in release builds!)
+        malicious.extend_from_slice(&1u32.to_be_bytes());
+        malicious.extend_from_slice(b"free");
+        malicious.extend_from_slice(&(u64::MAX - 15).to_be_bytes());
+        let entries = parse_sidx_bytes(&malicious, 0);
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn canonical_key_separates_audio_xtags_and_remove_span_subtracts_evicted_bytes() {
+        let en = "https://rr1.googlevideo.com/videoplayback?itag=251&clen=4000000&mime=audio%2Fwebm&xtags=acont%3Doriginal%3Alang%3Den";
+        let vi = "https://rr1.googlevideo.com/videoplayback?itag=251&clen=4100000&mime=audio%2Fwebm&xtags=acont%3Ddubbed%3Alang%3Dvi";
+        assert_ne!(
+            canonical_cache_key("abc123", en),
+            canonical_cache_key("abc123", vi)
+        );
+
+        let mut tracker = StreamSpanTracker::new();
+        let gen = tracker.begin_video("abc123");
+        tracker.record_span(gen, false, 303, 0, 10_000_000, 20_000_000, 60_000);
+        tracker.remove_span(gen, false, 303, 0, 4_000_000);
+        let plan = tracker.plan_next_prefetch(gen, false, 303, 0, 8_000_000, 1_000_000, 8_000_000);
+        assert_eq!(plan[0], 0);
+        assert_eq!(plan[1], 1_000_000);
     }
 }

@@ -727,10 +727,13 @@ public final class MediaSessionConnector {
     Bundle extras = new Bundle();
     @Nullable ExoPlaybackException playbackError = player.getPlaybackError();
     boolean reportError = playbackError != null || customError != null;
+    boolean effectivePlayWhenReady =
+        player.getPlayWhenReady()
+            && player.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE;
     int sessionPlaybackState =
         reportError
             ? PlaybackStateCompat.STATE_ERROR
-            : getMediaSessionPlaybackState(player.getPlaybackState(), player.getPlayWhenReady());
+            : getMediaSessionPlaybackState(player.getPlaybackState(), effectivePlayWhenReady);
     if (customError != null) {
       builder.setErrorMessage(customError.first, customError.second);
       if (customErrorExtras != null) {
@@ -1094,6 +1097,11 @@ public final class MediaSessionConnector {
 
     @Override
     public void onPlaybackParametersChanged(PlaybackParameters playbackParameters) {
+      invalidateMediaSessionPlaybackState();
+    }
+
+    @Override
+    public void onPlaybackSuppressionReasonChanged(int playbackSuppressionReason) {
       invalidateMediaSessionPlaybackState();
     }
 

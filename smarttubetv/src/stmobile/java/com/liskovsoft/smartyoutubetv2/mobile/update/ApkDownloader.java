@@ -76,12 +76,12 @@ public final class ApkDownloader {
             return;
         }
         if (!(context instanceof Activity)) {
-            fallbackSystemDownload(context, url, versionTag);
+            Log.w(TAG, "Refusing unverified background APK download without foreground Activity");
             return;
         }
         Activity activity = (Activity) context;
         if (activity.isFinishing() || activity.isDestroyed()) {
-            fallbackSystemDownload(context.getApplicationContext(), url, versionTag);
+            Log.w(TAG, "Refusing APK download from finishing/destroyed Activity");
             return;
         }
         if (!sDownloading.compareAndSet(false, true)) {
@@ -211,7 +211,7 @@ public final class ApkDownloader {
                         throw new IOException("Incomplete download: " + bytesWritten + " / " + totalBytes);
                     }
                     if (!UpdateInstallPolicy.isValidApkMagic(header, headerRead)) {
-                        throw new IOException("Downloaded file is not a valid APK");
+                        throw new SecurityException("Downloaded file is not a valid APK");
                     }
                     if (targetFile.exists()) {
                         //noinspection ResultOfMethodCallIgnored
@@ -225,7 +225,7 @@ public final class ApkDownloader {
                     if (!verifyDownloadedApkMatchesApp(appCtx, targetFile)) {
                         //noinspection ResultOfMethodCallIgnored
                         targetFile.delete();
-                        throw new IOException("Downloaded APK package or signing certificate mismatch");
+                        throw new SecurityException("Downloaded APK package or signing certificate mismatch");
                     }
                 }
             } catch (Exception e) {
@@ -251,7 +251,7 @@ public final class ApkDownloader {
                 }
                 if (err != null || readyApk == null || !readyApk.exists()) {
                     Log.e(TAG, "In-app APK download failed: %s", err != null ? err.getMessage() : "missing file");
-                    showDownloadFailedDialog(activity, url, versionTag);
+                    showDownloadFailedDialog(activity, url, versionTag, !isSecurityFailure(err));
                     return;
                 }
                 promptOrLaunchInstaller(activity, readyApk, versionTag);
@@ -320,19 +320,35 @@ public final class ApkDownloader {
         }
     }
 
-    private static void showDownloadFailedDialog(Activity activity, String url, @Nullable String versionTag) {
+    private static boolean isSecurityFailure(@Nullable Throwable err) {
+        Throwable cur = err;
+        int depth = 0;
+        while (cur != null && depth++ < 8) {
+            if (cur instanceof SecurityException) {
+                return true;
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    private static void showDownloadFailedDialog(Activity activity, String url, @Nullable String versionTag,
+                                                 boolean allowExternalFallback) {
         if (activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
-        new AlertDialog.Builder(activity)
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity)
                 .setTitle(R.string.mobile_update_download_failed_title)
                 .setMessage(R.string.mobile_update_download_failed_message)
                 .setPositiveButton(R.string.mobile_update_retry,
                         (d, w) -> downloadAndInstall(activity, url, versionTag))
-                .setNeutralButton(R.string.mobile_about_download_external,
-                        (d, w) -> fallbackSystemDownload(activity, url, versionTag))
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
+                .setNegativeButton(android.R.string.cancel, null);
+        // Never offer an unverified browser/DownloadManager bypass after a signature/magic/host failure.
+        if (allowExternalFallback) {
+            builder.setNeutralButton(R.string.mobile_about_download_external,
+                    (d, w) -> fallbackSystemDownload(activity, url, versionTag));
+        }
+        builder.show();
     }
 
     private static void cleanupOldFiles(File dir) {

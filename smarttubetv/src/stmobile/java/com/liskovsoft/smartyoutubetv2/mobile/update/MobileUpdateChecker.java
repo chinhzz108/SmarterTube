@@ -236,19 +236,28 @@ public final class MobileUpdateChecker {
                     return decoded;
                 }
             }
-            return new ArrayList<>();
+            // Fall back to Java org.json parser instead of returning empty [] (which would
+            // trick selectFrom() into reporting false UP_TO_DATE).
+            Log.w(TAG, "Rust GitHub releases parser returned null/invalid payload; falling back to Java parser");
         }
-        return parseReleases(new String(utf8Json, UTF_8));
+        return parseReleasesJava(new String(utf8Json, UTF_8));
     }
 
     /** Parses the GitHub {@code /releases} JSON array. Tolerates malformed entries (skips them). */
     public static List<ReleaseInfo> parseReleases(String json) {
-        List<ReleaseInfo> out = new ArrayList<>();
         if (json == null) {
-            return out;
+            return new ArrayList<>();
         }
         if (TubeTubeRustBridge.isNativeLoaded()) {
             return parseReleasesBytes(json.getBytes(UTF_8));
+        }
+        return parseReleasesJava(json);
+    }
+
+    private static List<ReleaseInfo> parseReleasesJava(String json) {
+        List<ReleaseInfo> out = new ArrayList<>();
+        if (json == null) {
+            return out;
         }
         try {
             JSONArray arr = new JSONArray(json);
@@ -337,7 +346,7 @@ public final class MobileUpdateChecker {
     @Nullable
     private static String readStr16(byte[] b, int[] pos) {
         int len = readUShortLE(b, pos);
-        if (len < 0 || pos[0] + len > b.length) return null;
+        if (len < 0 || len > b.length - pos[0]) return null;
         String s = new String(b, pos[0], len, UTF_8);
         pos[0] += len;
         return s;
@@ -355,7 +364,7 @@ public final class MobileUpdateChecker {
         if (pos[0] >= b.length) return null;
         if (b[pos[0]++] == 0) return null;
         int len = readIntLE(b, pos);
-        if (len < 0 || pos[0] + len > b.length) return null;
+        if (len < 0 || len > b.length - pos[0]) return null;
         String s = new String(b, pos[0], len, UTF_8);
         pos[0] += len;
         return s;
@@ -387,7 +396,8 @@ public final class MobileUpdateChecker {
                 .addNetworkInterceptor(chain -> {
                     HttpUrl url = chain.request().url();
                     if (!url.isHttps() || !UpdateInstallPolicy.isTrustedGithubUrl(url.toString())) {
-                        throw new IOException("Blocked untrusted update host: " + url.host());
+                        throw new IOException("Blocked untrusted update host: " + url.host(),
+                                new SecurityException("Untrusted update URL: " + url.host()));
                     }
                     return chain.proceed(chain.request());
                 })

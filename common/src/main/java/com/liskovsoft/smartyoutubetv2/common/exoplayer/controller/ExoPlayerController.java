@@ -111,13 +111,13 @@ public class ExoPlayerController implements Player.EventListener, LiveStateProvi
 
     public void openMerged(MediaItemFormatInfo formatInfo, String hlsPlaylistUrl) {
         MediaSource dashMediaSource = mMediaSourceFactory.fromDashFormatInfo(formatInfo);
-        MediaSource hlsMediaSource = mMediaSourceFactory.fromHlsPlaylist(hlsPlaylistUrl);
+        MediaSource hlsMediaSource = mMediaSourceFactory.fromHlsPlaylist(hlsPlaylistUrl, false);
         openMediaSource(new MergingMediaSource(dashMediaSource, hlsMediaSource));
     }
 
     public void openMerged(InputStream dashManifest, String hlsPlaylistUrl) {
         MediaSource dashMediaSource = mMediaSourceFactory.fromDashManifest(dashManifest);
-        MediaSource hlsMediaSource = mMediaSourceFactory.fromHlsPlaylist(hlsPlaylistUrl);
+        MediaSource hlsMediaSource = mMediaSourceFactory.fromHlsPlaylist(hlsPlaylistUrl, false);
         openMediaSource(new MergingMediaSource(dashMediaSource, hlsMediaSource));
     }
 
@@ -230,9 +230,9 @@ public class ExoPlayerController implements Player.EventListener, LiveStateProvi
     }
     
     public void release() {
+        releasePlayer();
         mTrackSelectorManager.release();
         mMediaSourceFactory.release();
-        releasePlayer();
         mPlayerView = null;
         // Don't destroy it (needed inside the bridge)!
         //mEventListener = null;
@@ -397,6 +397,18 @@ public class ExoPlayerController implements Player.EventListener, LiveStateProvi
 
         if (getPositionMs() < getDurationMs()) {
             mIsEnded = false;
+        }
+    }
+
+    @Override
+    public void onPlaybackSuppressionReasonChanged(int playbackSuppressionReason) {
+        if (mPlayer == null || mPlayer.getPlaybackState() != Player.STATE_READY || !mPlayer.getPlayWhenReady()) {
+            return;
+        }
+        if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+            mEventListener.onPlay();
+        } else {
+            mEventListener.onPause();
         }
     }
 

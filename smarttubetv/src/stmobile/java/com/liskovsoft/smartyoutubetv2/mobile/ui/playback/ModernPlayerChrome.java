@@ -279,9 +279,13 @@ final class ModernPlayerChrome {
         mStoryboard.init(video, durationMs);
     }
 
-    /** Upstream's setSeekBarSegments(): null clears (new video), a list adds marks. */
+    /** Upstream's setSeekBarSegments(): null clears SponsorBlock range marks, a list adds marks. */
     void setSeekBarSegments(List<SeekBarSegment> segments) {
-        mSeek.addSegments(segments);
+        if (segments == null) {
+            mSeek.clearRangeSegments();
+        } else {
+            mSeek.addSegments(segments);
+        }
     }
 
     private void showPreview(boolean show) {
@@ -594,6 +598,7 @@ final class ModernPlayerChrome {
         if (!TextUtils.equals(videoId, mBoundVideoId)) {
             mBoundVideoId = videoId;
             mSeek.setSecondaryProgress(0);
+            mSeek.addSegments(null);
         }
         mTitle.setText(video != null && video.getTitle() != null ? video.getTitle() : "");
         mChannel.setText(video != null && video.getAuthor() != null ? video.getAuthor() : "");
@@ -1062,6 +1067,7 @@ final class ModernPlayerChrome {
         }
         PlayerData pd = PlayerData.instance(mActivity);
         FormatItem target;
+        FormatItem applyTarget;
         if (isAuto) {
             // Never persist FormatItem.VIDEO_AUTO (empty id+codecs deserializes as NO_VIDEO
             // in ExoFormatItem.from(spec), turning all future videos pitch-black!).
@@ -1070,11 +1076,15 @@ final class ModernPlayerChrome {
             pd.setTempVideoFormat(null);
             pd.setFormat(target);
             pd.persistNow();
+            FormatItem fastAuto = mHost.resolveInitialAutoFormat();
+            applyTarget = (fastAuto != null && VideoQualitySelector.isSafeToPersist(fastAuto))
+                    ? fastAuto : target;
         } else {
             if (!VideoQualitySelector.isSafeToPersist(format)) {
                 return;
             }
             target = format;
+            applyTarget = format;
             MobilePlayerStylePrefs.setAutoVideoQuality(mActivity, false);
             FormatItem saved = pd.getFormat(FormatItem.TYPE_VIDEO);
             if (saved != null && saved.isPreset()) {
@@ -1084,7 +1094,7 @@ final class ModernPlayerChrome {
                 pd.persistNow();
             }
         }
-        player.setFormat(target);
+        player.setFormat(applyTarget);
         mHost.onQualityModeChanged(isAuto);
         if (!player.containsMedia()) {
             player.reloadPlayback();

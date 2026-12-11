@@ -108,8 +108,13 @@ public class NotificationPollWorker extends Worker {
             return Result.success();
         }
 
+        final long accountEpoch = MobileNotificationPrefs.currentAccountEpoch();
         try {
             MediaGroup group = fetchSubscriptions(service.getContentService());
+            if (accountEpoch != MobileNotificationPrefs.currentAccountEpoch()) {
+                Log.d(TAG, "Account switched during upload poll - discarding stale feed");
+                return Result.success();
+            }
             List<MediaItem> items = group != null ? group.getMediaItems() : null;
             int count = items != null ? items.size() : 0;
             Log.d(TAG, "Subscriptions feed returned %d item(s)", count);
@@ -176,6 +181,11 @@ public class NotificationPollWorker extends Worker {
                         newItems.add(item);
                     }
                 }
+            }
+
+            if (accountEpoch != MobileNotificationPrefs.currentAccountEpoch()) {
+                Log.d(TAG, "Account switched before persisting upload poll - discarding");
+                return Result.success();
             }
 
             if (!newItems.isEmpty()) {

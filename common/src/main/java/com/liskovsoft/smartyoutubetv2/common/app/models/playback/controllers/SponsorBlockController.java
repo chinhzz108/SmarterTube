@@ -26,7 +26,9 @@ import io.reactivex.Observable;
 import io.reactivex.disposables.Disposable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 public class SponsorBlockController extends BasePlayerController {
@@ -36,6 +38,7 @@ public class SponsorBlockController extends BasePlayerController {
     private MediaItemService mMediaItemService;
     private List<SponsorSegment> mOriginalSegments;
     private List<SponsorSegment> mActiveSegments;
+    private final Set<Long> mSkippedSegmentEnds = new HashSet<>();
     private long mLastSkipPosMs;
     private boolean mSkipExclude;
     private Disposable mSegmentsAction;
@@ -87,6 +90,7 @@ public class SponsorBlockController extends BasePlayerController {
     @Override
     public void onNewVideo(Video item) {
         mSkipExclude = false;
+        mSkippedSegmentEnds.clear();
         if (getPlayer() != null) {
             getPlayer().setSeekBarSegments(null); // reset colors
         }
@@ -114,6 +118,7 @@ public class SponsorBlockController extends BasePlayerController {
     /** Re-evaluates SponsorBlock for the currently playing video immediately after settings change. */
     public void refreshCurrentVideo() {
         mCachedSegmentsAction = null;
+        mSkippedSegmentEnds.clear();
         if (getPlayer() != null) {
             onVideoLoaded(getVideo());
         }
@@ -125,9 +130,11 @@ public class SponsorBlockController extends BasePlayerController {
         // Fix when using remote control.
         if (!getSponsorBlockData().isSponsorBlockEnabled() || !checkVideo(getVideo())) {
             disposeActions();
-        } else if (isChannelExcluded(metadata.getChannelId())) { // got channel id. check the exclusions
+        } else if (metadata != null && isChannelExcluded(metadata.getChannelId())) { // got channel id. check the exclusions
+            mActiveSegments = mOriginalSegments = null;
             if (getPlayer() != null) {
                 getPlayer().setButtonState(R.id.action_content_block, PlayerUI.BUTTON_OFF);
+                getPlayer().setSeekBarSegments(null);
             }
             disposeActions();
         }
@@ -233,7 +240,7 @@ public class SponsorBlockController extends BasePlayerController {
     }
 
     private void skipSegment(long interval) {
-        if (mActiveSegments == null || mActiveSegments.isEmpty() || getVideo() == null || !Helpers.equals(mVideoId, getVideo().videoId)) {
+        if (getPlayer() == null || mActiveSegments == null || mActiveSegments.isEmpty() || getVideo() == null || !Helpers.equals(mVideoId, getVideo().videoId)) {
             disposeActions();
             return;
         }
@@ -312,7 +319,8 @@ public class SponsorBlockController extends BasePlayerController {
         );
 
         dialogPresenter.appendSingleButton(acceptOption);
-        dialogPresenter.setCloseTimeoutMs((long) ((skipPosMs - getPlayer().getPositionMs()) * getPlayer().getSpeed()));
+        float speed = Math.max(0.25f, getPlayer().getSpeed());
+        dialogPresenter.setCloseTimeoutMs((long) (Math.max(0L, skipPosMs - getPlayer().getPositionMs()) / speed));
 
         dialogPresenter.enableTransparent(true);
         dialogPresenter.enableOverlay(true);
@@ -322,7 +330,11 @@ public class SponsorBlockController extends BasePlayerController {
     }
 
     private List<SeekBarSegment> toSeekBarSegments(List<SponsorSegment> segments) {
-        if (segments == null) {
+        if (segments == null || getPlayer() == null) {
+            return null;
+        }
+        long durationMs = getPlayer().getDurationMs();
+        if (durationMs <= 0L) {
             return null;
         }
 
@@ -334,8 +346,8 @@ public class SponsorBlockController extends BasePlayerController {
             }
 
             SeekBarSegment seekBarSegment = new SeekBarSegment();
-            float startRatio = (float) sponsorSegment.getStartMs() / getPlayer().getDurationMs(); // Range: [0, 1]
-            float endRatio = (float) sponsorSegment.getEndMs() / getPlayer().getDurationMs(); // Range: [0, 1]
+            float startRatio = (float) sponsorSegment.getStartMs() / durationMs; // Range: [0, 1]
+            float endRatio = (float) sponsorSegment.getEndMs() / durationMs; // Range: [0, 1]
             seekBarSegment.startProgress = startRatio;
             seekBarSegment.endProgress = endRatio;
             seekBarSegment.color = ContextCompat.getColor(getContext(), getSponsorBlockData().getColorRes(sponsorSegment.getCategory()));
@@ -392,7 +404,11 @@ public class SponsorBlockController extends BasePlayerController {
 
     private void applyActions(List<SponsorSegment> foundSegments) {
         if (getPlayer() == null || foundSegments == null) {
-            mLastSkipPosMs = 0;
+            // Keep mLastSkipPosMs intact while position is still behind it (CLOSEST_SYNC keyframe
+            // snap can land slightly before endMs; only reset once playback passes past it).
+            if (getPlayer() == null || mLastSkipPosMs <= 0 || getPlayer().getPositionMs() >= mLastSkipPosMs) {
+                mLastSkipPosMs = 0;
+            }
             return;
         }
 
@@ -404,12 +420,18 @@ public class SponsorBlockController extends BasePlayerController {
         int type = getSponsorBlockData().getAction(lastSegment.getCategory());
 
         long skipPosMs = lastSegment.getEndMs();
+        // Prevent infinite CLOSEST_SYNC backward-keyframe re-skip loop on the same segment end.
+        if (mSkippedSegmentEnds.contains(skipPosMs) && getPlayer().getPositionMs() < skipPosMs) {
+            mLastSkipPosMs = skipPosMs;
+            return;
+        }
         // Fix infinite skip loop by ignoring tiny segments (mLastSkipPosMs already prevents re-skipping).
         long skipDurationMs = Math.min(skipPosMs, getPlayer().getDurationMs()) - getPlayer().getPositionMs();
         boolean isDurationIgnored = (skipDurationMs < 3_000 && getPlayerTweaksData().isTextureViewEnabled())
                 || (skipDurationMs < getSponsorBlockData().getIgnoredDurationMs());
 
         if (!isDurationIgnored) {
+            mSkippedSegmentEnds.add(skipPosMs);
             if (type == SponsorBlockData.ACTION_SKIP_ONLY || getPlayer().isInPIPMode() || Utils.isScreenOff(getContext()) || isEmbedPlayer()) {
                 simpleSkip(skipPosMs);
             } else if (type == SponsorBlockData.ACTION_SKIP_WITH_TOAST) {

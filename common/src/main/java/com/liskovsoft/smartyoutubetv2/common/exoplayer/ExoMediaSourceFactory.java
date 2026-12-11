@@ -116,7 +116,11 @@ public class ExoMediaSourceFactory {
     }
 
     public MediaSource fromHlsPlaylist(String hlsPlaylist) {
-        if (PlaybackBufferHooks.sMediaSourceListener != null) {
+        return fromHlsPlaylist(hlsPlaylist, true);
+    }
+
+    public MediaSource fromHlsPlaylist(String hlsPlaylist, boolean notifyListener) {
+        if (notifyListener && PlaybackBufferHooks.sMediaSourceListener != null) {
             PlaybackBufferHooks.sMediaSourceListener.onOtherOpened("hls");
         }
         return buildMediaSource(Uri.parse(hlsPlaylist), HLS_PLAYLIST_EXTENSION);
@@ -429,13 +433,12 @@ public class ExoMediaSourceFactory {
 
     private DataSource.Factory getMediaDataSourceFactory() {
         if (mMediaDataSourceFactory == null) {
-            DataSource.Factory base = buildDataSourceFactory(USE_BANDWIDTH_METER);
-            mMediaDataSourceFactory = PlaybackBufferHooks.sMediaDataSourceDecorator != null
-                    ? PlaybackBufferHooks.sMediaDataSourceDecorator.decorate(mContext, base)
-                    : base;
+            mMediaDataSourceFactory = buildDataSourceFactory(USE_BANDWIDTH_METER);
         }
 
-        return mMediaDataSourceFactory;
+        return PlaybackBufferHooks.sMediaDataSourceDecorator != null
+                ? PlaybackBufferHooks.sMediaDataSourceDecorator.decorate(mContext, mMediaDataSourceFactory)
+                : mMediaDataSourceFactory;
     }
 
     // EXO: 2.10 - 2.12

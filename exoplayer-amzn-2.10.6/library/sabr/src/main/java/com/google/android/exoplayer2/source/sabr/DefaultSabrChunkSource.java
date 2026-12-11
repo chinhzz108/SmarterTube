@@ -574,6 +574,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                 && vodDataSourceFactory != null && chunk instanceof MediaChunk) {
             FormatId fId = formatSelector != null ? formatSelector.getSelectedFormatId() : null;
             int completedItag = fId != null ? fId.getItag() : -1;
+            String completedXtags = (fId != null && fId.hasXtags()) ? fId.getXtags() : "";
             if (completedItag > 0) {
                 MediaHeader lastHeader = sabrStream.getInitializedFormat(completedItag);
                 long nextStartMs = sabrStream.getSegmentStartTimeMs(completedItag);
@@ -587,6 +588,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                             vodDataSourceFactory,
                             trackType,
                             completedItag,
+                            completedXtags,
                             sabrHeaders,
                             lastHeader,
                             segSeq,
@@ -1157,10 +1159,12 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         if (vodHook != null && !manifest.isLive() && iTag > 0 && chunkDataSource == dataSource) {
             long targetTimeMs = isSeek ? (seekTimeUs / 1_000L) : startTimeMs;
             int wantedSeq = isSeek ? -1 : (lastSeqBeforeSeek > 0 ? lastSeqBeforeSeek + 1 : -1);
+            String xtags = (formatId != null && formatId.hasXtags()) ? formatId.getXtags() : "";
             DataSource cached = vodHook.openCachedDataSource(
                     manifest.getVideoId(),
                     trackType,
                     iTag,
+                    xtags,
                     targetTimeMs,
                     wantedSeq,
                     isSeek,

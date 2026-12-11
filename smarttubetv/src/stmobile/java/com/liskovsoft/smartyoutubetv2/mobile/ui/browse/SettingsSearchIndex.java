@@ -129,11 +129,11 @@ final class SettingsSearchIndex {
      */
     static final class CompiledIndex {
         final List<Entry> entries;
-        final boolean residentInRust;
-        // Fallback fields only populated on host JVM when libtubetube_rust.so is not loaded.
-        final byte[] foldedFlatIndex;
-        final String[] foldedTitles;
-        final int[] dedupKeyId;
+        boolean residentInRust;
+        // Fallback fields lazily populated on host JVM or if the resident Rust index was cleared.
+        byte[] foldedFlatIndex;
+        String[] foldedTitles;
+        int[] dedupKeyId;
         final int uniqueKeyCount;
 
         CompiledIndex(List<Entry> entries) {
@@ -144,22 +144,7 @@ final class SettingsSearchIndex {
             String[] summaries = new String[n];
             String[] extras = new String[n];
             int[] keyIds = new int[n];
-            Map<String, Integer> keyToId = new HashMap<>(n * 2);
-            int nextId = 0;
-            for (int i = 0; i < n; i++) {
-                Entry e = this.entries.get(i);
-                titles[i] = e.title;
-                contexts[i] = e.category + " " + e.section;
-                summaries[i] = e.summary;
-                extras[i] = e.extra;
-                String dedupKey = e.section + "\u0001" + e.category + "\u0001" + e.title;
-                Integer existing = keyToId.get(dedupKey);
-                if (existing == null) {
-                    existing = nextId++;
-                    keyToId.put(dedupKey, existing);
-                }
-                keyIds[i] = existing;
-            }
+            int nextId = populateArrays(this.entries, titles, contexts, summaries, extras, keyIds);
             this.uniqueKeyCount = nextId;
             if (TubeTubeRustBridge.isNativeLoaded()
                     && TubeTubeRustBridge.settingsIndexBuild(titles, contexts, summaries, extras, keyIds, nextId)) {
@@ -173,6 +158,63 @@ final class SettingsSearchIndex {
                 this.foldedFlatIndex = TubeTubeRustBridge.buildFoldedSettingsIndex(titles, contexts, summaries, extras);
                 this.foldedTitles = TubeTubeRustBridge.extractFoldedTitles(this.foldedFlatIndex, n);
             }
+        }
+
+        private static int populateArrays(List<Entry> entries, String[] titles, String[] contexts,
+                                          String[] summaries, String[] extras, int[] keyIds) {
+            int n = entries.size();
+            Map<String, Integer> keyToId = new HashMap<>(n * 2);
+            int nextId = 0;
+            for (int i = 0; i < n; i++) {
+                Entry e = entries.get(i);
+                titles[i] = e.title;
+                contexts[i] = e.category + " " + e.section;
+                summaries[i] = e.summary;
+                extras[i] = e.extra;
+                String dedupKey = e.section + "\u0001" + e.category + "\u0001" + e.title;
+                Integer existing = keyToId.get(dedupKey);
+                if (existing == null) {
+                    existing = nextId++;
+                    keyToId.put(dedupKey, existing);
+                }
+                keyIds[i] = existing;
+            }
+            return nextId;
+        }
+
+        /** Rebuilds the resident Rust index if background memory trim cleared it while Settings stayed open. */
+        boolean rebuildRustIndex() {
+            if (!TubeTubeRustBridge.isNativeLoaded()) {
+                return false;
+            }
+            int n = entries.size();
+            String[] titles = new String[n];
+            String[] contexts = new String[n];
+            String[] summaries = new String[n];
+            String[] extras = new String[n];
+            int[] keyIds = new int[n];
+            int nextId = populateArrays(entries, titles, contexts, summaries, extras, keyIds);
+            if (TubeTubeRustBridge.settingsIndexBuild(titles, contexts, summaries, extras, keyIds, nextId)) {
+                residentInRust = true;
+                return true;
+            }
+            return false;
+        }
+
+        void ensureJavaFallback() {
+            if (foldedFlatIndex != null && foldedTitles != null && dedupKeyId != null) {
+                return;
+            }
+            int n = entries.size();
+            String[] titles = new String[n];
+            String[] contexts = new String[n];
+            String[] summaries = new String[n];
+            String[] extras = new String[n];
+            int[] keyIds = new int[n];
+            populateArrays(entries, titles, contexts, summaries, extras, keyIds);
+            this.dedupKeyId = keyIds;
+            this.foldedFlatIndex = TubeTubeRustBridge.buildFoldedSettingsIndex(titles, contexts, summaries, extras);
+            this.foldedTitles = TubeTubeRustBridge.extractFoldedTitles(this.foldedFlatIndex, n);
         }
 
         List<Entry> filter(String query) {
@@ -212,15 +254,22 @@ final class SettingsSearchIndex {
         int n = compiled.entries.size();
         if (compiled.residentInRust) {
             int[] hitIndices = TubeTubeRustBridge.settingsIndexQuery(trimmed, MAX_RESULTS);
+            if (hitIndices == null && compiled.rebuildRustIndex()) {
+                hitIndices = TubeTubeRustBridge.settingsIndexQuery(trimmed, MAX_RESULTS);
+            }
             if (hitIndices != null) {
                 for (int idx : hitIndices) {
                     if (idx >= 0 && idx < n) {
                         out.add(compiled.entries.get(idx));
                     }
                 }
+                return out;
             }
-            return out;
+            // Transparent fallback if native index could not be queried.
+            compiled.residentInRust = false;
+            compiled.ensureJavaFallback();
         }
+        compiled.ensureJavaFallback();
         String foldedQuery = TubeTubeRustBridge.foldText(trimmed).trim();
         if (foldedQuery.isEmpty()) {
             return out;

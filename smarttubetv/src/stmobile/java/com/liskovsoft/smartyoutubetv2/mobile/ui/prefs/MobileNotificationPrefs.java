@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Flavor-local persistence for the phone "Upload notifications" feature (Part 2 — push).
@@ -45,8 +46,14 @@ public final class MobileNotificationPrefs {
     private static final int MAX_SEEN = 300;
     private static final int MAX_HISTORY = 100;
     private static final Object HISTORY_LOCK = new Object();
+    private static final AtomicLong sAccountEpoch = new AtomicLong(1L);
 
     private MobileNotificationPrefs() {}
+
+    /** Monotonic epoch incremented on every account switch / clear to discard stale in-flight polls. */
+    public static long currentAccountEpoch() {
+        return sAccountEpoch.get();
+    }
 
     public static boolean isEnabled(Context context) {
         return prefs(context).getBoolean(KEY_ENABLED, false);
@@ -83,61 +90,66 @@ public final class MobileNotificationPrefs {
     }
 
     public static LinkedHashSet<String> getSeenIds(Context context) {
-        LinkedHashSet<String> result = new LinkedHashSet<>();
-        if (TubeTubeRustBridge.isNativeLoaded()) {
-            String path = seenVaultPath(context);
-            byte[] raw = TubeTubeRustBridge.notifSeenLoad(path);
-            if (raw != null && raw.length > 0) {
-                parseNewlineIdsInto(new String(raw, UTF_8), result);
+        synchronized (HISTORY_LOCK) {
+            LinkedHashSet<String> result = new LinkedHashSet<>();
+            if (TubeTubeRustBridge.isNativeLoaded()) {
+                String path = seenVaultPath(context);
+                byte[] raw = TubeTubeRustBridge.notifSeenLoad(path);
+                if (raw != null && raw.length > 0) {
+                    parseNewlineIdsInto(new String(raw, UTF_8), result);
+                    return result;
+                }
+                // One-time migration off legacy XML SharedPreferences -> compact Rust TTNS vault
+                String legacy = prefs(context).getString(KEY_SEEN, null);
+                if (!TextUtils.isEmpty(legacy)) {
+                    parseNewlineIdsInto(legacy, result);
+                    byte[] legacyBytes = legacy.getBytes(UTF_8);
+                    if (TubeTubeRustBridge.notifSeenSave(path, legacyBytes, null, MAX_SEEN)) {
+                        prefs(context).edit().remove(KEY_SEEN).apply();
+                    }
+                }
                 return result;
             }
-            // One-time migration off legacy XML SharedPreferences -> compact Rust TTNS vault
-            String legacy = prefs(context).getString(KEY_SEEN, null);
-            if (!TextUtils.isEmpty(legacy)) {
-                parseNewlineIdsInto(legacy, result);
-                byte[] legacyBytes = legacy.getBytes(UTF_8);
-                if (TubeTubeRustBridge.notifSeenSave(path, legacyBytes, null, MAX_SEEN)) {
-                    prefs(context).edit().remove(KEY_SEEN).apply();
-                }
+            String raw = prefs(context).getString(KEY_SEEN, null);
+            if (!TextUtils.isEmpty(raw)) {
+                parseNewlineIdsInto(raw, result);
             }
             return result;
         }
-        String raw = prefs(context).getString(KEY_SEEN, null);
-        if (!TextUtils.isEmpty(raw)) {
-            parseNewlineIdsInto(raw, result);
-        }
-        return result;
     }
 
     public static void saveSeenIds(Context context, Collection<String> freshest, Collection<String> older) {
-        if (TubeTubeRustBridge.isNativeLoaded()) {
-            byte[] fBytes = joinIdsUtf8(freshest);
-            byte[] oBytes = joinIdsUtf8(older);
-            if (TubeTubeRustBridge.notifSeenSave(seenVaultPath(context), fBytes, oBytes, MAX_SEEN)) {
-                if (prefs(context).contains(KEY_SEEN)) {
-                    prefs(context).edit().remove(KEY_SEEN).apply();
+        synchronized (HISTORY_LOCK) {
+            if (TubeTubeRustBridge.isNativeLoaded()) {
+                byte[] fBytes = joinIdsUtf8(freshest);
+                byte[] oBytes = joinIdsUtf8(older);
+                if (TubeTubeRustBridge.notifSeenSave(seenVaultPath(context), fBytes, oBytes, MAX_SEEN)) {
+                    if (prefs(context).contains(KEY_SEEN)) {
+                        prefs(context).edit().remove(KEY_SEEN).apply();
+                    }
+                    return;
                 }
-                return;
             }
-        }
-        LinkedHashSet<String> merged = new LinkedHashSet<>();
-        if (freshest != null) {
-            merged.addAll(freshest);
-        }
-        if (older != null) {
-            merged.addAll(older);
-        }
+            LinkedHashSet<String> merged = new LinkedHashSet<>();
+            if (freshest != null) {
+                merged.addAll(freshest);
+            }
+            if (older != null) {
+                merged.addAll(older);
+            }
 
-        List<String> capped = new ArrayList<>(merged);
-        if (capped.size() > MAX_SEEN) {
-            capped = capped.subList(0, MAX_SEEN);
-        }
+            List<String> capped = new ArrayList<>(merged);
+            if (capped.size() > MAX_SEEN) {
+                capped = capped.subList(0, MAX_SEEN);
+            }
 
-        prefs(context).edit().putString(KEY_SEEN, TextUtils.join(DELIM, capped)).apply();
+            prefs(context).edit().putString(KEY_SEEN, TextUtils.join(DELIM, capped)).apply();
+        }
     }
 
     public static void clearSeenIds(Context context) {
         synchronized (HISTORY_LOCK) {
+            sAccountEpoch.incrementAndGet();
             prefs(context).edit().remove(KEY_SEEN).remove(KEY_HISTORY).putBoolean(KEY_UNREAD, false).apply();
             TubeTubeRustBridge.notifSeenClear(seenVaultPath(context));
             RustFeedCache.clear(context, CACHE_KEY_HISTORY);

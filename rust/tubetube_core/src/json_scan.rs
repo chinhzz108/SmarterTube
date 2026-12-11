@@ -117,15 +117,22 @@ impl<'a> Scanner<'a> {
                             && self.b[self.i] == b'\\'
                             && self.b[self.i + 1] == b'u'
                         {
+                            let saved = self.i;
                             self.i += 2;
-                            let low = self.read_hex4()?;
-                            if (0xDC00..=0xDFFF).contains(&low) {
-                                let cp = 0x10000
-                                    + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
-                                if let Some(ch) = char::from_u32(cp) {
-                                    out.push(ch);
+                            if let Some(low) = self.read_hex4() {
+                                if (0xDC00..=0xDFFF).contains(&low) {
+                                    let cp = 0x10000
+                                        + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                                    if let Some(ch) = char::from_u32(cp) {
+                                        out.push(ch);
+                                    }
+                                } else {
+                                    // Not a low surrogate: rewind so the next \uXXXX is parsed intact.
+                                    self.i = saved;
+                                    out.push('\u{FFFD}');
                                 }
                             } else {
+                                self.i = saved;
                                 out.push('\u{FFFD}');
                             }
                         } else if let Some(ch) = char::from_u32(code as u32) {
@@ -140,10 +147,27 @@ impl<'a> Scanner<'a> {
                 out.push(c as char);
                 self.i += 1;
             } else {
-                let s = std::str::from_utf8(&self.b[self.i..]).ok()?;
-                let ch = s.chars().next()?;
-                out.push(ch);
-                self.i += ch.len_utf8();
+                // O(1) single-codepoint UTF-8 decode (avoids O(N^2) EOF validation on Vietnamese/emoji).
+                let width = if (c & 0xE0) == 0xC0 {
+                    2
+                } else if (c & 0xF0) == 0xE0 {
+                    3
+                } else if (c & 0xF8) == 0xF0 {
+                    4
+                } else {
+                    0
+                };
+                if width > 0 && self.i + width <= self.b.len() {
+                    if let Ok(s) = std::str::from_utf8(&self.b[self.i..self.i + width]) {
+                        if let Some(ch) = s.chars().next() {
+                            out.push(ch);
+                            self.i += width;
+                            continue;
+                        }
+                    }
+                }
+                out.push('\u{FFFD}');
+                self.i += 1;
             }
         }
         None
