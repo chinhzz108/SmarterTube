@@ -38,7 +38,7 @@ import static org.junit.Assert.fail;
  * inside CI without booting a heavy local emulator.
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 28, application = Application.class)
+@Config(sdk = 33, application = Application.class)
 public class TubeTubeRobolectricTest {
 
     private static final String[] STRIPPED_TV_LAUNCHERS = new String[] {

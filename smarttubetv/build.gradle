@@ -378,7 +378,9 @@ dependencies {
     //////// END EXOPLAYER //////////
 
     testImplementation 'junit:junit:' + junitVersion
-    testImplementation 'org.robolectric:robolectric:' + robolectricVersion
+    // Robolectric 4.10.3 brings ASM 9.x (JDK 17 CI compatibility) & Android 13 (API 33) support
+    // while remaining Java 8 bytecode-compatible with sourceCompatibility 1.8.
+    testImplementation 'org.robolectric:robolectric:4.10.3'
     // Real org.json for JVM unit tests: android.jar's org.json is a stub (returns defaults under
     // returnDefaultValues), so the stmobile update/* parser tests need a working implementation.
     testImplementation 'org.json:json:20231013'
