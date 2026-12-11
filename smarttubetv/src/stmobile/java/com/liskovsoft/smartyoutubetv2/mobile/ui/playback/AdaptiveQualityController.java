@@ -183,7 +183,8 @@ final class AdaptiveQualityController {
         boolean playWhenReady = mHost.getPlayWhenReady();
         boolean isPlaying = mHost.isPlaying();
         boolean isLoading = mHost.isLoading();
-        boolean isStalling = playWhenReady && !isPlaying && bufferAheadMs < 4_500L;
+        // Never treat pre-first-frame connection/handshake setup as a mid-video rebuffer stall.
+        boolean isStalling = mInitialAppliedForVideo && playWhenReady && !isPlaying && bufferAheadMs < 4_500L;
 
         // 1. Sample real app receive throughput.
         long rxNow = readUidRxBytes();
@@ -241,7 +242,7 @@ final class AdaptiveQualityController {
                 applyDecision(initDecision, tiers.get(currentIdx), bufferAheadMs, net);
                 return;
             }
-            Log.d(TAG, "INIT keep " + tiers.get(currentIdx).label
+            Log.i(TAG, "INIT keep " + tiers.get(currentIdx).label
                     + " (buf=" + bufferAheadMs + "ms, ewma=" + mPolicy.getEwmaKbps()
                     + "kbps, wifi=" + net.isWifi + ", link=" + net.linkDownKbps + "kbps)");
         }

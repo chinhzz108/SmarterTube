@@ -125,14 +125,15 @@ public final class AdaptiveQualityPolicy {
 
     /**
      * Feeds an observed byte/time transfer sample into the asymmetric throughput EWMA.
-     * Idle ticks (small byte deltas while not stalling, e.g. when the 50s buffer is full) are
-     * intentionally ignored so a full buffer never drags the throughput estimate down to zero.
+     * Idle ticks (small byte deltas while not stalling, e.g. when the preload buffer is full) and
+     * pre-first-chunk zero-byte startup handshakes are ignored so they never poison the throughput
+     * estimate down to 144p on fast connections.
      */
     public int recordBytesSample(long deltaBytes, long deltaMs, boolean isStalling) {
         if (deltaMs < 400L || deltaMs > 6_000L || deltaBytes < 0L) {
             return mEwmaKbps;
         }
-        if (!isStalling && deltaBytes < 16_384L) {
+        if (deltaBytes < 16_384L && (!isStalling || mEwmaKbps <= 0 || deltaBytes == 0L)) {
             return mEwmaKbps;
         }
         int sampleKbps = clampKbps((int) Math.min(200_000L, (deltaBytes * 8L) / deltaMs));

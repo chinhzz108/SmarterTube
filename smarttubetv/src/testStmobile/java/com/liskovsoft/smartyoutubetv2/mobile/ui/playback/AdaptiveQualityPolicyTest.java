@@ -161,4 +161,28 @@ public class AdaptiveQualityPolicyTest {
                 21_000L, tiers, 1, 297_000L, 300_000L, 3_000L, true, true, false, 1.0f, true, false, 20_000);
         assertEquals(AdaptiveQualityPolicy.Action.KEEP, nearEnd.action);
     }
+
+    @Test
+    public void zeroByteStartupHandshakeNeverPoisonsInitialThroughputTo144p() {
+        List<AdaptiveQualityPolicy.Tier> tiers = sampleTiers();
+        AdaptiveQualityPolicy policy = new AdaptiveQualityPolicy();
+
+        // First 450ms handshake before first video chunk arrives: 0 bytes or tiny TLS header.
+        assertEquals(0, policy.recordBytesSample(0L, 450L, true));
+        assertEquals(0, policy.recordBytesSample(2_048L, 500L, true));
+        assertEquals(0, policy.getEwmaKbps());
+
+        // Fast Wi-Fi must KEEP 1080p60 (index 1) rather than falsely dropping to 144p!
+        AdaptiveQualityPolicy.Decision init = policy.decideInitialTier(
+                500L, tiers, 1, true, false, 40_000);
+        assertEquals(AdaptiveQualityPolicy.Action.KEEP, init.action);
+
+        // Once initialized, a 0-byte stall tick must not erase learned Wi-Fi throughput either.
+        policy.seedThroughputKbps(12_000);
+        assertEquals(12_000, policy.recordBytesSample(0L, 1_000L, true));
+        // A real slow trickle (>0 bytes) during a stall DOES decay EWMA conservatively.
+        int decayed = policy.recordBytesSample(4_000L, 1_000L, true);
+        assertTrue("Expected trickle during stall to decay EWMA below 12000, got " + decayed,
+                decayed < 12_000 && decayed > 1_000);
+    }
 }

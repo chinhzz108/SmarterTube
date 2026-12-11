@@ -91,10 +91,22 @@ public class MobileApplication extends MainApplication {
         healCorruptedVideoFormat();
     };
 
+    private static final long BACKGROUND_TRIM_DELAY_MS = 1_500L;
+
+    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private java.lang.ref.WeakReference<Activity> mForeground;
     private boolean mForegroundStopped;
     private boolean mSplashActive;
     private int mHomeTaskId = -1;
+    private int mStartedActivityCount;
+    private boolean mBackgroundTrimmed;
+
+    private final Runnable mBackgroundTrimRunnable = () -> {
+        if (mStartedActivityCount <= 0 && !mBackgroundTrimmed) {
+            mBackgroundTrimmed = true;
+            performBackgroundMemoryTrim("all_activities_stopped", false);
+        }
+    };
 
     @Override
     public void onCreate() {
@@ -136,7 +148,11 @@ public class MobileApplication extends MainApplication {
         // TubeTube screen (even after leaving the app to Launcher/another app and returning).
         registerActivityLifecycleCallbacks(new ActivityStartedCallback() {
             @Override
-            public void onActivityStarted(Activity activity) {}
+            public void onActivityStarted(Activity activity) {
+                mStartedActivityCount++;
+                mBackgroundTrimmed = false;
+                mMainHandler.removeCallbacks(mBackgroundTrimRunnable);
+            }
 
             @Override
             public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
@@ -163,6 +179,14 @@ public class MobileApplication extends MainApplication {
             public void onActivityStopped(Activity activity) {
                 if (mForeground != null && mForeground.get() == activity) {
                     mForegroundStopped = true;
+                }
+                mStartedActivityCount = Math.max(0, mStartedActivityCount - 1);
+                if (mStartedActivityCount == 0 && !activity.isChangingConfigurations()) {
+                    // Android 15 often withholds TRIM_MEMORY_UI_HIDDEN while MediaNotificationService
+                    // holds a mediaPlayback foreground service. Schedule a debounced trim so
+                    // background MP3 mode still sheds Java browse graphs + Glide bitmaps right away.
+                    mMainHandler.removeCallbacks(mBackgroundTrimRunnable);
+                    mMainHandler.postDelayed(mBackgroundTrimRunnable, BACKGROUND_TRIM_DELAY_MS);
                 }
             }
 
@@ -205,7 +229,7 @@ public class MobileApplication extends MainApplication {
 
         // Defer WorkManager scheduling off the cold-start main thread critical path so the first
         // Home frame renders faster (WorkManager SQLite init takes 60-150ms on cold boot).
-        new Handler(Looper.getMainLooper()).postDelayed(() -> NotificationPollWorker.schedule(this), 1500);
+        mMainHandler.postDelayed(() -> NotificationPollWorker.schedule(this), 1500);
 
         // Must run before the *Once() defaults below: it tells a fresh install from an existing
         // one by whether those one-time flags have been written yet.
@@ -313,30 +337,40 @@ public class MobileApplication extends MainApplication {
         boolean severePressure = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
                 || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
                 || level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE;
-        if (uiHidden || severePressure) {
-            SectionMemoryCache.compactAllActiveToOffHeap();
-            ChannelAvatarLoader.trimMemory();
-            try {
-                Glide.get(this).trimMemory(level);
-            } catch (Throwable ignored) {
+        if (severePressure) {
+            mMainHandler.removeCallbacks(mBackgroundTrimRunnable);
+            mBackgroundTrimmed = true;
+            performBackgroundMemoryTrim("onTrimMemory_" + level, true);
+        } else if (uiHidden) {
+            mMainHandler.removeCallbacks(mBackgroundTrimRunnable);
+            if (!mBackgroundTrimmed) {
+                mBackgroundTrimmed = true;
+                performBackgroundMemoryTrim("onTrimMemory_" + level, false);
             }
-            if (severePressure) {
-                TubeTubeRustBridge.sectionArenaTrim(512 * 1024);
-                MobileCardAvatarPrefs.trimMemory(this, 300);
-                try {
-                    Glide.get(this).clearMemory();
-                } catch (Throwable ignored) {
-                }
-            } else {
-                // Backgrounded cleanly: persist any dirty avatars to compact TTAV without shrinking.
-                MobileCardAvatarPrefs.trimMemory(this, 600);
-            }
-            long[] arena = TubeTubeRustBridge.sectionArenaStats();
-            long[] avatars = TubeTubeRustBridge.avatarStats();
-            android.util.Log.i("TubeTubeMemory", "onTrimMemory(level=" + level
-                    + ") rustArena=[entries=" + arena[0] + ", compB=" + arena[1] + ", rawB=" + arena[2]
-                    + "] rustAvatars=[entries=" + avatars[0] + ", bytes=" + avatars[1] + "]");
         }
+    }
+
+    private void performBackgroundMemoryTrim(String reason, boolean severePressure) {
+        SectionMemoryCache.compactAllActiveToOffHeap();
+        ChannelAvatarLoader.trimMemory();
+        try {
+            // Release decoded thumbnail bitmaps from RAM immediately (Glide disk cache stays warm
+            // so returning to TubeTube restores visible thumbnails in milliseconds).
+            Glide.get(this).clearMemory();
+        } catch (Throwable ignored) {
+        }
+        if (severePressure) {
+            TubeTubeRustBridge.sectionArenaTrim(512 * 1024);
+            MobileCardAvatarPrefs.trimMemory(this, 300);
+        } else {
+            // Backgrounded cleanly: persist any dirty avatars to compact TTAV without shrinking.
+            MobileCardAvatarPrefs.trimMemory(this, 600);
+        }
+        long[] arena = TubeTubeRustBridge.sectionArenaStats();
+        long[] avatars = TubeTubeRustBridge.avatarStats();
+        android.util.Log.i("TubeTubeMemory", "trim(" + reason
+                + ") rustArena=[entries=" + arena[0] + ", compB=" + arena[1] + ", rawB=" + arena[2]
+                + "] rustAvatars=[entries=" + avatars[0] + ", bytes=" + avatars[1] + "]");
     }
 
     @Override
