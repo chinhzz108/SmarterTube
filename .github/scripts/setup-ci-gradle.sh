@@ -23,6 +23,12 @@ allprojects {
             url = "https://maven-central.storage-download.googleapis.com/maven2"
         }
     }
+    tasks.withType(Test).configureEach {
+        // Route Robolectric's runtime android-all-instrumented jar download through Google's
+        // Maven Central mirror too so parallel CI/release jobs never hit Maven Central HTTP 429.
+        systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"
+        systemProperty "robolectric.dependency.repo.id", "google-maven-central-mirror"
+    }
 }
 EOF
 
