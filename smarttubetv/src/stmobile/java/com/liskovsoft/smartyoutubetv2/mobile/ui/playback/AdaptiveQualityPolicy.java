@@ -82,6 +82,7 @@ public final class AdaptiveQualityPolicy {
     private long mStallStartMs;
     private long mSeekGraceUntilMs;
     private long mPrevPositionMs;
+    private long mPrevEvalMs;
     private boolean mHasPrevPosition;
     private long mPrevBufferAheadMs;
     private boolean mHasPrevBuffer;
@@ -95,6 +96,7 @@ public final class AdaptiveQualityPolicy {
         mStallStartMs = 0L;
         mSeekGraceUntilMs = 0L;
         mPrevPositionMs = 0L;
+        mPrevEvalMs = 0L;
         mHasPrevPosition = false;
         mPrevBufferAheadMs = 0L;
         mHasPrevBuffer = false;
@@ -262,13 +264,22 @@ public final class AdaptiveQualityPolicy {
             return Decision.KEEP;
         }
 
-        // Detect manual user seeks so jumping into an unbuffered section does not trigger a false drop.
-        if (mHasPrevPosition && Math.abs(positionMs - mPrevPositionMs) > 3_500L) {
-            mSeekGraceUntilMs = nowMs + SEEK_GRACE_MS;
-            mStallStartMs = 0L;
-            mBufferDrainStreak = 0;
+        float speed = Math.max(1.0f, Math.min(4.0f, playbackSpeed <= 0f ? 1.0f : playbackSpeed));
+
+        // Detect manual user seeks (position jump far beyond normal elapsed * speed progression)
+        // so scrubbing into an unbuffered section does not trigger a false quality drop.
+        if (mHasPrevPosition) {
+            long elapsedMs = Math.max(0L, nowMs - mPrevEvalMs);
+            long expectedAdvanceMs = Math.round(elapsedMs * speed);
+            long actualAdvanceMs = positionMs - mPrevPositionMs;
+            if (Math.abs(actualAdvanceMs - expectedAdvanceMs) > 3_500L) {
+                mSeekGraceUntilMs = nowMs + SEEK_GRACE_MS;
+                mStallStartMs = 0L;
+                mBufferDrainStreak = 0;
+            }
         }
         mPrevPositionMs = positionMs;
+        mPrevEvalMs = nowMs;
         mHasPrevPosition = true;
 
         boolean inSeekGrace = nowMs < mSeekGraceUntilMs;
@@ -300,7 +311,6 @@ public final class AdaptiveQualityPolicy {
             }
         }
 
-        float speed = Math.max(1.0f, Math.min(4.0f, playbackSpeed <= 0f ? 1.0f : playbackSpeed));
         Tier current = tiers.get(currentIndex);
         int currentReqKbps = Math.round(current.bitrateKbps * speed);
         boolean canStepDown = currentIndex < tiers.size() - 1;
