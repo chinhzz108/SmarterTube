@@ -1,10 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Chidori cyan mini-player progress strip. -->
+<!-- Chidori cyan mini-player progress strip with YouTube-style buffered preload layer. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@android:id/background">
         <shape android:shape="rectangle">
             <solid android:color="@color/kakashi_steel_border" />
         </shape>
+    </item>
+    <item android:id="@android:id/secondaryProgress">
+        <clip>
+            <shape android:shape="rectangle">
+                <solid android:color="#73E8EEF5" />
+            </shape>
+        </clip>
     </item>
     <item android:id="@android:id/progress">
         <clip>

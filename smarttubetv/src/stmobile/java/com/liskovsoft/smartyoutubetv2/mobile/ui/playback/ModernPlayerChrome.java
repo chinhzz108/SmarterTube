@@ -115,6 +115,7 @@ final class ModernPlayerChrome {
     private boolean mChromeShown;
     private boolean mSheetClosing;
     private String mHealedBlackVideoId;
+    private String mBoundVideoId;
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mPoll = new Runnable() {
@@ -400,13 +401,20 @@ final class ModernPlayerChrome {
         } else {
             // Keep the portrait cyan Quality pill accurate even while controls are auto-hidden,
             // and auto-heal if ExoPlayer ever ended up with NO_VIDEO while playing audio.
-            mHost.refreshPortraitQualityBadge(currentQualityShortLabel());
+            mHost.refreshPortraitQualityBadge(currentQualityBadgeLabel());
         }
         healActiveBlackVideoIfNeeded();
     }
 
-    /** Runtime safety net: if audio is playing with NO_VIDEO selected, restore safe Auto video. */
+    /** Runtime safety net: if audio is playing with NO_VIDEO selected in foreground, restore video. */
     private void healActiveBlackVideoIfNeeded() {
+        if (mHost.isBackgroundAudioOnly()) {
+            return;
+        }
+        if (mHost.hasPendingVideoRestore()) {
+            mHost.retryPendingVideoRestore();
+            return;
+        }
         PlaybackView player = PlaybackPresenter.instance(mActivity).getPlayer();
         if (player == null || !player.isEngineInitialized() || !player.containsMedia()) {
             return;
@@ -563,6 +571,11 @@ final class ModernPlayerChrome {
     }
 
     void bindVideo(Video video) {
+        String videoId = video != null ? video.videoId : null;
+        if (!TextUtils.equals(videoId, mBoundVideoId)) {
+            mBoundVideoId = videoId;
+            mSeek.setSecondaryProgress(0);
+        }
         mTitle.setText(video != null && video.getTitle() != null ? video.getTitle() : "");
         mChannel.setText(video != null && video.getAuthor() != null ? video.getAuthor() : "");
         if (mSheetShowsUpNext) {
@@ -570,23 +583,25 @@ final class ModernPlayerChrome {
         }
     }
 
-    /** Refresh the play/pause icon, time, seek bar and toggle states. */
+    /** Refresh the play/pause icon, time, seek bar (played + buffered) and toggle states. */
     void update() {
         if (mRoot.getVisibility() != View.VISIBLE) {
             return;
         }
         mPlayPause.setImageResource(mHost.getPlayWhenReady() ? R.drawable.ic_shorts_pause : R.drawable.ic_shorts_play);
         long duration = mHost.getDurationMs();
+        long position = mHost.getPositionMs();
         if (!mUserSeeking) {
-            long position = mHost.getPositionMs();
             mTime.setText(timeWithChapter(position, duration));
-            mSeek.setProgress(duration > 0 ? (int) (position * SEEK_MAX / duration) : 0);
+            mSeek.setProgress(duration > 0 ? (int) (Math.max(0L, position) * SEEK_MAX / duration) : 0);
         }
+        mSeek.setSecondaryProgress(ModernSeekBar.computeBufferedProgress(
+                position, mHost.getBufferedPositionMs(), duration, SEEK_MAX));
         mCc.setAlpha(isOn(R.id.lb_control_closed_captioning) ? 1f : 0.6f);
         tint(mLike, isOn(R.id.action_thumbs_up));
         tint(mDislike, isOn(R.id.action_thumbs_down));
         updateFillButton();
-        mHost.refreshPortraitQualityBadge(currentQualityShortLabel());
+        mHost.refreshPortraitQualityBadge(currentQualityBadgeLabel());
     }
 
     // ---- Screen Lock ---------------------------------------------------------------------------
@@ -917,11 +932,20 @@ final class ModernPlayerChrome {
         }
     }
 
-    /** Short active quality label (e.g. "1080p60", "720p") for the portrait Quality pill. */
+    /** Short active quality label (e.g. "1080p60", "720p"). */
     String currentQualityShortLabel() {
         PlaybackView player = PlaybackPresenter.instance(mActivity).getPlayer();
         FormatItem active = player != null && player.isEngineInitialized() ? player.getVideoFormat() : null;
         return VideoQualitySelector.shortLabel(active);
+    }
+
+    /** Compact label for the portrait Quality pill ("Auto · 720p" in adaptive mode, or "1080p60"). */
+    String currentQualityBadgeLabel() {
+        String activeLabel = currentQualityShortLabel();
+        if (activeLabel == null) {
+            return null;
+        }
+        return isVideoQualityAutoMode() ? ("Auto · " + activeLabel) : activeLabel;
     }
 
     private boolean isVideoQualityAutoMode() {
@@ -1036,11 +1060,12 @@ final class ModernPlayerChrome {
             }
         }
         player.setFormat(target);
+        mHost.onQualityModeChanged(isAuto);
         if (!player.containsMedia()) {
             player.reloadPlayback();
         }
-        mHost.refreshPortraitQualityBadge(isAuto ? currentQualityShortLabel() : displayLabel);
-        mHandler.postDelayed(() -> mHost.refreshPortraitQualityBadge(currentQualityShortLabel()), 450);
+        mHost.refreshPortraitQualityBadge(isAuto ? currentQualityBadgeLabel() : displayLabel);
+        mHandler.postDelayed(() -> mHost.refreshPortraitQualityBadge(currentQualityBadgeLabel()), 450);
         Toast.makeText(mActivity,
                 mActivity.getString(R.string.mobile_player_quality_set, displayLabel),
                 Toast.LENGTH_SHORT).show();

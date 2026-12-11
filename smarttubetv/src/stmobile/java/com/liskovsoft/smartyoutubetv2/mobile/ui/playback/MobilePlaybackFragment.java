@@ -64,6 +64,7 @@ import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineSupport;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerState;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.utils.AppDialogUtil;
+import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.CutoutGuard;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SheetDragDismissHelper;
@@ -293,11 +294,201 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         }
     });
 
+    /** In-memory audio-only ("MP3") state while player UI is hidden (background / screen off / Mini-Player). */
+    private boolean mBackgroundAudioOnly;
+    private FormatItem mDeferredVideoFormat;
+    private FormatItem mPendingVideoRestoreFormat;
+    private long mLastRestoreRetryMs;
+    private final Runnable mRetryVideoRestore = this::retryPendingVideoRestore;
+
+    /** Real-time network-adaptive video quality controller (Auto mode). */
+    private final AdaptiveQualityController mAdaptiveQuality = new AdaptiveQualityController(new AdaptiveQualityController.Host() {
+        @Override public Context getContext() { return MobilePlaybackFragment.this.getContext(); }
+        @Override public boolean isEngineInitialized() { return MobilePlaybackFragment.this.isEngineInitialized(); }
+        @Override public boolean containsMedia() { return MobilePlaybackFragment.this.containsMedia(); }
+        @Override public boolean isBackgroundAudioOnly() { return mBackgroundAudioOnly; }
+        @Override public boolean getPlayWhenReady() { return MobilePlaybackFragment.this.getPlayWhenReady(); }
+        @Override public boolean isPlaying() { return MobilePlaybackFragment.this.isPlaying(); }
+        @Override public boolean isLoading() { return MobilePlaybackFragment.this.isLoading(); }
+        @Override public long getPositionMs() { return MobilePlaybackFragment.this.getPositionMs(); }
+        @Override public long getDurationMs() { return MobilePlaybackFragment.this.getDurationMs(); }
+        @Override public long getBufferedPositionMs() { return MobilePlaybackFragment.this.getBufferedPositionMs(); }
+        @Override public float getSpeed() { return MobilePlaybackFragment.this.getSpeed(); }
+        @Override public Video getVideo() { return MobilePlaybackFragment.this.getVideo(); }
+        @Override public List<FormatItem> getVideoFormats() { return MobilePlaybackFragment.this.getVideoFormats(); }
+        @Override public FormatItem getVideoFormat() { return MobilePlaybackFragment.this.getVideoFormat(); }
+        @Override public void applyAdaptiveVideoFormat(FormatItem target) {
+            if (!mBackgroundAudioOnly && VideoQualitySelector.isSafeToPersist(target)) {
+                MobilePlaybackFragment.super.setFormat(target);
+            }
+        }
+        @Override public void onAdaptiveQualityChanged(String tierLabel) {
+            if (mModernChrome != null) {
+                refreshPortraitQualityBadge(mModernChrome.currentQualityBadgeLabel());
+            } else {
+                refreshPortraitQualityBadge(tierLabel);
+            }
+        }
+    });
+
     @Override
     public void onStart() {
         healDisabledVideoFormatPref();
         super.onStart();
         mNetworkResume.start();
+        exitBackgroundAudioOnlyIfVisible("onStart");
+    }
+
+    @Override
+    public void setFormat(FormatItem formatItem) {
+        if (formatItem != null && formatItem.getType() == FormatItem.TYPE_VIDEO) {
+            if (mBackgroundAudioOnly) {
+                // Background audio-only: stash the intended video format for foreground restore
+                // and keep ExoPlayer audio-only so autoplayed tracks skip video chunks completely.
+                if (VideoQualitySelector.isSafeToPersist(formatItem)) {
+                    mDeferredVideoFormat = formatItem;
+                }
+                super.setFormat(FormatItem.NO_VIDEO);
+                return;
+            }
+            Context ctx = getContext();
+            if (ctx != null && !containsMedia() && AdaptiveQualityController.isAutoModeActive(ctx)) {
+                FormatItem fastStart = mAdaptiveQuality.resolveInitialAutoPreset(ctx);
+                if (fastStart != null && VideoQualitySelector.isSafeToPersist(fastStart)) {
+                    super.setFormat(fastStart);
+                    return;
+                }
+            }
+        }
+        super.setFormat(formatItem);
+    }
+
+    boolean isBackgroundAudioOnly() {
+        return mBackgroundAudioOnly;
+    }
+
+    boolean hasPendingVideoRestore() {
+        return mPendingVideoRestoreFormat != null;
+    }
+
+    void onQualityModeChanged(boolean autoMode) {
+        mAdaptiveQuality.onQualityModeChanged(autoMode);
+    }
+
+    private void enterBackgroundAudioOnly(String reason) {
+        if (mBackgroundAudioOnly || !isEngineInitialized()) {
+            return;
+        }
+        FormatItem active = getVideoFormat();
+        if (VideoQualitySelector.isSafeToPersist(active)) {
+            mDeferredVideoFormat = active;
+        } else if (!VideoQualitySelector.isSafeToPersist(mDeferredVideoFormat)) {
+            Context ctx = getContext();
+            if (ctx != null) {
+                PlayerData pd = PlayerData.instance(ctx);
+                FormatItem candidate = pd.getTempVideoFormat();
+                if (!VideoQualitySelector.isSafeToPersist(candidate)) {
+                    candidate = pd.getFormat(FormatItem.TYPE_VIDEO);
+                }
+                if (VideoQualitySelector.isSafeToPersist(candidate)) {
+                    mDeferredVideoFormat = candidate;
+                }
+            }
+        }
+        mAdaptiveQuality.stop();
+        mPendingVideoRestoreFormat = null;
+        mChromeHandler.removeCallbacks(mRetryVideoRestore);
+        mBackgroundAudioOnly = true;
+        // Strictly in-memory: never writes NO_VIDEO to PlayerData.
+        super.setFormat(FormatItem.NO_VIDEO);
+        android.util.Log.i("TubeTubeBgAudio", "ENTER audio-only (" + reason + ") saved="
+                + VideoQualitySelector.shortLabel(mDeferredVideoFormat));
+    }
+
+    void exitBackgroundAudioOnlyIfVisible(String reason) {
+        Activity act = getActivity();
+        boolean screenOff = act != null && Utils.isHardScreenOff(act);
+        boolean finishing = act != null && act.isFinishing();
+        if (BackgroundAudioPolicy.shouldRestoreVideo(
+                mBackgroundAudioOnly, isEngineInitialized(), isInPIPMode(),
+                finishing, MiniPlayerState.isMinimised(), screenOff)) {
+            exitBackgroundAudioOnly(reason);
+        }
+    }
+
+    private void exitBackgroundAudioOnly(String reason) {
+        if (!mBackgroundAudioOnly) {
+            return;
+        }
+        mBackgroundAudioOnly = false;
+        if (!isEngineInitialized()) {
+            mPendingVideoRestoreFormat = null;
+            return;
+        }
+        FormatItem restore = resolveRestoreVideoFormat();
+        mPendingVideoRestoreFormat = restore;
+        mLastRestoreRetryMs = android.os.SystemClock.elapsedRealtime();
+        super.setFormat(restore);
+        ensureVideoSurfaceVisible();
+        syncSurfaceLayout();
+        mChromeHandler.removeCallbacks(mRetryVideoRestore);
+        mChromeHandler.postDelayed(mRetryVideoRestore, 650L);
+        mChromeHandler.postDelayed(mRetryVideoRestore, 1600L);
+        mChromeHandler.postDelayed(mRetryVideoRestore, 3200L);
+        mAdaptiveQuality.start();
+        android.util.Log.i("TubeTubeBgAudio", "EXIT audio-only (" + reason + ") -> restore="
+                + VideoQualitySelector.shortLabel(restore));
+    }
+
+    void retryPendingVideoRestore() {
+        if (mBackgroundAudioOnly || mPendingVideoRestoreFormat == null
+                || !isEngineInitialized() || !containsMedia()) {
+            return;
+        }
+        FormatItem active = getVideoFormat();
+        if (active != null && !active.isDefault() && active.getHeight() > 0) {
+            mPendingVideoRestoreFormat = null;
+            return;
+        }
+        List<FormatItem> available = getVideoFormats();
+        if (available != null && available.size() > 1) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - mLastRestoreRetryMs < 600L) {
+                return;
+            }
+            mLastRestoreRetryMs = now;
+            FormatItem restore = mPendingVideoRestoreFormat;
+            super.setFormat(restore);
+            ensureVideoSurfaceVisible();
+            syncSurfaceLayout();
+            android.util.Log.i("TubeTubeBgAudio", "Retried foreground video restore -> "
+                    + VideoQualitySelector.shortLabel(restore));
+        }
+    }
+
+    private FormatItem resolveRestoreVideoFormat() {
+        Context ctx = getContext();
+        if (ctx != null) {
+            PlayerData pd = PlayerData.instance(ctx);
+            if (!AdaptiveQualityController.isAutoModeActive(ctx)) {
+                FormatItem temp = pd.getTempVideoFormat();
+                if (VideoQualitySelector.isSafeToPersist(temp)) {
+                    return temp;
+                }
+                if (VideoQualitySelector.isSafeToPersist(mDeferredVideoFormat)) {
+                    return mDeferredVideoFormat;
+                }
+                FormatItem saved = pd.getFormat(FormatItem.TYPE_VIDEO);
+                if (VideoQualitySelector.isSafeToPersist(saved)) {
+                    return saved;
+                }
+            } else if (VideoQualitySelector.isSafeToPersist(mDeferredVideoFormat)) {
+                return mDeferredVideoFormat;
+            }
+            return MobilePlayerStylePrefs.resolveSafeAutoVideoFormat(ctx);
+        }
+        return VideoQualitySelector.isSafeToPersist(mDeferredVideoFormat)
+                ? mDeferredVideoFormat : FormatItem.VIDEO_FHD_AVC_60;
     }
 
     /** Ensures PlayerData never feeds NO_VIDEO / VIDEO_AUTO into ExoPlayer on start or resume. */
@@ -340,6 +531,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     @Override
     public void onDestroy() {
         // Not onStop: background audio / mini-player must keep recovering while stopped.
+        mAdaptiveQuality.stop();
+        mBackgroundAudioOnly = false;
+        mDeferredVideoFormat = null;
+        mPendingVideoRestoreFormat = null;
         mNetworkResume.stop();
         mChromeHandler.removeCallbacksAndMessages(null);
         disposeAllMetadataActions();
@@ -372,6 +567,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (isInPIPMode()) {
             blockEngine(true);
         }
+        exitBackgroundAudioOnlyIfVisible("onResume");
         // Returning from another screen (e.g. the channel page opened from a Short) can leave the
         // Leanback overlay re-shown and the chrome stale. Invalidate the cached layout state so
         // applyMobileLayout does a full re-apply (ratio + control/decor visibility + chrome)
@@ -387,6 +583,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         syncSurfaceLayout();
         ensureVideoSurfaceVisible();
         if (mModernChrome != null) mModernChrome.start();
+        if (!mBackgroundAudioOnly && !MiniPlayerState.isMinimised()) {
+            mAdaptiveQuality.start();
+        }
         updateSettingsButton();
         if (mResumeAfterSettings) {
             // Back from the Settings screen that openAppSettings() paused us for.
@@ -470,6 +669,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     @Override
     public void onPause() {
         super.onPause();
+        mAdaptiveQuality.stop();
         mChromeHandler.removeCallbacks(mHideShortsChr);
         mChromeHandler.removeCallbacks(mPendingShortsTap);
         mChromeHandler.removeCallbacks(mShortsFramePoll);
@@ -490,6 +690,24 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         recycleVelocityTrackers();
         mAwaitingShortsFrame = false;
         mAwaitingShortsLoop = false;
+    }
+
+    @Override
+    public void onStop() {
+        mAdaptiveQuality.stop();
+        mChromeHandler.removeCallbacks(mRetryVideoRestore);
+        super.onStop();
+        Activity act = getActivity();
+        boolean inPip = isInPIPMode();
+        boolean finishing = act == null || act.isFinishing();
+        boolean changingConfig = act != null && act.isChangingConfigurations();
+        boolean screenOff = act != null && Utils.isHardScreenOff(act);
+        if (BackgroundAudioPolicy.shouldEnterAudioOnly(
+                isEngineInitialized(), inPip, finishing, changingConfig,
+                MiniPlayerState.isMinimised(), true, screenOff)) {
+            enterBackgroundAudioOnly(MiniPlayerState.isMinimised()
+                    ? "mini_player" : (screenOff ? "screen_off" : "background_home"));
+        }
     }
 
     private void recycleVelocityTrackers() {
@@ -530,6 +748,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     @Override
     public void onDestroyView() {
+        mAdaptiveQuality.stop();
         mChromeHandler.removeCallbacksAndMessages(null);
         disposeAllMetadataActions();
         recycleVelocityTrackers();
@@ -799,10 +1018,13 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         super.onVideoSizeChanged(width, height);
         mVideoWidth = width;
         mVideoHeight = height;
+        if (!mBackgroundAudioOnly && width > 0 && height > 0) {
+            mPendingVideoRestoreFormat = null;
+        }
         syncSurfaceLayout();
         ensureVideoSurfaceVisible();
         if (mModernChrome != null) {
-            refreshPortraitQualityBadge(mModernChrome.currentQualityShortLabel());
+            refreshPortraitQualityBadge(mModernChrome.currentQualityBadgeLabel());
         }
         if (mUprightFullscreen && !isVideoVertical()) {
             setUprightFullscreen(false);
@@ -835,6 +1057,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     @Override
     public void onPIPChanged(boolean isInPIP) {
         super.onPIPChanged(isInPIP);
+        if (isInPIP && mBackgroundAudioOnly) {
+            exitBackgroundAudioOnly("enter_pip");
+        }
         // Expanded back to the app (at least STARTED; a dismissed window arrives while only
         // CREATED and MobilePlaybackActivity finishes the player): drop the PiP block (#69).
         if (!isInPIP && getActivity() != null && getActivity().getLifecycle().getCurrentState()
@@ -893,6 +1118,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     @Override
     public void setVideo(Video video) {
         super.setVideo(video);
+        mAdaptiveQuality.onVideoChanged(video != null ? video.videoId : null);
         SleepTimerController.onVideoChanged(video != null ? video.videoId : null);
         if (mHoldSpeed != null) {
             mHoldSpeed.release();
@@ -2431,6 +2657,26 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     VideoPlayerGlue glue() {
         return getPlayerGlue();
+    }
+
+    /** Returns ExoPlayer's preloaded/buffered timeline position in ms, clamped to [0..duration]. */
+    public long getBufferedPositionMs() {
+        if (!isEngineInitialized()) {
+            return 0L;
+        }
+        VideoPlayerGlue glue = getPlayerGlue();
+        if (glue == null) {
+            return 0L;
+        }
+        long buffered = glue.getBufferedPosition();
+        if (buffered <= 0L) {
+            return 0L;
+        }
+        long duration = getDurationMs();
+        if (duration > 0L && buffered > duration) {
+            return duration;
+        }
+        return buffered;
     }
 
     UpNextRowAdapter upNextAdapter() {

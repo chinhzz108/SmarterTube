@@ -23,6 +23,8 @@ import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.ViewManager;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SwipePhysicsPolicy;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.playback.MobilePlaybackFragment;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.playback.ModernSeekBar;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 
 /**
@@ -343,7 +345,12 @@ public final class MiniPlayerBar {
         mChannel.setText(video.getAuthor() != null ? video.getAuthor() : "");
         mPlayPause.setImageResource(view.getPlayWhenReady() ? R.drawable.ic_mini_pause : R.drawable.ic_mini_play);
         long duration = view.getDurationMs();
-        mProgress.setProgress(duration > 0 ? (int) (1000L * view.getPositionMs() / duration) : 0);
+        long position = view.getPositionMs();
+        mProgress.setProgress(duration > 0 ? (int) (1000L * Math.max(0L, position) / duration) : 0);
+        long buffered = view instanceof MobilePlaybackFragment
+                ? ((MobilePlaybackFragment) view).getBufferedPositionMs() : 0L;
+        mProgress.setSecondaryProgress(
+                ModernSeekBar.computeBufferedProgress(position, buffered, duration, 1000));
 
         String url = video.cardImageUrl != null ? video.cardImageUrl : video.bgImageUrl;
         if (url == null && video.videoId != null) {

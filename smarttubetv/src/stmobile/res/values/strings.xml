@@ -286,7 +286,7 @@
     <!-- YouTube phone player parity: Video Quality, Chapters, Quick Speed, Loop, Sleep Timer, Screen Lock -->
     <string name="mobile_player_quality_row">Quality · %1$s</string>
     <string name="mobile_player_quality_title">Video quality</string>
-    <string name="mobile_player_quality_auto">Auto</string>
+    <string name="mobile_player_quality_auto">Auto (adaptive)</string>
     <string name="mobile_player_quality_auto_active">Auto (%1$s)</string>
     <string name="mobile_player_quality_advanced">Advanced (all codecs &amp; bitrates)</string>
     <string name="mobile_player_quality_set">Quality: %1$s</string>

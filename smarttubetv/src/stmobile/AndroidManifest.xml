@@ -25,8 +25,11 @@
         </intent>
     </queries>
 
-    <!-- Network-return auto-resume (NetworkResumeHelper) -->
+    <!-- Network-return auto-resume (NetworkResumeHelper) & ABR network capability inspection -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Keep CPU & Wi-Fi responsive only while background audio is actively playing/buffering -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Android 14+ typed foreground service permission for offline download worker -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Allow bringing TubeTube's task forward cleanly after browser OAuth sign-in / mini-player -->

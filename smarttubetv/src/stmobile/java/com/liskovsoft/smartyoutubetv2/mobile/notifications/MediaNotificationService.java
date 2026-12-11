@@ -8,10 +8,12 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaControllerCompat;
 import android.support.v4.media.session.MediaSessionCompat;
@@ -49,24 +51,30 @@ public class MediaNotificationService extends Service {
     private static final String ACTION_PREVIOUS = "smartertube.media.PREVIOUS";
     private static final String ACTION_PLAY_PAUSE = "smartertube.media.PLAY_PAUSE";
     private static final String ACTION_NEXT = "smartertube.media.NEXT";
+    private static final long WAKE_LOCK_TIMEOUT_MS = 60L * 60L * 1000L; // 1h safety cap, renewed per track
     private static volatile MediaNotificationService sActiveInstance;
 
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private MediaControllerCompat mController;
+    private PowerManager.WakeLock mWakeLock;
+    private WifiManager.WifiLock mWifiLock;
     private boolean mLastPlaying;
     private volatile boolean mInForeground;
 
     private final MediaControllerCompat.Callback mCallback = new MediaControllerCompat.Callback() {
         @Override
         public void onPlaybackStateChanged(PlaybackStateCompat state) {
-            // Position ticks also land here; only the play/pause icon depends on the state.
-            if (isPlaying() != mLastPlaying) {
+            // Position ticks also land here; only the play/pause icon and wake locks depend on state.
+            boolean playing = isPlaying();
+            if (playing != mLastPlaying) {
+                updatePlaybackLocks(mInForeground && playing);
                 postNotification();
             }
         }
 
         @Override
         public void onMetadataChanged(MediaMetadataCompat metadata) {
+            updatePlaybackLocks(mInForeground && isPlaying());
             postNotification();
         }
 
@@ -88,6 +96,7 @@ public class MediaNotificationService extends Service {
             active.mMain.post(() -> {
                 if (active.mInForeground) {
                     active.bindController(token);
+                    active.updatePlaybackLocks(active.isPlaying());
                     active.postNotification();
                 }
             });
@@ -147,6 +156,7 @@ public class MediaNotificationService extends Service {
                     startForeground(NOTIFICATION_ID, notification);
                 }
                 mInForeground = true;
+                updatePlaybackLocks(isPlaying());
             } catch (Exception e) {
                 // ForegroundServiceStartNotAllowedException (Android 12+) — stop cleanly so Android
                 // never throws ForegroundServiceDidNotStartInTimeException.
@@ -179,6 +189,7 @@ public class MediaNotificationService extends Service {
             sActiveInstance = null;
         }
         mMain.removeCallbacksAndMessages(null);
+        updatePlaybackLocks(false);
         unbindController();
         // Releasing the session fires a last state change that re-posts the card with notify();
         // that copy outlives the foreground service unless it's cancelled here.
@@ -211,6 +222,7 @@ public class MediaNotificationService extends Service {
 
     private void stopSelfCompletely() {
         mInForeground = false;
+        updatePlaybackLocks(false);
         unbindController();
         if (Build.VERSION.SDK_INT >= 24) {
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -224,6 +236,61 @@ public class MediaNotificationService extends Service {
         PlaybackStateCompat state = mController != null ? mController.getPlaybackState() : null;
         return state != null && (state.getState() == PlaybackStateCompat.STATE_PLAYING
                 || state.getState() == PlaybackStateCompat.STATE_BUFFERING);
+    }
+
+    /**
+     * Holds a partial CPU wake lock and low-latency Wi-Fi lock strictly while background audio is
+     * actively playing or buffering so Android Doze and Wi-Fi power-save never stall next-track
+     * audio streaming. Released immediately whenever playback pauses or the service stops.
+     */
+    @SuppressWarnings("deprecation")
+    private void updatePlaybackLocks(boolean active) {
+        if (active) {
+            try {
+                if (mWakeLock == null) {
+                    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                    if (pm != null) {
+                        mWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TubeTube:BgAudioWake");
+                        mWakeLock.setReferenceCounted(false);
+                    }
+                }
+                if (mWakeLock != null) {
+                    mWakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
+                }
+            } catch (Throwable e) {
+                Log.w(TAG, "WakeLock acquire skipped: %s", e.getMessage());
+            }
+            try {
+                if (mWifiLock == null) {
+                    WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                    if (wm != null) {
+                        int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                                ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                                : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                        mWifiLock = wm.createWifiLock(mode, "TubeTube:BgAudioWifi");
+                        mWifiLock.setReferenceCounted(false);
+                    }
+                }
+                if (mWifiLock != null && !mWifiLock.isHeld()) {
+                    mWifiLock.acquire();
+                }
+            } catch (Throwable e) {
+                Log.w(TAG, "WifiLock acquire skipped: %s", e.getMessage());
+            }
+        } else {
+            try {
+                if (mWakeLock != null && mWakeLock.isHeld()) {
+                    mWakeLock.release();
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (mWifiLock != null && mWifiLock.isHeld()) {
+                    mWifiLock.release();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void postNotification() {

@@ -26,6 +26,7 @@ import androidx.lifecycle.Lifecycle;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
+import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 import com.liskovsoft.smartyoutubetv2.common.app.views.BrowseView;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.ImmersiveBars;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
@@ -127,6 +128,9 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         MiniPlayerState.setMinimised(false);
+        if (mMobileFragment != null) {
+            mMobileFragment.exitBackgroundAudioOnlyIfVisible("onNewIntent");
+        }
         resetSlide();
         mSlideUpPending = intent != null && intent.getBooleanExtra(MiniPlayerTasks.EXTRA_EXPAND, false);
         applyOrientationForCurrentVideo();
@@ -676,6 +680,14 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     @Override
     protected void onStop() {
+        boolean bgSound = getPlayerData().getBackgroundMode() == PlayerData.BACKGROUND_MODE_SOUND;
+        boolean engineInit = mMobileFragment != null && mMobileFragment.isEngineInitialized();
+        boolean playWhenReady = engineInit && mMobileFragment.getPlayWhenReady();
+        if (BackgroundAudioPolicy.shouldBlockEngineOnStopForScreenOff(
+                bgSound, engineInit, playWhenReady, isInPipMode(),
+                isFinishing(), isChangingConfigurations(), Utils.isHardScreenOff(this))) {
+            mMobileFragment.blockEngine(true);
+        }
         Log.d(TAG_MINI, "player onStop: minimised=" + MiniPlayerState.isMinimised() + " finishing="
                 + isFinishing() + " engineBlocked=" + PlaybackPresenter.instance(this).isEngineBlocked()
                 + " engineInit=" + PlaybackPresenter.instance(this).isEngineInitialized());

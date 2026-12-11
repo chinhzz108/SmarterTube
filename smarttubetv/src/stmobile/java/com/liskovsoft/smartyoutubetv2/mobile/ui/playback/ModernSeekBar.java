@@ -20,7 +20,8 @@ import java.util.List;
  */
 public class ModernSeekBar extends SeekBar {
     private static final float MIN_MARK_DP = 4f;
-    private static final int TRACK_COLOR = 0x59E8EEF5;
+    private static final int TRACK_COLOR = 0x3DE8EEF5;
+    private static final int BUFFERED_COLOR = 0x8CE8EEF5;
 
     private final List<Mark> mMarks = new ArrayList<>();
     private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -104,6 +105,25 @@ public class ModernSeekBar extends SeekBar {
         return !mMarks.isEmpty();
     }
 
+    /**
+     * Computes the overflow-safe SeekBar secondary progress representing how far ahead ExoPlayer
+     * has preloaded/buffered the current video. Always clamped to [playedProgress..max] when valid.
+     */
+    public static int computeBufferedProgress(long positionMs, long bufferedPositionMs, long durationMs, int max) {
+        if (durationMs <= 0L || max <= 0) {
+            return 0;
+        }
+        long clampedPos = Math.max(0L, Math.min(positionMs, durationMs));
+        long clampedBuf = bufferedPositionMs > 0L
+                ? Math.max(clampedPos, Math.min(bufferedPositionMs, durationMs))
+                : clampedPos;
+        if (clampedBuf <= 0L) {
+            return 0;
+        }
+        long scaled = (clampedBuf * (long) max) / durationMs;
+        return (int) Math.max(0L, Math.min((long) max, scaled));
+    }
+
     @Override
     protected synchronized void onDraw(Canvas canvas) {
         float trackWidth = getWidth() - getPaddingLeft() - getPaddingRight();
@@ -116,16 +136,30 @@ public class ModernSeekBar extends SeekBar {
         float top = getPaddingTop() + (getHeight() - getPaddingTop() - getPaddingBottom() - trackHeight) / 2f;
         float bottom = top + trackHeight;
         int max = Math.max(getMax(), 1);
-        float progressX = left + trackWidth * Math.min(Math.max(getProgress(), 0), max) / max;
+        int clampedProgress = Math.min(Math.max(getProgress(), 0), max);
+        int clampedBuffered = Math.min(Math.max(getSecondaryProgress(), clampedProgress), max);
+        float progressX = left + trackWidth * clampedProgress / max;
+        float bufferedX = left + trackWidth * clampedBuffered / max;
         float radius = trackHeight / 2f;
 
+        // 1. Base unbuffered track
         mPaint.setColor(TRACK_COLOR);
         mRect.set(left, top, right, bottom);
         canvas.drawRoundRect(mRect, radius, radius, mPaint);
 
-        mPaint.setColor(mProgressColor);
-        mRect.set(left, top, progressX, bottom);
-        canvas.drawRoundRect(mRect, radius, radius, mPaint);
+        // 2. YouTube-style preloaded/buffered region ahead of playback head
+        if (bufferedX > left) {
+            mPaint.setColor(BUFFERED_COLOR);
+            mRect.set(left, top, bufferedX, bottom);
+            canvas.drawRoundRect(mRect, radius, radius, mPaint);
+        }
+
+        // 3. Played Chidori cyan progress fill
+        if (progressX > left) {
+            mPaint.setColor(mProgressColor);
+            mRect.set(left, top, progressX, bottom);
+            canvas.drawRoundRect(mRect, radius, radius, mPaint);
+        }
 
         for (int i = 0, n = mMarks.size(); i < n; i++) {
             Mark mark = mMarks.get(i);

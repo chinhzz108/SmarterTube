@@ -112,6 +112,7 @@ public class MobileApplication extends MainApplication {
         // and apply phone-optimized networking BEFORE any OkHttp/YouTube client is built.
         System.setProperty("http.keepAlive", "true");
         optimizePhonePlaybackNetworkingOnce();
+        upgradePhoneBufferSizeOnce();
         healCorruptedVideoFormat();
 
         // Opt-in anonymous usage heartbeat: at most once a day, whenever any screen starts.
@@ -248,6 +249,24 @@ public class MobileApplication extends MainApplication {
             }
 
             prefs.edit().putBoolean("phone_playback_net_opt_v1", true).apply();
+        }
+    }
+
+    /**
+     * Upgrades default phone ExoPlayer buffer once from BUFFER_MEDIUM (30s forward / 0s back) to
+     * BUFFER_HIGH (50s forward preload + 50s back-buffer) so the YouTube-style buffered progress
+     * bar visibly preloads ahead, micro-drops on Wi-Fi/4G never stall playback, and 10s-30s rewinds
+     * hit local memory with zero rebuffering. Users who explicitly chose another size keep it.
+     */
+    private void upgradePhoneBufferSizeOnce() {
+        SharedPreferences prefs = getSharedPreferences("mobile_player_prefs", MODE_PRIVATE);
+        if (!prefs.getBoolean("phone_buffer_high_v1", false)) {
+            PlayerData playerData = PlayerData.instance(this);
+            if (playerData.getVideoBufferType() == PlayerData.BUFFER_MEDIUM) {
+                playerData.setVideoBufferType(PlayerData.BUFFER_HIGH);
+                playerData.persistNow();
+            }
+            prefs.edit().putBoolean("phone_buffer_high_v1", true).apply();
         }
     }
 
