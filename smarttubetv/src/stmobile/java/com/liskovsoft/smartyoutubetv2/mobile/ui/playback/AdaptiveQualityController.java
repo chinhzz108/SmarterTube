@@ -66,6 +66,10 @@ final class AdaptiveQualityController {
     private long mLastRxBytes = -1L;
     private boolean mHasLastNet;
     private boolean mLastIsWifi;
+    // Cached per-video deduplicated tiers so the 1 Hz tick allocates 0 HashMaps/Strings during playback.
+    private List<AdaptiveQualityPolicy.Tier> mCachedTiers;
+    private String mCachedTiersVideoId;
+    private int mCachedRawFormatsSize = -1;
 
     private final Runnable mTick = new Runnable() {
         @Override
@@ -103,6 +107,9 @@ final class AdaptiveQualityController {
     void stop() {
         mRunning = false;
         mHandler.removeCallbacks(mTick);
+        mCachedTiers = null;
+        mCachedTiersVideoId = null;
+        mCachedRawFormatsSize = -1;
     }
 
     /** Resets per-video hysteresis state whenever a new video starts playing. */
@@ -110,6 +117,9 @@ final class AdaptiveQualityController {
         if (videoId == null || !videoId.equals(mActiveVideoId)) {
             mActiveVideoId = videoId;
             mInitialAppliedForVideo = false;
+            mCachedTiers = null;
+            mCachedTiersVideoId = null;
+            mCachedRawFormatsSize = -1;
             mPolicy.resetForNewVideo();
             seedFromSessionMemory();
             mLastSampleMs = SystemClock.elapsedRealtime();
@@ -197,13 +207,23 @@ final class AdaptiveQualityController {
         mHasLastNet = true;
         mLastIsWifi = net.isWifi;
 
-        // 3. Build available video tiers (wait until DASH/SABR tracks are populated).
+        // 3. Build/reuse cached video tiers (avoid rebuilding HashMaps/Lists every 1s).
         List<FormatItem> rawFormats = mHost.getVideoFormats();
         FormatItem active = mHost.getVideoFormat();
         if (rawFormats == null || rawFormats.size() <= 1 || active == null || active.isDefault()) {
             return;
         }
-        List<AdaptiveQualityPolicy.Tier> tiers = AdaptiveQualityPolicy.buildTiers(rawFormats, active);
+        List<AdaptiveQualityPolicy.Tier> tiers = mCachedTiers;
+        boolean cacheHit = tiers != null
+                && mCachedRawFormatsSize == rawFormats.size()
+                && ((videoId == null && mCachedTiersVideoId == null)
+                        || (videoId != null && videoId.equals(mCachedTiersVideoId)));
+        if (!cacheHit) {
+            tiers = AdaptiveQualityPolicy.buildTiers(rawFormats, active);
+            mCachedTiers = tiers;
+            mCachedTiersVideoId = videoId;
+            mCachedRawFormatsSize = rawFormats.size();
+        }
         if (tiers.size() <= 1) {
             return;
         }

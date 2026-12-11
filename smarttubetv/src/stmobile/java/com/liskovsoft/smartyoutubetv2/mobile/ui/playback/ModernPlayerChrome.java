@@ -67,7 +67,8 @@ import java.util.List;
  * frame (upstream's {@link StoryboardManager}), the chapter title and the time.
  */
 final class ModernPlayerChrome {
-    private static final int POLL_MS = 200;
+    private static final int POLL_VISIBLE_MS = 200;
+    private static final int POLL_HIDDEN_MS = 2_500;
     private static final int SEEK_MAX = 1000;
     private static final int ACTIVE_TINT = 0xFF38BDF8; // Kakashi Chidori cyan active tint
     private static final int SHEET_MAX_WIDTH_DP = 560;
@@ -117,12 +118,18 @@ final class ModernPlayerChrome {
     private String mHealedBlackVideoId;
     private String mBoundVideoId;
 
+    private boolean mPolling;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mPoll = new Runnable() {
         @Override
         public void run() {
+            if (!mPolling) {
+                return;
+            }
             sync();
-            mHandler.postDelayed(this, POLL_MS);
+            if (mPolling) {
+                mHandler.postDelayed(this, mChromeShown ? POLL_VISIBLE_MS : POLL_HIDDEN_MS);
+            }
         }
     };
     private boolean mLandscape;
@@ -350,12 +357,14 @@ final class ModernPlayerChrome {
 
     /** Start following the overlay state (player resumed). */
     void start() {
+        mPolling = true;
         mHandler.removeCallbacks(mPoll);
         mHandler.post(mPoll);
     }
 
     /** Stop following (player paused / backgrounded). */
     void stop() {
+        mPolling = false;
         mHandler.removeCallbacks(mPoll);
         mHandler.removeCallbacks(mHideUnlockPill);
         mSheetDrag.cancel();
@@ -363,6 +372,7 @@ final class ModernPlayerChrome {
 
     /** Full teardown when the fragment view is destroyed. */
     void destroy() {
+        mPolling = false;
         mHandler.removeCallbacksAndMessages(null);
         mSheetDrag.cancel();
         dismissSheetImmediate();
@@ -388,6 +398,11 @@ final class ModernPlayerChrome {
             mChromeShown = show;
             if (show) {
                 KakashiMotion.fadeIn(mRoot, 150);
+                // Immediately switch back to 200ms smooth seekbar polling when controls become visible.
+                if (mPolling) {
+                    mHandler.removeCallbacks(mPoll);
+                    mHandler.postDelayed(mPoll, POLL_VISIBLE_MS);
+                }
             } else {
                 KakashiMotion.fadeOut(mRoot, View.GONE, 190);
             }

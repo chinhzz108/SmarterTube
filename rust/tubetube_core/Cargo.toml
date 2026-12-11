@@ -1,8 +1,8 @@
 [package]
 name = "tubetube_core"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
-description = "Native Rust acceleration core v0.4.0 for TubeTube (Kakashi Edition): zero-array-JNI flat-buffer Vietnamese fuzzy search, zero-alloc batch rich-text scanner, Slice-by-8 CRC32 + word-accelerated LZ feed cache codec, open-addressing FNV-1a feed dedup & diff fingerprinting, InnerTube comment protobuf encoder, and spring/gesture physics."
+description = "Native Rust acceleration & memory-efficiency core v0.5.0 for TubeTube (Kakashi Edition): off-heap LZ SectionArena & AvatarVault, zero-copy TTFC file I/O, zero-DOM streaming InnerTube /player JSON extractor, ARM64 NEON/SWAR text/link scanning, and flat-buffer Vietnamese fuzzy search."
 
 [lib]
 name = "tubetube_rust"
@@ -13,7 +13,7 @@ jni = { version = "0.21", default-features = false }
 
 [profile.release]
 opt-level = 3
-lto = true
+lto = "fat"
 codegen-units = 1
 panic = "unwind"
 strip = true

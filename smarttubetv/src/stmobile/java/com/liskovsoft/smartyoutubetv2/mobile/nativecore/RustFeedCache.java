@@ -160,8 +160,11 @@ public final class RustFeedCache {
                 byte[] payload = encodeShelvesSnapshotV2(snapshot);
                 if (payload.length == 0) return;
                 long now = System.currentTimeMillis();
-                byte[] blob = TubeTubeRustBridge.packFeedBlob(now, payload);
-                writeFileAtomic(cacheFile(app, key), blob);
+                File dest = cacheFile(app, key);
+                if (!saveTtfcZeroCopy(dest, now, payload)) {
+                    byte[] blob = TubeTubeRustBridge.packFeedBlob(now, payload);
+                    writeFileAtomic(dest, blob);
+                }
             } catch (Exception e) {
                 Log.w(TAG, "saveShelves failed (" + key + "): " + e.getMessage());
             }
@@ -177,15 +180,12 @@ public final class RustFeedCache {
             List<VideoGroup> shelves = null;
             long ageMs = -1L;
             try {
-                byte[] blob = readFileBytes(cacheFile(app, key));
-                if (blob != null && blob.length > 0) {
-                    long[] savedAt = new long[1];
-                    byte[] raw = TubeTubeRustBridge.unpackFeedBlob(blob, savedAt);
-                    if (raw != null && raw.length > 0) {
-                        ageMs = Math.max(0L, System.currentTimeMillis() - savedAt[0]);
-                        if (ageMs <= MAX_HOME_AGE_MS) {
-                            shelves = decodeShelvesPayload(raw);
-                        }
+                long[] savedAt = new long[1];
+                byte[] raw = loadTtfcRaw(cacheFile(app, key), savedAt);
+                if (raw != null && raw.length > 0) {
+                    ageMs = Math.max(0L, System.currentTimeMillis() - savedAt[0]);
+                    if (ageMs <= MAX_HOME_AGE_MS) {
+                        shelves = decodeShelvesPayload(raw);
                     }
                 }
             } catch (Exception e) {
@@ -211,8 +211,12 @@ public final class RustFeedCache {
             try {
                 byte[] payload = encodeFlatSnapshotV2(snapshot);
                 if (payload.length == 0) return;
-                byte[] blob = TubeTubeRustBridge.packFeedBlob(System.currentTimeMillis(), payload);
-                writeFileAtomic(cacheFile(app, key), blob);
+                long now = System.currentTimeMillis();
+                File dest = cacheFile(app, key);
+                if (!saveTtfcZeroCopy(dest, now, payload)) {
+                    byte[] blob = TubeTubeRustBridge.packFeedBlob(now, payload);
+                    writeFileAtomic(dest, blob);
+                }
             } catch (Exception e) {
                 Log.w(TAG, "saveGrid failed (" + key + "): " + e.getMessage());
             }
@@ -229,20 +233,12 @@ public final class RustFeedCache {
             List<Video> videos = null;
             long ageMs = -1L;
             try {
-                byte[] blob = readFileBytes(cacheFile(app, key));
-                if (blob != null && blob.length > 0) {
-                    long[] savedAt = new long[1];
-                    byte[] raw = TubeTubeRustBridge.unpackFeedBlob(blob, savedAt);
-                    if (raw != null && raw.length > 0) {
-                        ageMs = Math.max(0L, System.currentTimeMillis() - savedAt[0]);
-                        if (ageMs <= MAX_HOME_AGE_MS) {
-                            List<TimestampedVideo> decoded = new ArrayList<>();
-                            decodeFlatVideosPayload(raw, decoded);
-                            videos = new ArrayList<>(decoded.size());
-                            for (int i = 0; i < decoded.size(); i++) {
-                                videos.add(decoded.get(i).video);
-                            }
-                        }
+                long[] savedAt = new long[1];
+                byte[] raw = loadTtfcRaw(cacheFile(app, key), savedAt);
+                if (raw != null && raw.length > 0) {
+                    ageMs = Math.max(0L, System.currentTimeMillis() - savedAt[0]);
+                    if (ageMs <= MAX_HOME_AGE_MS) {
+                        videos = decodeGridPayload(raw);
                     }
                 }
             } catch (Exception e) {
@@ -262,8 +258,12 @@ public final class RustFeedCache {
                                          @Nullable long[] timestampsMs) {
         try {
             byte[] payload = encodeFlatVideosPayload(videos, timestampsMs);
-            byte[] blob = TubeTubeRustBridge.packFeedBlob(System.currentTimeMillis(), payload);
-            writeFileAtomic(cacheFile(context.getApplicationContext(), key), blob);
+            long now = System.currentTimeMillis();
+            File dest = cacheFile(context.getApplicationContext(), key);
+            if (!saveTtfcZeroCopy(dest, now, payload)) {
+                byte[] blob = TubeTubeRustBridge.packFeedBlob(now, payload);
+                writeFileAtomic(dest, blob);
+            }
             return true;
         } catch (Exception e) {
             Log.w(TAG, "saveFlatVideos failed (" + key + "): " + e.getMessage());
@@ -276,12 +276,8 @@ public final class RustFeedCache {
     public static List<TimestampedVideo> loadFlatVideos(@NonNull Context context, @NonNull String key) {
         List<TimestampedVideo> out = new ArrayList<>();
         try {
-            byte[] blob = readFileBytes(cacheFile(context.getApplicationContext(), key));
-            if (blob == null || blob.length == 0) {
-                return out;
-            }
             long[] savedAt = new long[1];
-            byte[] raw = TubeTubeRustBridge.unpackFeedBlob(blob, savedAt);
+            byte[] raw = loadTtfcRaw(cacheFile(context.getApplicationContext(), key), savedAt);
             if (raw != null && raw.length > 0) {
                 decodeFlatVideosPayload(raw, out);
             }
@@ -289,6 +285,29 @@ public final class RustFeedCache {
             Log.w(TAG, "loadFlatVideos failed (" + key + "): " + e.getMessage());
         }
         return out;
+    }
+
+    private static boolean saveTtfcZeroCopy(File dest, long savedAtMs, byte[] payload) {
+        if (!TubeTubeRustBridge.isNativeLoaded()) {
+            return false;
+        }
+        synchronized (sFileLock) {
+            return TubeTubeRustBridge.saveTtfcFile(dest.getAbsolutePath(), savedAtMs, payload);
+        }
+    }
+
+    @Nullable
+    private static byte[] loadTtfcRaw(File f, long[] outSavedAtMs) throws Exception {
+        if (TubeTubeRustBridge.isNativeLoaded()) {
+            synchronized (sFileLock) {
+                return TubeTubeRustBridge.loadTtfcFile(f.getAbsolutePath(), outSavedAtMs);
+            }
+        }
+        byte[] blob = readFileBytes(f);
+        if (blob == null || blob.length == 0) {
+            return null;
+        }
+        return TubeTubeRustBridge.unpackFeedBlob(blob, outSavedAtMs);
     }
 
     public static void clear(@NonNull Context context, @NonNull String key) {
@@ -313,11 +332,28 @@ public final class RustFeedCache {
 
     // ---- Binary v2 direct byte[] wire codec (zero-String-copy, zero-regex, unit tested) ----
 
-    static byte[] encodeShelvesPayload(List<VideoGroup> groups) {
+    public static byte[] encodeShelvesPayload(List<VideoGroup> groups) {
         if (groups == null || groups.isEmpty()) {
             return new byte[0];
         }
         return encodeShelvesSnapshotV2(captureShelvesSnapshot(groups));
+    }
+
+    public static byte[] encodeGridPayload(List<Video> videos) {
+        if (videos == null || videos.isEmpty()) {
+            return new byte[0];
+        }
+        return encodeFlatSnapshotV2(captureFlatSnapshot(videos, null));
+    }
+
+    public static List<Video> decodeGridPayload(byte[] raw) {
+        List<TimestampedVideo> decoded = new ArrayList<>();
+        decodeFlatVideosPayload(raw, decoded);
+        List<Video> out = new ArrayList<>(decoded.size());
+        for (int i = 0; i < decoded.size(); i++) {
+            out.add(decoded.get(i).video);
+        }
+        return out;
     }
 
     private static byte[] encodeShelvesSnapshotV2(List<ShelfSnap> shelves) {
@@ -339,7 +375,7 @@ public final class RustFeedCache {
         return w.toByteArray();
     }
 
-    static List<VideoGroup> decodeShelvesPayload(byte[] raw) {
+    public static List<VideoGroup> decodeShelvesPayload(byte[] raw) {
         if (raw == null || raw.length == 0) {
             return new ArrayList<>();
         }

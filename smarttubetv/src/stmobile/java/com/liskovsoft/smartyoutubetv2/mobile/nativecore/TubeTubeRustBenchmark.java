@@ -8,6 +8,7 @@ import androidx.annotation.RequiresApi;
 
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
+import com.liskovsoft.smartyoutubetv2.mobile.offline.OfflinePlayerResponse;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -50,6 +51,11 @@ public final class TubeTubeRustBenchmark {
         public final double fingerprintBuilderUs;
         public final int rawCacheBytes;
         public final int rustCacheBytes;
+        public final double playerJsonRustUs;
+        public final double playerJsonJavaUs;
+        public final double arenaRoundtripUs;
+        public final long arenaCompBytes;
+        public final long arenaRawBytes;
         public final long usedHeapKb;
         public final long allocatedBytesDelta;
         public final long gcCountDelta;
@@ -62,6 +68,8 @@ public final class TubeTubeRustBenchmark {
                double l2DecodeV2Us, double l2DecodeTsvUs,
                double fingerprintInlineUs, double fingerprintBuilderUs,
                int rawCacheBytes, int rustCacheBytes,
+               double playerJsonRustUs, double playerJsonJavaUs,
+               double arenaRoundtripUs, long arenaCompBytes, long arenaRawBytes,
                long usedHeapKb, long allocatedBytesDelta, long gcCountDelta) {
             this.rustActive = rustActive;
             this.rustVersion = rustVersion;
@@ -80,6 +88,11 @@ public final class TubeTubeRustBenchmark {
             this.fingerprintBuilderUs = fingerprintBuilderUs;
             this.rawCacheBytes = rawCacheBytes;
             this.rustCacheBytes = rustCacheBytes;
+            this.playerJsonRustUs = playerJsonRustUs;
+            this.playerJsonJavaUs = playerJsonJavaUs;
+            this.arenaRoundtripUs = arenaRoundtripUs;
+            this.arenaCompBytes = arenaCompBytes;
+            this.arenaRawBytes = arenaRawBytes;
             this.usedHeapKb = usedHeapKb;
             this.allocatedBytesDelta = allocatedBytesDelta;
             this.gcCountDelta = gcCountDelta;
@@ -93,9 +106,11 @@ public final class TubeTubeRustBenchmark {
             double decodeV2VsTsv = l2DecodeV2Us > 0 ? l2DecodeTsvUs / l2DecodeV2Us : 1.0;
             double fpSpeedup = fingerprintInlineUs > 0 ? fingerprintBuilderUs / fingerprintInlineUs : 1.0;
             double compression = rustCacheBytes > 0 ? (double) rawCacheBytes / rustCacheBytes : 1.0;
+            double playerJsonSpeedup = playerJsonRustUs > 0 ? playerJsonJavaUs / playerJsonRustUs : 1.0;
+            double arenaRatio = arenaCompBytes > 0 ? (double) arenaRawBytes / arenaCompBytes : 1.0;
             return String.format(Locale.US,
                     "Rust Core: %s (%s) — 9-sample median\n\n"
-                            + "1) Rich-Text Batch Scan (500 comments, 1 JNI call):\n"
+                            + "1) Rich-Text Batch Scan (500 comments, NEON/1 JNI):\n"
                             + "   Rust Flat JNI: %.2f ms  |  Java Regex: %.2f ms  (%.2fx faster)\n\n"
                             + "2) L2 Home Feed Cache (9 shelves / 144 videos):\n"
                             + "   Pack+Unpack v2: %.2f ms  |  TSV v1: %.2f ms  |  org.json: %.2f ms (%.2fx vs JSON)\n"
@@ -107,6 +122,10 @@ public final class TubeTubeRustBenchmark {
                             + "   Rust Open-Addr: %.2f ms  |  Java HashSet: %.2f ms  (%.2fx)\n\n"
                             + "5) SWR Feed Fingerprint (144 videos x 50):\n"
                             + "   Zero-Alloc Inline: %.0f us  |  StringBuilder+JNI: %.0f us (%.2fx)\n\n"
+                            + "6) InnerTube /player JSON (~100 KB, Zero-DOM Rust):\n"
+                            + "   Rust Stream: %.0f us  |  org.json DOM: %.0f us  (%.2fx faster)\n\n"
+                            + "7) Off-Heap SectionArena (144 videos off ART Heap):\n"
+                            + "   Put+Get: %.0f us  |  %d B -> %d B (%.2fx smaller)\n\n"
                             + "JVM Heap Used: %.1f MB  |  Bench Alloc: %.2f MB (GC=%d)",
                     rustActive ? "ACTIVE" : "FALLBACK",
                     rustVersion,
@@ -117,6 +136,8 @@ public final class TubeTubeRustBenchmark {
                     searchFlatRustMs, searchJavaMs, searchSpeedup,
                     dedupFlatRustMs, dedupJavaMs, dedupSpeedup,
                     fingerprintInlineUs, fingerprintBuilderUs, fpSpeedup,
+                    playerJsonRustUs, playerJsonJavaUs, playerJsonSpeedup,
+                    arenaRoundtripUs, arenaRawBytes, arenaCompBytes, arenaRatio,
                     usedHeapKb / 1024.0,
                     allocatedBytesDelta / (1024.0 * 1024.0),
                     gcCountDelta);
@@ -132,6 +153,8 @@ public final class TubeTubeRustBenchmark {
                             + "\"searchFlatRustMs\":%.3f,\"searchJavaMs\":%.3f,"
                             + "\"dedupFlatRustMs\":%.3f,\"dedupJavaMs\":%.3f,"
                             + "\"fpInlineUs\":%.1f,\"fpBuilderUs\":%.1f,"
+                            + "\"playerJsonRustUs\":%.1f,\"playerJsonJavaUs\":%.1f,"
+                            + "\"arenaRoundtripUs\":%.1f,\"arenaCompBytes\":%d,\"arenaRawBytes\":%d,"
                             + "\"usedHeapKb\":%d,\"allocBytes\":%d,\"gcCount\":%d}",
                     rustActive, rustVersion,
                     richBatchRustMs, richBatchJavaMs,
@@ -141,6 +164,8 @@ public final class TubeTubeRustBenchmark {
                     searchFlatRustMs, searchJavaMs,
                     dedupFlatRustMs, dedupJavaMs,
                     fingerprintInlineUs, fingerprintBuilderUs,
+                    playerJsonRustUs, playerJsonJavaUs,
+                    arenaRoundtripUs, arenaCompBytes, arenaRawBytes,
                     usedHeapKb, allocatedBytesDelta, gcCountDelta);
         }
     }
@@ -353,6 +378,51 @@ public final class TubeTubeRustBenchmark {
             return (int) acc;
         }) / 1_000.0;
 
+        // ---- 6. v0.5.0 Zero-DOM Streaming /player JSON (~100 KB) vs org.json DOM ----
+        final String samplePlayerJson = buildSamplePlayerJson();
+        final byte[] samplePlayerJsonBytes = samplePlayerJson.getBytes(UTF_8);
+        double playerJsonRustUs = medianNs(3, SAMPLES, () -> {
+            byte[] flat = TubeTubeRustBridge.parseOfflinePlayerJson(samplePlayerJsonBytes);
+            if (flat != null) {
+                OfflinePlayerResponse r = OfflinePlayerResponse.decodeFlat(flat);
+                int h = r != null ? r.height : 0;
+                sinkBox[0] += h;
+                return h;
+            }
+            try {
+                OfflinePlayerResponse r = OfflinePlayerResponse.parseJava(samplePlayerJson);
+                sinkBox[0] += r.height;
+                return r.height;
+            } catch (Exception ignored) {
+                return 0;
+            }
+        }) / 1_000.0;
+
+        double playerJsonJavaUs = medianNs(3, SAMPLES, () -> {
+            try {
+                OfflinePlayerResponse r = OfflinePlayerResponse.parseJava(samplePlayerJson);
+                sinkBox[0] += r.height;
+                return r.height;
+            } catch (Exception ignored) {
+                return 0;
+            }
+        }) / 1_000.0;
+
+        // ---- 7. v0.5.0 Off-Heap Rust SectionArena (144 videos put + get + compression) ----
+        final String benchArenaKey = "__bench_home__";
+        final long[] arenaMeta = new long[2];
+        double arenaRoundtripUs = medianNs(5, SAMPLES, () -> {
+            TubeTubeRustBridge.sectionArenaPut(benchArenaKey, rawV2, 12345L, 1796870000000L);
+            byte[] back = TubeTubeRustBridge.sectionArenaGet(benchArenaKey, arenaMeta);
+            int len = back != null ? back.length : 0;
+            sinkBox[0] += len;
+            return len;
+        }) / 1_000.0;
+        long[] arenaStats = TubeTubeRustBridge.sectionArenaStats();
+        long arenaCompBytes = arenaStats.length >= 3 ? arenaStats[1] : blobV2.length;
+        long arenaRawBytes = arenaStats.length >= 3 ? arenaStats[2] : rawV2.length;
+        TubeTubeRustBridge.sectionArenaInvalidate(benchArenaKey);
+
         Runtime rt = Runtime.getRuntime();
         long usedHeapKb = (rt.totalMemory() - rt.freeMemory()) / 1024L;
         long allocDelta = Math.max(0L, readAllocBytes() - allocStart);
@@ -368,11 +438,43 @@ public final class TubeTubeRustBenchmark {
                 l2DecodeV2Us, l2DecodeTsvUs,
                 fpInlineUs, fpBuilderUs,
                 rawV2.length, blobV2.length,
+                playerJsonRustUs, playerJsonJavaUs,
+                arenaRoundtripUs, arenaCompBytes, arenaRawBytes,
                 usedHeapKb, allocDelta, gcDelta
         );
         Log.i(TAG, "sink=" + sinkBox[0] + "\n" + report.formatSummary());
         Log.i(TAG, "BENCH_JSON " + report.toJsonLine());
         return report;
+    }
+
+    private static String buildSamplePlayerJson() {
+        StringBuilder sb = new StringBuilder(110 * 1024);
+        sb.append("{\"responseContext\":{\"serviceTrackingParams\":[");
+        for (int i = 0; i < 800; i++) {
+            if (i > 0) sb.append(',');
+            sb.append("{\"service\":\"GFEEDBACK\",\"params\":[{\"key\":\"logged_in\",\"value\":\"")
+                    .append(i & 1)
+                    .append("\"},{\"key\":\"e\",\"value\":\"2400")
+                    .append(i)
+                    .append(",51234567,98765432\"}]}");
+        }
+        sb.append("]},\"playabilityStatus\":{\"status\":\"OK\",\"reason\":\"\"},")
+                .append("\"videoDetails\":{\"videoId\":\"dQw4w9WgXcQ\",\"title\":\"Nh\\u1ea1c Vi\\u1ec7t \\uD83D\\uDD25 Official MV\",")
+                .append("\"lengthSeconds\":\"213\",\"author\":\"K\\u00eanh Nh\\u1ea1c\",\"isLiveContent\":false,")
+                .append("\"thumbnail\":{\"thumbnails\":[{\"url\":\"https://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg\"},")
+                .append("{\"url\":\"https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg\"}]}},")
+                .append("\"streamingData\":{\"formats\":[")
+                .append("{\"itag\":18,\"url\":\"https://rr1.googlevideo.com/videoplayback?itag=18\",\"mimeType\":\"video/mp4; codecs=\\\"avc1.42001E, mp4a.40.2\\\"\",\"height\":360,\"qualityLabel\":\"360p\",\"contentLength\":\"12345678\"},")
+                .append("{\"itag\":22,\"url\":\"https://rr1.googlevideo.com/videoplayback?itag=22\",\"mimeType\":\"video/mp4; codecs=\\\"avc1.64001F, mp4a.40.2\\\"\",\"height\":720,\"qualityLabel\":\"720p\",\"contentLength\":\"45678901\"}")
+                .append("],\"adaptiveFormats\":[");
+        for (int i = 0; i < 35; i++) {
+            if (i > 0) sb.append(',');
+            sb.append("{\"itag\":").append(240 + i)
+                    .append(",\"url\":\"https://rr1.googlevideo.com/videoplayback?id=").append(i)
+                    .append("\",\"mimeType\":\"video/webm; codecs=\\\"vp9\\\"\",\"bitrate\":3500000,\"width\":1920,\"height\":1080}");
+        }
+        sb.append("]}}");
+        return sb.toString();
     }
 
     static List<VideoGroup> buildSampleHomeShelves() {

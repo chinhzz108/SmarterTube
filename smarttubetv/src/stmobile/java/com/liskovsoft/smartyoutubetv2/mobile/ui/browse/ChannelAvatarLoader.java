@@ -37,7 +37,7 @@ import io.reactivex.disposables.Disposable;
  * session so a failing channel is not retried on every bind.
  * Main-thread only.
  */
-final class ChannelAvatarLoader {
+public final class ChannelAvatarLoader {
     interface Callback {
         void onAvatar(String key, String url);
     }
@@ -82,6 +82,13 @@ final class ChannelAvatarLoader {
 
     static ChannelAvatarLoader instance() {
         return INSTANCE;
+    }
+
+    /** Clears Java LruCache maps under memory pressure; Rust off-heap AvatarStore retains URLs. */
+    public static void trimMemory() {
+        INSTANCE.mUrls.evictAll();
+        INSTANCE.mChannelIds.evictAll();
+        INSTANCE.mFailed.clear();
     }
 
     private ChannelAvatarLoader() {}

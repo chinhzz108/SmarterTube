@@ -64,4 +64,37 @@ public class SectionMemoryCacheTest {
         cache.putGrid("acct1", MediaGroup.TYPE_HOME, Collections.singletonList(v), 11L, null, 2_000_000L);
         assertNull(cache.getFresh("acct1", MediaGroup.TYPE_HOME, 1_999_000L));
     }
+
+    @Test
+    public void demotesOlderTabsOffJavaHeapAndRestoresSeamlesslyAfterCompaction() {
+        SectionMemoryCache cache = new SectionMemoryCache();
+        long t0 = 10_000_000L;
+        int[] sections = {
+                MediaGroup.TYPE_HOME,
+                MediaGroup.TYPE_SUBSCRIPTIONS,
+                MediaGroup.TYPE_MUSIC,
+                MediaGroup.TYPE_GAMING
+        };
+        for (int i = 0; i < sections.length; i++) {
+            Video v = new Video();
+            v.videoId = "vid_sec_" + i;
+            v.title = "Title " + i;
+            cache.putGrid("acct1", sections[i], Collections.singletonList(v), 100L + i, null, t0);
+        }
+        // Only MAX_HOT_JAVA_ENTRIES (2) stay on the Java ART Heap; older tabs moved off-heap.
+        assertEquals(SectionMemoryCache.MAX_HOT_JAVA_ENTRIES, cache.hotJavaEntryCount());
+
+        // Compact ALL tabs off the Java Heap (as on TRIM_MEMORY_UI_HIDDEN / background MP3).
+        cache.compactToOffHeap();
+        assertEquals(0, cache.hotJavaEntryCount());
+
+        // Restoring Home (which was demoted off-heap) returns exact data & fingerprint!
+        SectionMemoryCache.Snapshot restored = cache.getFresh("acct1", MediaGroup.TYPE_HOME, t0 + 15_000L);
+        assertNotNull(restored);
+        assertEquals(1, restored.gridVideos.size());
+        assertEquals("vid_sec_0", restored.gridVideos.get(0).videoId);
+        assertEquals(100L, restored.fingerprint);
+        // Expired off-heap entry is rejected via peekMeta without returning stale data.
+        assertNull(cache.getFresh("acct1", MediaGroup.TYPE_MUSIC, t0 + SectionMemoryCache.DEFAULT_TTL_MS + 1L));
+    }
 }

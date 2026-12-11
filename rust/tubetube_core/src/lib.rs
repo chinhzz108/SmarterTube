@@ -1,22 +1,24 @@
-//! TubeTube Kakashi Edition — Native Rust Core (`libtubetube_rust.so` v0.4.0)
+//! TubeTube Kakashi Edition — Native Rust Core (`libtubetube_rust.so` v0.5.0)
 //!
-//! Zero-array-JNI flat-buffer architecture — every hot path crosses JNI ONCE with a contiguous
-//! `byte[]` buffer (zero per-element `GetObjectArrayElement` overhead):
-//! 1. Pre-folded flat-buffer Vietnamese + Latin fuzzy search index (`build_folded_settings_index`
-//!    + `score_settings_flat`) — 15x-30x faster than Java/v0.2.0 String[] JNI.
+//! Zero-array-JNI flat-buffer + Off-Heap native memory architecture:
+//! 1. Pre-folded flat-buffer Vietnamese + Latin fuzzy search index + SWAR/NEON fast ASCII path.
 //! 2. Open-addressing FNV-1a 64-bit video feed deduplication + SWR change fingerprinting.
-//! 3. Single-pass zero-regex rich-text scanner (single & zero-temp-alloc flat-batch) with UTF-16 offsets.
-//! 4. `TTFC` word-accelerated LZ + Slice-by-8 IEEE CRC32 binary feed/notifications cache codec.
-//! 5. Compact YouTube InnerTube Protobuf + Base64 token encoder for Comment/Reply composition.
-//! 6. Tactile rubber-band & spring gesture physics.
+//! 3. Single-pass zero-regex rich-text scanner with ARM64 NEON/SWAR 16-byte fast skip.
+//! 4. `TTFC` word-accelerated LZ + Slice-by-8 CRC32 binary cache codec + zero-copy direct file I/O.
+//! 5. Off-heap LZ-compressed `SectionArena` & 64-bit hashed `AvatarStore` (`TTAV`) — zero ART GC pressure.
+//! 6. Zero-DOM single-pass streaming JSON extractor for InnerTube `/player` responses.
+//! 7. Compact YouTube InnerTube Protobuf + Base64 token encoder & tactile rubber-band physics.
+
+pub mod offheap;
+pub mod player_json;
 
 use std::panic;
 
 use jni::objects::{JBooleanArray, JByteArray, JClass, JLongArray, JObjectArray, JString};
-use jni::sys::{jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jstring};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jlongArray, jstring};
 use jni::JNIEnv;
 
-pub const CORE_VERSION: &str = "tubetube-rust-0.4.0";
+pub const CORE_VERSION: &str = "tubetube-rust-0.5.0";
 
 // Rich-link entity types shared with TubeTubeRustBridge.java
 pub const LINK_TYPE_URL: i32 = 1;
@@ -34,41 +36,77 @@ const TTFC_HEADER_LEN: usize = 4 + 1 + 1 + 8 + 4 + 4; // 22 bytes
 // ============================================================================
 
 /// Fold Unicode characters (full Vietnamese diacritics + Latin accents + case) into lowercase ASCII.
+/// Uses an 8-byte SWAR fast-path for contiguous pure-ASCII runs (auto-vectorized to NEON on aarch64).
 pub fn fold_vietnamese_ascii(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = Vec::with_capacity(len);
+    let mut i = 0usize;
+
+    while i < len {
+        // Fast SWAR path: 8 contiguous ASCII bytes at a time without UTF-8 char decoding
+        while i + 8 <= len {
+            let word = u64::from_le_bytes([
+                bytes[i],
+                bytes[i + 1],
+                bytes[i + 2],
+                bytes[i + 3],
+                bytes[i + 4],
+                bytes[i + 5],
+                bytes[i + 6],
+                bytes[i + 7],
+            ]);
+            if (word & 0x8080_8080_8080_8080) != 0 {
+                break;
+            }
+            for &b in &bytes[i..i + 8] {
+                out.push(if b.is_ascii_uppercase() { b + 32 } else { b });
+            }
+            i += 8;
+        }
+        if i >= len {
+            break;
+        }
+        let b = bytes[i];
+        if b < 0x80 {
+            out.push(if b.is_ascii_uppercase() { b + 32 } else { b });
+            i += 1;
+            continue;
+        }
+        let ch = input[i..].chars().next().unwrap();
+        i += ch.len_utf8();
         let mapped = match ch {
-            'A'..='Z' => (ch as u8 + 32) as char,
-            'a'..='z' | '0'..='9' | ' ' | '-' | '_' | '.' => ch,
-            'đ' | 'Đ' => 'd',
+            'đ' | 'Đ' => b'd',
             'á' | 'à' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ấ' | 'ầ'
             | 'ẩ' | 'ẫ' | 'ậ' | 'Á' | 'À' | 'Ả' | 'Ã' | 'Ạ' | 'Ă' | 'Ắ' | 'Ằ' | 'Ẳ' | 'Ẵ'
-            | 'Ặ' | 'Â' | 'Ấ' | 'Ầ' | 'Ẩ' | 'Ẫ' | 'Ậ' | 'ä' | 'Ä' | 'å' | 'Å' => 'a',
+            | 'Ặ' | 'Â' | 'Ấ' | 'Ầ' | 'Ẩ' | 'Ẫ' | 'Ậ' | 'ä' | 'Ä' | 'å' | 'Å' => b'a',
             'é' | 'è' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ' | 'É' | 'È' | 'Ẻ'
-            | 'Ẽ' | 'Ẹ' | 'Ê' | 'Ế' | 'Ề' | 'Ể' | 'Ễ' | 'Ệ' | 'ë' | 'Ë' => 'e',
+            | 'Ẽ' | 'Ẹ' | 'Ê' | 'Ế' | 'Ề' | 'Ể' | 'Ễ' | 'Ệ' | 'ë' | 'Ë' => b'e',
             'í' | 'ì' | 'ỉ' | 'ĩ' | 'ị' | 'Í' | 'Ì' | 'Ỉ' | 'Ĩ' | 'Ị' | 'î' | 'Î' | 'ï' | 'Ï' => {
-                'i'
+                b'i'
             }
             'ó' | 'ò' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ớ' | 'ờ'
             | 'ở' | 'ỡ' | 'ợ' | 'Ó' | 'Ò' | 'Ỏ' | 'Õ' | 'Ọ' | 'Ô' | 'Ố' | 'Ồ' | 'Ổ' | 'Ỗ'
-            | 'Ộ' | 'Ơ' | 'Ớ' | 'Ờ' | 'Ở' | 'Ỡ' | 'Ợ' | 'ö' | 'Ö' | 'ø' | 'Ø' => 'o',
+            | 'Ộ' | 'Ơ' | 'Ớ' | 'Ờ' | 'Ở' | 'Ỡ' | 'Ợ' | 'ö' | 'Ö' | 'ø' | 'Ø' => b'o',
             'ú' | 'ù' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' | 'Ú' | 'Ù' | 'Ủ'
-            | 'Ũ' | 'Ụ' | 'Ư' | 'Ứ' | 'Ừ' | 'Ử' | 'Ữ' | 'Ự' | 'û' | 'Û' | 'ü' | 'Ü' => 'u',
-            'ý' | 'ỳ' | 'ỷ' | 'ỹ' | 'ỵ' | 'Ý' | 'Ỳ' | 'Ỷ' | 'Ỹ' | 'Ỵ' | 'ÿ' | 'Ÿ' => 'y',
-            'ñ' | 'Ñ' => 'n',
-            'ç' | 'Ç' => 'c',
+            | 'Ũ' | 'Ụ' | 'Ư' | 'Ứ' | 'Ừ' | 'Ử' | 'Ữ' | 'Ự' | 'û' | 'Û' | 'ü' | 'Ü' => b'u',
+            'ý' | 'ỳ' | 'ỷ' | 'ỹ' | 'ỵ' | 'Ý' | 'Ỳ' | 'Ỷ' | 'Ỹ' | 'Ỵ' | 'ÿ' | 'Ÿ' => b'y',
+            'ñ' | 'Ñ' => b'n',
+            'ç' | 'Ç' => b'c',
             // Combining diacritical marks (NFD decomposed Vietnamese text) -> skip cleanly
             '\u{0300}'..='\u{036F}' => continue,
             _ => {
+                let mut enc = [0u8; 4];
                 for lower in ch.to_lowercase() {
-                    out.push(lower);
+                    out.extend_from_slice(lower.encode_utf8(&mut enc).as_bytes());
                 }
                 continue;
             }
         };
         out.push(mapped);
     }
-    out
+    // SAFETY: Every byte pushed is either valid ASCII (<0x80) or encoded from Rust `char::encode_utf8`.
+    unsafe { String::from_utf8_unchecked(out) }
 }
 
 /// Checks if two lowercase tokens are within Levenshtein edit distance <= 1 (typo tolerance).
@@ -524,6 +562,43 @@ pub fn scan_rich_links(text: &str, include_timestamps: bool) -> Vec<i32> {
     out
 }
 
+/// Returns true when a 16-byte slice is pure plain ASCII containing NO URL/hashtag/timestamp triggers.
+/// Uses ARM64 NEON SIMD intrinsics on `aarch64` phones and SWAR bit-tests on other architectures.
+#[inline]
+fn is_plain_ascii_chunk16(chunk: &[u8; 16], include_timestamps: bool) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+        unsafe {
+            let v = vld1q_u8(chunk.as_ptr());
+            let non_ascii = vcgeq_u8(v, vdupq_n_u8(0x80));
+            let is_h = vceqq_u8(v, vdupq_n_u8(b'h'));
+            let is_hash = vceqq_u8(v, vdupq_n_u8(b'#'));
+            let mut hit = vorrq_u8(non_ascii, vorrq_u8(is_h, is_hash));
+            if include_timestamps {
+                let ge0 = vcgeq_u8(v, vdupq_n_u8(b'0'));
+                let le9 = vcleq_u8(v, vdupq_n_u8(b'9'));
+                hit = vorrq_u8(hit, vandq_u8(ge0, le9));
+            }
+            return vmaxvq_u8(hit) == 0;
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let lo = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
+        let hi = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
+        if ((lo | hi) & 0x8080_8080_8080_8080) != 0 {
+            return false;
+        }
+        for &b in chunk {
+            if b == b'h' || b == b'#' || (include_timestamps && b.is_ascii_digit()) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// Zero-temp-allocation rich-link scanner writing directly into `out`.
 /// When `item_index` is `Some(idx)`, emits 5-int quintuples `[idx, type, start_u16, end_u16, secs]`;
 /// otherwise emits 4-int quads `[type, start_u16, end_u16, secs]`.
@@ -540,6 +615,19 @@ fn scan_rich_links_into(
     let mut prev_char: Option<char> = None;
 
     while i < len {
+        // SIMD/SWAR 16-byte fast-skip over plain ASCII prose without any entity triggers
+        while i + 16 <= len {
+            let chunk: &[u8; 16] = bytes[i..i + 16].try_into().unwrap();
+            if !is_plain_ascii_chunk16(chunk, include_timestamps) {
+                break;
+            }
+            prev_char = Some(chunk[15] as char);
+            i += 16;
+            utf16 += 16;
+        }
+        if i >= len {
+            break;
+        }
         let b = bytes[i];
 
         // 1) URL: http:// or https://
@@ -1542,6 +1630,367 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     .unwrap_or(std::ptr::null_mut())
 }
 
+// ============================================================================
+// v0.5.0 JNI Exports: Off-Heap SectionArena, AvatarStore, Direct TTFC I/O, JSON
+// ============================================================================
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSectionArenaPut(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: JString,
+    raw_payload: JByteArray,
+    fingerprint: jlong,
+    saved_at_ms: jlong,
+) -> jboolean {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let k: String = match env.get_string(&key) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        let bytes = match env.convert_byte_array(&raw_payload) {
+            Ok(v) => v,
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        if offheap::section_arena_put(k, &bytes, fingerprint, saved_at_ms) {
+            1
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSectionArenaGet(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: JString,
+    out_meta: JLongArray,
+) -> jbyteArray {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let k: String = match env.get_string(&key) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        let (fp, ts, raw) = match offheap::section_arena_get(&k) {
+            Some(v) => v,
+            None => return std::ptr::null_mut(),
+        };
+        if !out_meta.is_null() {
+            if let Ok(n) = env.get_array_length(&out_meta) {
+                if n >= 2 && env.set_long_array_region(&out_meta, 0, &[fp, ts]).is_err() {
+                    clear_pending_exception(&mut env);
+                }
+            }
+        }
+        match env.byte_array_from_slice(&raw) {
+            Ok(arr) => arr.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSectionArenaPeekMeta(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: JString,
+    out_meta: JLongArray,
+) -> jboolean {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let k: String = match env.get_string(&key) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        let (fp, ts) = match offheap::section_arena_peek_meta(&k) {
+            Some(v) => v,
+            None => return 0,
+        };
+        if !out_meta.is_null() {
+            if let Ok(n) = env.get_array_length(&out_meta) {
+                if n >= 2 && env.set_long_array_region(&out_meta, 0, &[fp, ts]).is_err() {
+                    clear_pending_exception(&mut env);
+                }
+            }
+        }
+        1
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSectionArenaInvalidate(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: JString,
+) {
+    let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        if let Ok(k) = env.get_string(&key) {
+            let ks: String = k.into();
+            offheap::section_arena_invalidate(&ks);
+        } else {
+            clear_pending_exception(&mut env);
+        }
+    }));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSectionArenaClear(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    let _ = panic::catch_unwind(offheap::section_arena_clear);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSectionArenaTrim(
+    _env: JNIEnv,
+    _class: JClass,
+    target_max_bytes: jint,
+) {
+    let _ = panic::catch_unwind(|| {
+        offheap::section_arena_trim(target_max_bytes.max(0) as usize);
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSectionArenaStats(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jlongArray {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let stats = offheap::section_arena_stats();
+        to_jlong_array(&mut env, &stats)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeAvatarLoadFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jint {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let p: String = match env.get_string(&path) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        offheap::avatar_load_file(&p)
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeAvatarGet(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: JString,
+) -> jstring {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let k: String = match env.get_string(&key) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        match offheap::avatar_get(&k) {
+            Some(url) => match env.new_string(&url) {
+                Ok(s) => s.into_raw(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    std::ptr::null_mut()
+                }
+            },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeAvatarPut(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: JString,
+    url: JString,
+) -> jboolean {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let k: String = match env.get_string(&key) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        let u: String = match env.get_string(&url) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        if offheap::avatar_put(&k, &u) { 1 } else { 0 }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeAvatarFlushFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jboolean {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let p: String = match env.get_string(&path) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        if offheap::avatar_flush_file(&p) { 1 } else { 0 }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeAvatarTrim(
+    _env: JNIEnv,
+    _class: JClass,
+    max_entries: jint,
+) {
+    let _ = panic::catch_unwind(|| {
+        offheap::avatar_trim(max_entries.max(0) as usize);
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeAvatarStats(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jlongArray {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let stats = offheap::avatar_stats();
+        to_jlong_array(&mut env, &stats)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSaveTtfcFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+    saved_at_ms: jlong,
+    payload: JByteArray,
+) -> jboolean {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let p: String = match env.get_string(&path) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        let bytes = match env.convert_byte_array(&payload) {
+            Ok(v) => v,
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        if offheap::save_ttfc_file(&p, saved_at_ms, &bytes) { 1 } else { 0 }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeLoadTtfcFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+    out_saved_at_ms: JLongArray,
+) -> jbyteArray {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let p: String = match env.get_string(&path) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        let (ts, raw) = match offheap::load_ttfc_file(&p) {
+            Some(v) => v,
+            None => return std::ptr::null_mut(),
+        };
+        if !out_saved_at_ms.is_null() {
+            if let Ok(n) = env.get_array_length(&out_saved_at_ms) {
+                if n >= 1 && env.set_long_array_region(&out_saved_at_ms, 0, &[ts]).is_err() {
+                    clear_pending_exception(&mut env);
+                }
+            }
+        }
+        match env.byte_array_from_slice(&raw) {
+            Ok(arr) => arr.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeParseOfflinePlayerJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    utf8_json: JByteArray,
+) -> jbyteArray {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let bytes = match env.convert_byte_array(&utf8_json) {
+            Ok(v) => v,
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        match player_json::parse_offline_player_json(&bytes) {
+            Some(flat) => match env.byte_array_from_slice(&flat) {
+                Ok(arr) => arr.into_raw(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    std::ptr::null_mut()
+                }
+            },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
 fn clear_pending_exception(env: &mut JNIEnv) {
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_clear();
@@ -1565,6 +2014,23 @@ fn to_jint_array(env: &mut JNIEnv, values: &[jint]) -> jintArray {
     match env.new_int_array(values.len() as jint) {
         Ok(arr) => {
             if env.set_int_array_region(&arr, 0, values).is_ok() {
+                arr.into_raw()
+            } else {
+                clear_pending_exception(env);
+                std::ptr::null_mut()
+            }
+        }
+        Err(_) => {
+            clear_pending_exception(env);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+fn to_jlong_array(env: &mut JNIEnv, values: &[jlong]) -> jlongArray {
+    match env.new_long_array(values.len() as jint) {
+        Ok(arr) => {
+            if env.set_long_array_region(&arr, 0, values).is_ok() {
                 arr.into_raw()
             } else {
                 clear_pending_exception(env);
@@ -2031,5 +2497,166 @@ mod tests {
             fp_us,
             mb / (fp_us / 1_000_000.0)
         );
+
+        // 5) v0.5.0 Off-Heap SectionArena put + get (144-video payload)
+        let mut arena = offheap::SectionArena::new(16, 2 * 1024 * 1024);
+        let arena_put_us = median_us(3, 9, || {
+            assert!(arena.put("guest:home".to_string(), black_box(raw), 42, 1796870000000));
+        });
+        let arena_get_us = median_us(5, 11, || {
+            let (_, _, out) = arena.get("guest:home").unwrap();
+            assert_eq!(out.len(), raw.len());
+            black_box(out);
+        });
+        let st = arena.stats();
+        println!(
+            "RUST_BENCH_CSV,section_arena_put,{:.2},comp={}B,raw={}B,ratio={:.2}x",
+            arena_put_us,
+            st[1],
+            st[2],
+            st[2] as f64 / st[1].max(1) as f64
+        );
+        println!("RUST_BENCH_CSV,section_arena_get,{:.2},raw={}B", arena_get_us, raw.len());
+
+        // 6) v0.5.0 Zero-DOM Streaming InnerTube /player JSON parser (~180 KB realistic payload)
+        let mut big_json = String::with_capacity(200 * 1024);
+        big_json.push_str(r#"{"responseContext":{"serviceTrackingParams":["#);
+        for i in 0..800 {
+            if i > 0 { big_json.push(','); }
+            big_json.push_str(&format!(
+                r#"{{"service":"GFEEDBACK","params":[{{"key":"logged_in","value":"{}"}},{{"key":"e","value":"2400{},51234567,98765432"}}]}}"#,
+                i % 2, i
+            ));
+        }
+        big_json.push_str(r#"]},"playabilityStatus":{"status":"OK","reason":""},"videoDetails":{"videoId":"dQw4w9WgXcQ","title":"Nh\u1ea1c Vi\u1ec7t \uD83D\uDD25 Official MV","lengthSeconds":"213","author":"K\u00eanh Nh\u1ea1c","isLiveContent":false,"thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg","width":120},{"url":"https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg","width":1280}]}},"streamingData":{"formats":[{"itag":18,"url":"https://rr1.googlevideo.com/videoplayback?itag=18","mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","height":360,"qualityLabel":"360p","contentLength":"12345678"},{"itag":22,"url":"https://rr1.googlevideo.com/videoplayback?itag=22","mimeType":"video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"","height":720,"qualityLabel":"720p","contentLength":"45678901"}],"adaptiveFormats":["#);
+        for i in 0..35 {
+            if i > 0 { big_json.push(','); }
+            big_json.push_str(&format!(
+                r#"{{"itag":{},"url":"https://rr1.googlevideo.com/videoplayback?id={}&clen=9999999","mimeType":"video/webm; codecs=\"vp9\"","bitrate":3500000,"width":1920,"height":1080,"initRange":{{"start":"0","end":"740"}},"indexRange":{{"start":"741","end":"3200"}}}}"#,
+                240 + i, i
+            ));
+        }
+        big_json.push_str(r#"]},"microformat":{"playerMicroformatRenderer":{"description":{"simpleText":"ignored metadata"}}}}"#);
+        let json_bytes = big_json.as_bytes();
+        let json_us = median_us(5, 11, || {
+            let flat = player_json::parse_offline_player_json(black_box(json_bytes)).unwrap();
+            black_box(flat);
+        });
+        let json_mb = json_bytes.len() as f64 / (1024.0 * 1024.0);
+        println!(
+            "RUST_BENCH_CSV,player_json_stream,{:.2},{:.1}MB/s,size={}B",
+            json_us,
+            json_mb / (json_us / 1_000_000.0),
+            json_bytes.len()
+        );
+    }
+
+    #[test]
+    fn offheap_section_arena_compresses_evicts_and_trims() {
+        let mut arena = offheap::SectionArena::new(3, 64 * 1024);
+        let payload = "https://i.ytimg.com/vi/abc123/hqdefault.jpg|Tiêu đề Tiếng Việt\n".repeat(40);
+        let raw = payload.as_bytes();
+        assert!(arena.put("k1".into(), raw, 101, 1000));
+        assert!(arena.put("k2".into(), raw, 102, 2000));
+        assert!(arena.put("k3".into(), raw, 103, 3000));
+        assert_eq!(arena.peek_meta("k2"), Some((102, 2000)));
+        // Touch k1 so k2 becomes LRU
+        let (fp, ts, got) = arena.get("k1").expect("k1 present");
+        assert_eq!((fp, ts), (101, 1000));
+        assert_eq!(got, raw);
+        // Inserting k4 must evict k2 (oldest untouched)
+        assert!(arena.put("k4".into(), raw, 104, 4000));
+        assert!(arena.peek_meta("k2").is_none());
+        assert!(arena.peek_meta("k1").is_some());
+        let st = arena.stats();
+        assert_eq!(st[0], 3);
+        assert!(st[1] < st[2] / 3, "expected >3x compression in off-heap arena: {:?}", st);
+        arena.trim(0);
+        assert_eq!(arena.stats(), [0, 0, 0]);
+    }
+
+    #[test]
+    fn avatar_store_ttav_roundtrip_and_lru_eviction() {
+        let mut store = offheap::AvatarStore::new(20);
+        for i in 0..25 {
+            assert!(store.put(
+                &format!("UCchan{:03}", i),
+                &format!("https://yt3.ggpht.com/ytc/avatar_{:03}=s88-c-k-c0x00ffffff-no-rj", i)
+            ));
+        }
+        assert_eq!(store.stats()[0], 20);
+        // Oldest 5 evicted, newest 20 kept
+        assert!(store.get("UCchan000").is_none());
+        assert_eq!(
+            store.get("UCchan024").as_deref(),
+            Some("https://yt3.ggpht.com/ytc/avatar_024=s88-c-k-c0x00ffffff-no-rj")
+        );
+        let blob = store.pack_ttav();
+        let mut reloaded = offheap::AvatarStore::new(20);
+        assert_eq!(reloaded.load_ttav(&blob), 20);
+        assert_eq!(
+            reloaded.get("UCchan024").as_deref(),
+            Some("https://yt3.ggpht.com/ytc/avatar_024=s88-c-k-c0x00ffffff-no-rj")
+        );
+        // Bit flip must be rejected by CRC32
+        let mut bad = blob.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 0xFF;
+        let mut empty = offheap::AvatarStore::new(20);
+        assert_eq!(empty.load_ttav(&bad), 0);
+    }
+
+    #[test]
+    fn direct_ttfc_file_io_saves_and_loads_atomically() {
+        let dir = std::env::temp_dir().join("tubetube_rust_v05_test");
+        let path = dir.join("home_feed.ttfc");
+        let p_str = path.to_string_lossy().to_string();
+        let raw = b"shelf_v2_payload_repeated_repeated_repeated_1234567890".repeat(20);
+        assert!(offheap::save_ttfc_file(&p_str, 1796875555000, &raw));
+        let (ts, loaded) = offheap::load_ttfc_file(&p_str).expect("load direct ttfc");
+        assert_eq!(ts, 1796875555000);
+        assert_eq!(loaded, raw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streaming_player_json_extracts_highest_progressive_mp4_and_unescapes_unicode() {
+        let sample = br#"{
+            "responseContext": {"nested": [1, {"skip": "escaped \"quote\""}, true, null]},
+            "playabilityStatus": {"status": "OK", "reason": ""},
+            "videoDetails": {
+                "videoId": "abc12345678",
+                "title": "Nh\u1ea1c Vi\u1ec7t \uD83D\uDD25 \"HD\"",
+                "author": "K\u00eanh \u00c2m Nh\u1ea1c",
+                "isLiveContent": true,
+                "lengthSeconds": "245",
+                "thumbnail": {
+                    "thumbnails": [
+                        {"url": "https://i.ytimg.com/vi/abc/default.jpg"},
+                        {"url": "https://i.ytimg.com/vi/abc/hqdefault.jpg"}
+                    ]
+                }
+            },
+            "streamingData": {
+                "formats": [
+                    {"itag": 18, "url": "https://cdn/360.mp4", "mimeType": "video/mp4; codecs=\"avc1, mp4a.40.2\"", "height": 360, "qualityLabel": "360p", "contentLength": "5000000"},
+                    {"itag": 99, "url": "https://cdn/webm.webm", "mimeType": "video/webm; codecs=\"vp9\"", "height": 1080},
+                    {"itag": 22, "url": "https://cdn/720.mp4", "mimeType": "video/mp4; codecs=\"avc1, mp4a.40.2\"", "height": 720, "contentLength": "18000000"}
+                ]
+            }
+        }"#;
+        let parsed = player_json::parse_offline_player_struct(sample).expect("parse ok");
+        assert_eq!(parsed.status, "OK");
+        assert_eq!(parsed.video_id, "abc12345678");
+        assert_eq!(parsed.title, "Nhạc Việt 🔥 \"HD\"");
+        assert_eq!(parsed.author, "Kênh Âm Nhạc");
+        assert_eq!(parsed.duration_sec, 245);
+        assert!(!parsed.live); // isLiveContent=true but duration > 0 -> archived VOD!
+        assert_eq!(parsed.thumbnail_url, "https://i.ytimg.com/vi/abc/hqdefault.jpg");
+        assert_eq!(parsed.url, "https://cdn/720.mp4");
+        assert_eq!(parsed.itag, 22);
+        assert_eq!(parsed.height, 720);
+        assert_eq!(parsed.quality_label, "720p");
+        assert_eq!(parsed.content_length, 18_000_000);
     }
 }

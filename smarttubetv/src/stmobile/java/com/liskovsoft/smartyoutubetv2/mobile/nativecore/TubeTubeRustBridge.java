@@ -17,15 +17,16 @@ import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 
 /**
- * JNI bridge to TubeTube's native Rust core ({@code libtubetube_rust.so} v0.4.0).
+ * JNI bridge to TubeTube's native Rust core ({@code libtubetube_rust.so} v0.5.0).
  *
- * Accelerates CPU/text/serialization/allocation-heavy paths on Android:
- * 1. Vietnamese + Latin Unicode diacritic folding & fuzzy Levenshtein-1 search scoring.
+ * Accelerates CPU, RAM, text, JSON, and binary cache paths on Android:
+ * 1. Vietnamese + Latin Unicode diacritic folding (SWAR/NEON fast ASCII) & fuzzy Levenshtein-1 search.
  * 2. Open-addressing FNV-1a 64-bit video feed deduplication & zero-alloc SWR diff fingerprinting.
- * 3. Single-pass zero-regex rich-text scanner (URLs, #hashtags, timestamps) with UTF-16 offsets.
- * 4. Word-accelerated LZ + Slice-by-8 CRC32 binary feed/notifications cache codec (`TTFC`).
- * 5. Compact YouTube InnerTube comment/reply Protobuf Base64 token encoder.
- * 6. Tactile rubber-band physics for DesignBookmark-inspired drag/dock interactions.
+ * 3. Single-pass zero-regex rich-text scanner (ARM64 NEON 16-byte fast-skip) with UTF-16 offsets.
+ * 4. Word-accelerated LZ + Slice-by-8 CRC32 binary cache codec (`TTFC`) + zero-copy direct file I/O.
+ * 5. Off-heap LZ-compressed `SectionArena` & 64-bit hashed `AvatarStore` (`TTAV`) — zero ART GC pressure.
+ * 6. Zero-DOM single-pass streaming JSON extractor for InnerTube `/player` responses.
+ * 7. Compact YouTube InnerTube comment/reply Protobuf Base64 token encoder & tactile physics.
  *
  * Seamlessly falls back to identical pure-Java implementations on host JVM unit tests.
  */
@@ -419,6 +420,207 @@ public final class TubeTubeRustBridge {
             }
         }
         return encodeCreateReplyParamsJava(videoId, parentCommentId);
+    }
+
+    // ---- v0.5.0 Off-Heap SectionArena, AvatarStore, Direct TTFC File I/O, Streaming JSON ----
+
+    private static final class FallbackArenaEntry {
+        final byte[] raw;
+        final long fingerprint;
+        final long savedAtMs;
+
+        FallbackArenaEntry(byte[] raw, long fingerprint, long savedAtMs) {
+            this.raw = raw;
+            this.fingerprint = fingerprint;
+            this.savedAtMs = savedAtMs;
+        }
+    }
+
+    private static final java.util.LinkedHashMap<String, FallbackArenaEntry> sFallbackArena =
+            new java.util.LinkedHashMap<String, FallbackArenaEntry>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, FallbackArenaEntry> eldest) {
+                    return size() > 16;
+                }
+            };
+
+    /** Stores a binary section payload compressed off the ART Java heap inside Rust's SectionArena. */
+    public static boolean sectionArenaPut(String key, byte[] rawPayload, long fingerprint, long savedAtMs) {
+        if (key == null || key.isEmpty() || rawPayload == null || rawPayload.length == 0) {
+            return false;
+        }
+        if (sNativeLoaded) {
+            return nativeSectionArenaPut(key, rawPayload, fingerprint, savedAtMs);
+        }
+        synchronized (sFallbackArena) {
+            sFallbackArena.put(key, new FallbackArenaEntry(rawPayload, fingerprint, savedAtMs));
+            return true;
+        }
+    }
+
+    /** Retrieves & decompresses a section payload from Rust's off-heap SectionArena (`outMeta=[fp, savedAtMs]`). */
+    public static byte[] sectionArenaGet(String key, long[] outMeta) {
+        if (key == null || key.isEmpty()) {
+            return null;
+        }
+        if (sNativeLoaded) {
+            return nativeSectionArenaGet(key, outMeta);
+        }
+        synchronized (sFallbackArena) {
+            FallbackArenaEntry e = sFallbackArena.get(key);
+            if (e == null) {
+                return null;
+            }
+            if (outMeta != null && outMeta.length >= 2) {
+                outMeta[0] = e.fingerprint;
+                outMeta[1] = e.savedAtMs;
+            }
+            return e.raw;
+        }
+    }
+
+    /** Peeks `[fingerprint, savedAtMs]` from Rust's off-heap SectionArena without decompressing. */
+    public static boolean sectionArenaPeekMeta(String key, long[] outMeta) {
+        if (key == null || key.isEmpty()) {
+            return false;
+        }
+        if (sNativeLoaded) {
+            return nativeSectionArenaPeekMeta(key, outMeta);
+        }
+        synchronized (sFallbackArena) {
+            FallbackArenaEntry e = sFallbackArena.get(key);
+            if (e == null) {
+                return false;
+            }
+            if (outMeta != null && outMeta.length >= 2) {
+                outMeta[0] = e.fingerprint;
+                outMeta[1] = e.savedAtMs;
+            }
+            return true;
+        }
+    }
+
+    public static void sectionArenaInvalidate(String key) {
+        if (key == null || key.isEmpty()) {
+            return;
+        }
+        if (sNativeLoaded) {
+            nativeSectionArenaInvalidate(key);
+        } else {
+            synchronized (sFallbackArena) {
+                sFallbackArena.remove(key);
+            }
+        }
+    }
+
+    public static void sectionArenaClear() {
+        if (sNativeLoaded) {
+            nativeSectionArenaClear();
+        } else {
+            synchronized (sFallbackArena) {
+                sFallbackArena.clear();
+            }
+        }
+    }
+
+    public static void sectionArenaTrim(int targetMaxBytes) {
+        if (sNativeLoaded) {
+            nativeSectionArenaTrim(Math.max(0, targetMaxBytes));
+        } else if (targetMaxBytes <= 0) {
+            synchronized (sFallbackArena) {
+                sFallbackArena.clear();
+            }
+        }
+    }
+
+    /** Returns `[entries, compressedBytes, rawBytes]` for live memory diagnostics & benchmarks. */
+    public static long[] sectionArenaStats() {
+        if (sNativeLoaded) {
+            long[] st = nativeSectionArenaStats();
+            if (st != null && st.length >= 3) {
+                return st;
+            }
+        }
+        synchronized (sFallbackArena) {
+            long bytes = 0;
+            for (FallbackArenaEntry e : sFallbackArena.values()) {
+                bytes += e.raw.length;
+            }
+            return new long[]{sFallbackArena.size(), bytes, bytes};
+        }
+    }
+
+    /** Loads the compact binary `TTAV` avatar vault file directly into Rust off-heap memory. */
+    public static int avatarLoadFile(String path) {
+        if (!sNativeLoaded || path == null || path.isEmpty()) {
+            return 0;
+        }
+        return nativeAvatarLoadFile(path);
+    }
+
+    /** O(1) FNV-1a lookup in Rust's off-heap AvatarStore (zero Java HashMap overhead). */
+    public static String avatarGet(String key) {
+        if (!sNativeLoaded || key == null || key.isEmpty()) {
+            return null;
+        }
+        return nativeAvatarGet(key);
+    }
+
+    /** Inserts/updates an avatar URL inside Rust's off-heap AvatarStore. */
+    public static boolean avatarPut(String key, String url) {
+        if (!sNativeLoaded || key == null || key.isEmpty() || url == null || url.isEmpty()) {
+            return false;
+        }
+        return nativeAvatarPut(key, url);
+    }
+
+    /** Flushes dirty AvatarStore entries atomically to a compressed `TTAV` file in Rust. */
+    public static boolean avatarFlushFile(String path) {
+        if (!sNativeLoaded || path == null || path.isEmpty()) {
+            return false;
+        }
+        return nativeAvatarFlushFile(path);
+    }
+
+    public static void avatarTrim(int maxEntries) {
+        if (sNativeLoaded) {
+            nativeAvatarTrim(Math.max(0, maxEntries));
+        }
+    }
+
+    /** Returns `[entries, nativeBytes]` for Rust's off-heap AvatarStore. */
+    public static long[] avatarStats() {
+        if (sNativeLoaded) {
+            long[] st = nativeAvatarStats();
+            if (st != null && st.length >= 2) {
+                return st;
+            }
+        }
+        return new long[]{0L, 0L};
+    }
+
+    /** Packs & writes a `TTFC` cache file atomically straight from Rust (avoids compressed Java byte[]). */
+    public static boolean saveTtfcFile(String path, long savedAtMs, byte[] payload) {
+        if (!sNativeLoaded || path == null || path.isEmpty() || payload == null) {
+            return false;
+        }
+        return nativeSaveTtfcFile(path, savedAtMs, payload);
+    }
+
+    /** Reads, CRC32-verifies & LZ-unpacks a `TTFC` file straight in Rust (returns only raw payload). */
+    public static byte[] loadTtfcFile(String path, long[] outSavedAtMs) {
+        if (!sNativeLoaded || path == null || path.isEmpty()) {
+            return null;
+        }
+        return nativeLoadTtfcFile(path, outSavedAtMs);
+    }
+
+    /** Zero-DOM single-pass Rust streaming extractor for InnerTube `/player` JSON bytes. */
+    public static byte[] parseOfflinePlayerJson(byte[] utf8Json) {
+        if (!sNativeLoaded || utf8Json == null || utf8Json.length == 0) {
+            return null;
+        }
+        return nativeParseOfflinePlayerJson(utf8Json);
     }
 
     // ---- Pure-Java baselines (host JVM fallback + head-to-head benchmark reference) ----
@@ -1064,4 +1266,20 @@ public final class TubeTubeRustBridge {
     private static native byte[] nativeUnpackFeedBlob(byte[] blob, long[] outSavedAtMs);
     private static native String nativeEncodeCreateCommentParams(String videoId);
     private static native String nativeEncodeCreateReplyParams(String videoId, String parentCommentId);
+    private static native boolean nativeSectionArenaPut(String key, byte[] rawPayload, long fingerprint, long savedAtMs);
+    private static native byte[] nativeSectionArenaGet(String key, long[] outMeta);
+    private static native boolean nativeSectionArenaPeekMeta(String key, long[] outMeta);
+    private static native void nativeSectionArenaInvalidate(String key);
+    private static native void nativeSectionArenaClear();
+    private static native void nativeSectionArenaTrim(int targetMaxBytes);
+    private static native long[] nativeSectionArenaStats();
+    private static native int nativeAvatarLoadFile(String path);
+    private static native String nativeAvatarGet(String key);
+    private static native boolean nativeAvatarPut(String key, String url);
+    private static native boolean nativeAvatarFlushFile(String path);
+    private static native void nativeAvatarTrim(int maxEntries);
+    private static native long[] nativeAvatarStats();
+    private static native boolean nativeSaveTtfcFile(String path, long savedAtMs, byte[] payload);
+    private static native byte[] nativeLoadTtfcFile(String path, long[] outSavedAtMs);
+    private static native byte[] nativeParseOfflinePlayerJson(byte[] utf8Json);
 }

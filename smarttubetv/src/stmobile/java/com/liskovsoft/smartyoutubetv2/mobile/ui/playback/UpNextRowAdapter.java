@@ -48,10 +48,23 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         void onVideo(Video video);
     }
 
-    private static final RequestOptions THUMB_OPTS = new RequestOptions()
-            .format(DecodeFormat.PREFER_RGB_565)
-            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-            .dontAnimate();
+    private static RequestOptions sThumbOpts;
+
+    private static RequestOptions thumbOptions(Context ctx) {
+        RequestOptions opts = sThumbOpts;
+        if (opts == null) {
+            float density = ctx.getResources().getDisplayMetrics().density;
+            int w = Math.max(160, Math.round(160f * density));
+            int h = Math.max(90, Math.round(90f * density));
+            opts = new RequestOptions()
+                    .format(DecodeFormat.PREFER_RGB_565)
+                    .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                    .override(w, h)
+                    .dontAnimate();
+            sThumbOpts = opts;
+        }
+        return opts;
+    }
 
     private final List<Video> mVideos = new ArrayList<>();
     private final Set<String> mVideoIds = new HashSet<>();
@@ -280,7 +293,7 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
         if (isContextAlive(ctx)) {
             Glide.with(ctx)
                     .load(video.getCardImageUrl())
-                    .apply(THUMB_OPTS)
+                    .apply(thumbOptions(ctx))
                     .into(h.thumb);
         }
 
@@ -370,7 +383,7 @@ public class UpNextRowAdapter extends RecyclerView.Adapter<RecyclerView.ViewHold
             if (isContextAlive(ctx)) {
                 Glide.with(ctx)
                         .load(chapter.getCardImageUrl())
-                        .apply(THUMB_OPTS)
+                        .apply(thumbOptions(ctx))
                         .into(h.thumb);
             }
         }

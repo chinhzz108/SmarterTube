@@ -131,6 +131,67 @@ public class TubeTubeRustBridgeTest {
     }
 
     @Test
+    public void v05OffHeapSectionArenaAndFlatPlayerDecoderWorkCorrectly() {
+        byte[] payload = "section_payload_v05".getBytes(TubeTubeRustBridge.UTF_8);
+        assertTrue(TubeTubeRustBridge.sectionArenaPut("test:sec", payload, 777L, 9_000_000L));
+        long[] meta = new long[2];
+        assertTrue(TubeTubeRustBridge.sectionArenaPeekMeta("test:sec", meta));
+        assertEquals(777L, meta[0]);
+        assertEquals(9_000_000L, meta[1]);
+        assertArrayEquals(payload, TubeTubeRustBridge.sectionArenaGet("test:sec", meta));
+        TubeTubeRustBridge.sectionArenaInvalidate("test:sec");
+        assertEquals(null, TubeTubeRustBridge.sectionArenaGet("test:sec", meta));
+
+        // Verify OfflinePlayerResponse.decodeFlat binary wire layout matches Rust player_json.rs
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        bos.write('P');
+        bos.write(0); // not live
+        writeLongLE(bos, 245L);
+        writeIntLE(bos, 22);
+        writeIntLE(bos, 720);
+        writeLongLE(bos, 18_000_000L);
+        String[] fields = {
+                "OK", "", "abc12345678", "Nhạc Việt", "Kênh Nhạc",
+                "https://i.ytimg.com/vi/abc/hqdefault.jpg",
+                "https://cdn/720.mp4", "video/mp4; codecs=\"avc1, mp4a.40.2\"", "720p"
+        };
+        for (String f : fields) {
+            byte[] fb = f.getBytes(TubeTubeRustBridge.UTF_8);
+            bos.write(fb.length & 0xFF);
+            bos.write((fb.length >>> 8) & 0xFF);
+            bos.write(fb, 0, fb.length);
+        }
+        com.liskovsoft.smartyoutubetv2.mobile.offline.OfflinePlayerResponse parsed =
+                com.liskovsoft.smartyoutubetv2.mobile.offline.OfflinePlayerResponse.decodeFlat(bos.toByteArray());
+        assertTrue(parsed != null);
+        assertEquals("OK", parsed.status);
+        assertEquals("abc12345678", parsed.videoId);
+        assertEquals("Nhạc Việt", parsed.title);
+        assertEquals(245L, parsed.durationSec);
+        assertEquals(22, parsed.itag);
+        assertEquals(720, parsed.height);
+        assertEquals(18_000_000L, parsed.contentLength);
+        assertEquals("https://cdn/720.mp4", parsed.url);
+        assertEquals(com.liskovsoft.smartyoutubetv2.mobile.offline.OfflinePlayerResponse.Saveability.SAVEABLE,
+                parsed.saveability());
+        // Corrupt magic byte rejected safely
+        assertEquals(null, com.liskovsoft.smartyoutubetv2.mobile.offline.OfflinePlayerResponse.decodeFlat(new byte[30]));
+    }
+
+    private static void writeIntLE(java.io.ByteArrayOutputStream bos, int v) {
+        bos.write(v & 0xFF);
+        bos.write((v >>> 8) & 0xFF);
+        bos.write((v >>> 16) & 0xFF);
+        bos.write((v >>> 24) & 0xFF);
+    }
+
+    private static void writeLongLE(java.io.ByteArrayOutputStream bos, long v) {
+        for (int i = 0; i < 8; i++) {
+            bos.write((int) ((v >>> (i * 8)) & 0xFF));
+        }
+    }
+
+    @Test
     public void malformedBuffersAndCombiningOnlyQueries_handledSafely() {
         byte[] hugeCount = new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x7F};
         assertEquals(0, TubeTubeRustBridge.scoreSettingsFlat(hugeCount, "test").length);

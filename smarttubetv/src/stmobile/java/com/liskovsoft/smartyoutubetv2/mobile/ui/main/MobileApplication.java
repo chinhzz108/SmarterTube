@@ -1,11 +1,15 @@
 package com.liskovsoft.smartyoutubetv2.mobile.ui.main;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Application;
+import android.content.ComponentCallbacks2;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+
+import com.bumptech.glide.Glide;
 
 import com.liskovsoft.smartyoutubetv2.common.app.views.AddDeviceView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.AppDialogView;
@@ -31,7 +35,9 @@ import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.MobileActivity;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.ChannelAvatarLoader;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.MobileBrowseActivity;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.SectionMemoryCache;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.channel.MobileChannelActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.channeluploads.MobileChannelUploadsActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.dialogs.MobileAppDialogActivity;
@@ -41,6 +47,7 @@ import com.liskovsoft.smartyoutubetv2.mobile.notifications.NotificationPollWorke
 import com.liskovsoft.smartyoutubetv2.mobile.stats.StatsReporter;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.playback.MobilePlaybackActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.playback.VideoQualitySelector;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileCardAvatarPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileNotificationPrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobilePlayerStylePrefs;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.prefs.MobileShortsPrefs;
@@ -253,20 +260,95 @@ public class MobileApplication extends MainApplication {
     }
 
     /**
-     * Upgrades default phone ExoPlayer buffer once from BUFFER_MEDIUM (30s forward / 0s back) to
-     * BUFFER_HIGH (50s forward preload + 50s back-buffer) so the YouTube-style buffered progress
-     * bar visibly preloads ahead, micro-drops on Wi-Fi/4G never stall playback, and 10s-30s rewinds
-     * hit local memory with zero rebuffering. Users who explicitly chose another size keep it.
+     * Upgrades default phone ExoPlayer buffer once based on device RAM:
+     * - >= 4 GB RAM phones: BUFFER_HIGHEST (100s forward preload + 50s back-buffer, safely bounded
+     *   by ExoPlayerInitializer at totalRam / 18 <= 196 MB) for deep YouTube-style preloading.
+     * - < 4 GB RAM phones: BUFFER_HIGH (50s forward preload + 50s back-buffer) to avoid OOM.
+     * Users who explicitly chose BUFFER_LOW or another custom tier keep their choice.
      */
     private void upgradePhoneBufferSizeOnce() {
         SharedPreferences prefs = getSharedPreferences("mobile_player_prefs", MODE_PRIVATE);
-        if (!prefs.getBoolean("phone_buffer_high_v1", false)) {
+        if (!prefs.getBoolean("phone_buffer_tier_v2", false)) {
             PlayerData playerData = PlayerData.instance(this);
-            if (playerData.getVideoBufferType() == PlayerData.BUFFER_MEDIUM) {
-                playerData.setVideoBufferType(PlayerData.BUFFER_HIGH);
-                playerData.persistNow();
+            int cur = playerData.getVideoBufferType();
+            if (cur == PlayerData.BUFFER_MEDIUM || cur == PlayerData.BUFFER_HIGH) {
+                int target = hasAtLeast4GbRam() ? PlayerData.BUFFER_HIGHEST : PlayerData.BUFFER_HIGH;
+                if (cur != target) {
+                    playerData.setVideoBufferType(target);
+                    playerData.persistNow();
+                }
             }
-            prefs.edit().putBoolean("phone_buffer_high_v1", true).apply();
+            prefs.edit()
+                    .putBoolean("phone_buffer_high_v1", true)
+                    .putBoolean("phone_buffer_tier_v2", true)
+                    .apply();
+        }
+    }
+
+    private boolean hasAtLeast4GbRam() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                // 4 GB phones typically report ~3.6-3.9 GB usable totalMem after kernel carveouts.
+                return mi.totalMem >= 3_600_000_000L;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * Proactive memory trimming: the instant TubeTube enters the background (e.g. background MP3
+     * mode -> TRIM_MEMORY_UI_HIDDEN) or the system signals memory pressure, compact all Java browse
+     * tab graphs into Rust's off-heap LZ arena, clear Java avatar LRU maps (preserved off-heap in
+     * Rust AvatarStore), and release Glide's decoded Bitmap caches so Android keeps background audio
+     * alive with minimal PSS footprint.
+     */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        boolean uiHidden = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN;
+        boolean severePressure = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+                || level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE;
+        if (uiHidden || severePressure) {
+            SectionMemoryCache.compactAllActiveToOffHeap();
+            ChannelAvatarLoader.trimMemory();
+            try {
+                Glide.get(this).trimMemory(level);
+            } catch (Throwable ignored) {
+            }
+            if (severePressure) {
+                TubeTubeRustBridge.sectionArenaTrim(512 * 1024);
+                MobileCardAvatarPrefs.trimMemory(this, 300);
+                try {
+                    Glide.get(this).clearMemory();
+                } catch (Throwable ignored) {
+                }
+            } else {
+                // Backgrounded cleanly: persist any dirty avatars to compact TTAV without shrinking.
+                MobileCardAvatarPrefs.trimMemory(this, 600);
+            }
+            long[] arena = TubeTubeRustBridge.sectionArenaStats();
+            long[] avatars = TubeTubeRustBridge.avatarStats();
+            android.util.Log.i("TubeTubeMemory", "onTrimMemory(level=" + level
+                    + ") rustArena=[entries=" + arena[0] + ", compB=" + arena[1] + ", rawB=" + arena[2]
+                    + "] rustAvatars=[entries=" + avatars[0] + ", bytes=" + avatars[1] + "]");
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        SectionMemoryCache.compactAllActiveToOffHeap();
+        ChannelAvatarLoader.trimMemory();
+        TubeTubeRustBridge.sectionArenaTrim(256 * 1024);
+        MobileCardAvatarPrefs.trimMemory(this, 200);
+        try {
+            Glide.get(this).clearMemory();
+        } catch (Throwable ignored) {
         }
     }
 
