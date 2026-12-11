@@ -186,19 +186,7 @@ final class AdaptiveQualityController {
         // Never treat pre-first-frame connection/handshake setup as a mid-video rebuffer stall.
         boolean isStalling = mInitialAppliedForVideo && playWhenReady && !isPlaying && bufferAheadMs < 4_500L;
 
-        // 1. Sample real app receive throughput.
-        long rxNow = readUidRxBytes();
-        if (mLastRxBytes >= 0L && rxNow >= mLastRxBytes && mLastSampleMs > 0L) {
-            int updatedKbps = mPolicy.recordBytesSample(rxNow - mLastRxBytes, nowMs - mLastSampleMs, isStalling);
-            if (updatedKbps > 0) {
-                sSessionEwmaKbps = updatedKbps;
-                sSessionEwmaUpdatedMs = nowMs;
-            }
-        }
-        mLastRxBytes = rxNow;
-        mLastSampleMs = nowMs;
-
-        // 2. Sample network transport state (detect Wi-Fi <-> Cellular transitions immediately).
+        // 1. Sample network transport state (detect Wi-Fi <-> Cellular transitions immediately).
         NetSnapshot net = readNetwork(ctx);
         if (mHasLastNet && mLastIsWifi != net.isWifi) {
             mPolicy.onNetworkChanged(net.isWifi, net.isMetered, net.linkDownKbps);
@@ -208,7 +196,7 @@ final class AdaptiveQualityController {
         mHasLastNet = true;
         mLastIsWifi = net.isWifi;
 
-        // 3. Build/reuse cached video tiers (avoid rebuilding HashMaps/Lists every 1s).
+        // 2. Build/reuse cached video tiers (avoid rebuilding HashMaps/Lists every 1s).
         List<FormatItem> rawFormats = mHost.getVideoFormats();
         FormatItem active = mHost.getVideoFormat();
         if (rawFormats == null || rawFormats.size() <= 1 || active == null || active.isDefault()) {
@@ -233,9 +221,12 @@ final class AdaptiveQualityController {
             return;
         }
 
-        // 4. First-time initial tier check for this video.
+        // 3. First-time initial tier check BEFORE sampling UID bytes (avoids mistaking a small
+        //    RTT-bound DASH manifest / /player JSON response for slow video chunk bandwidth).
         if (!mInitialAppliedForVideo) {
             mInitialAppliedForVideo = true;
+            mLastRxBytes = readUidRxBytes();
+            mLastSampleMs = nowMs;
             AdaptiveQualityPolicy.Decision initDecision = mPolicy.decideInitialTier(
                     nowMs, tiers, currentIdx, net.isWifi, net.isMetered, net.linkDownKbps);
             if (initDecision.action != AdaptiveQualityPolicy.Action.KEEP && initDecision.target != null) {
@@ -245,7 +236,20 @@ final class AdaptiveQualityController {
             Log.i(TAG, "INIT keep " + tiers.get(currentIdx).label
                     + " (buf=" + bufferAheadMs + "ms, ewma=" + mPolicy.getEwmaKbps()
                     + "kbps, wifi=" + net.isWifi + ", link=" + net.linkDownKbps + "kbps)");
+            return;
         }
+
+        // 4. Sample real media-chunk receive throughput once playback/buffering is underway.
+        long rxNow = readUidRxBytes();
+        if (mLastRxBytes >= 0L && rxNow >= mLastRxBytes && mLastSampleMs > 0L) {
+            int updatedKbps = mPolicy.recordBytesSample(rxNow - mLastRxBytes, nowMs - mLastSampleMs, isStalling);
+            if (updatedKbps > 0) {
+                sSessionEwmaKbps = updatedKbps;
+                sSessionEwmaUpdatedMs = nowMs;
+            }
+        }
+        mLastRxBytes = rxNow;
+        mLastSampleMs = nowMs;
 
         // 5. Continuous anti-rebuffer & step-up evaluation.
         AdaptiveQualityPolicy.Decision decision = mPolicy.evaluate(

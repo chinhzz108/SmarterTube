@@ -167,19 +167,23 @@ public class AdaptiveQualityPolicyTest {
         List<AdaptiveQualityPolicy.Tier> tiers = sampleTiers();
         AdaptiveQualityPolicy policy = new AdaptiveQualityPolicy();
 
-        // First 450ms handshake before first video chunk arrives: 0 bytes or tiny TLS header.
+        // First 450ms handshake + ~46 KB RTT-bound /player JSON or DASH manifest before real video chunks:
         assertEquals(0, policy.recordBytesSample(0L, 450L, true));
-        assertEquals(0, policy.recordBytesSample(2_048L, 500L, true));
+        assertEquals(0, policy.recordBytesSample(46_000L, 450L, false));
         assertEquals(0, policy.getEwmaKbps());
 
-        // Fast Wi-Fi must KEEP 1080p60 (index 1) rather than falsely dropping to 144p!
+        // Fast Wi-Fi must KEEP 1080p60 (index 1) rather than falsely dropping to 144p/240p!
         AdaptiveQualityPolicy.Decision init = policy.decideInitialTier(
                 500L, tiers, 1, true, false, 40_000);
         assertEquals(AdaptiveQualityPolicy.Action.KEEP, init.action);
 
-        // Once initialized, a 0-byte stall tick must not erase learned Wi-Fi throughput either.
-        policy.seedThroughputKbps(12_000);
+        // Once a real >=64 KB media chunk arrives, EWMA seeds accurately.
+        int seeded = policy.recordBytesSample(1_500_000L, 1_000L, false);
+        assertEquals(12_000, seeded);
+
+        // Once initialized, a 0-byte stall tick or tiny background metadata poll must not erase throughput.
         assertEquals(12_000, policy.recordBytesSample(0L, 1_000L, true));
+        assertEquals(12_000, policy.recordBytesSample(20_000L, 1_000L, false));
         // A real slow trickle (>0 bytes) during a stall DOES decay EWMA conservatively.
         int decayed = policy.recordBytesSample(4_000L, 1_000L, true);
         assertTrue("Expected trickle during stall to decay EWMA below 12000, got " + decayed,
