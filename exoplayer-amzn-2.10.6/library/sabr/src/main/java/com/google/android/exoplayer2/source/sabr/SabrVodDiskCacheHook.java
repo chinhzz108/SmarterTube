@@ -42,6 +42,9 @@ public interface SabrVodDiskCacheHook {
             int itag,
             Map<String, String> headers,
             @Nullable MediaHeader lastSegment,
+            int lastSeq,
+            long lastSegStartMs,
+            long lastSegDurMs,
             long nextStartMs,
             int sessionId);
 

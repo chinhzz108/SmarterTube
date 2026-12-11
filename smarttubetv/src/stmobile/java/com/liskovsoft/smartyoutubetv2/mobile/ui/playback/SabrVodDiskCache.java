@@ -14,7 +14,6 @@ import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.source.sabr.SabrVodDiskCacheHook;
 import com.google.android.exoplayer2.source.sabr.manifest.SabrManifest;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.MediaHeader;
-import com.google.android.exoplayer2.source.sabr.protos.videostreaming.VideoPlaybackAbrRequest;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSpec;
 import com.google.android.exoplayer2.upstream.TransferListener;
@@ -369,6 +368,9 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             int itag,
             Map<String, String> headers,
             @Nullable MediaHeader lastSegment,
+            int lastSeq,
+            long lastSegStartMs,
+            long lastSegDurMs,
             long nextStartMs,
             int sessionId) {
         if (!sSabrVodActive || manifest == null || manifest.isLive() || lastSegment == null || itag <= 0) {
@@ -408,10 +410,9 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             tc.templateHeader = lastSegment;
             tc.completedExoChunks++;
 
-            int segSeq = lastSegment.hasSequenceNumber() ? lastSegment.getSequenceNumber() : 0;
-            long segStart = lastSegment.hasStartMs() ? lastSegment.getStartMs() : Math.max(0L, nextStartMs - 5_000L);
-            long segDur = lastSegment.hasDurationMs() && lastSegment.getDurationMs() > 0L
-                    ? lastSegment.getDurationMs() : 5_000L;
+            int segSeq = lastSeq;
+            long segStart = lastSegStartMs;
+            long segDur = lastSegDurMs > 0L ? lastSegDurMs : 5_000L;
 
             boolean seekedOutsideCache = tc.exoLastEndMs > 0L && Math.abs(nextStartMs - tc.exoLastEndMs) > 25_000L;
             tc.exoLastEndMs = nextStartMs;
@@ -561,18 +562,18 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             boolean ok = false;
 
             try {
-                MediaHeader syntheticLast = job.templateHeader.toBuilder()
-                        .setSequenceNumber(Math.max(1, job.cursorSeq))
-                        .setStartMs(Math.max(0L, job.cursorSegStartMs))
-                        .setDurationMs(Math.max(1_000L, job.cursorSegDurMs))
-                        .build();
-                VideoPlaybackAbrRequest req = manifest.createVodPrefetchRequest(
-                        job.trackType, job.cursorEndMs, syntheticLast);
+                byte[] reqBytes = manifest.createVodPrefetchRequestBytes(
+                        job.trackType,
+                        job.cursorEndMs,
+                        job.templateHeader,
+                        job.cursorSeq,
+                        job.cursorSegStartMs,
+                        job.cursorSegDurMs);
                 String url = manifest.getRequestUrl(job.trackType);
                 DataSpec spec = new DataSpec(
                         Uri.parse(url),
                         DataSpec.HTTP_METHOD_POST,
-                        req.toByteArray(),
+                        reqBytes,
                         0L, 0L, C.LENGTH_UNSET,
                         null, 0,
                         job.headers);

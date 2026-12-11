@@ -578,6 +578,10 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                 MediaHeader lastHeader = sabrStream.getInitializedFormat(completedItag);
                 long nextStartMs = sabrStream.getSegmentStartTimeMs(completedItag);
                 if (lastHeader != null && !lastHeader.getIsInitSeg() && nextStartMs > 0) {
+                    int segSeq = lastHeader.hasSequenceNumber() ? lastHeader.getSequenceNumber() : 0;
+                    long segStart = lastHeader.hasStartMs() ? lastHeader.getStartMs() : Math.max(0L, nextStartMs - 5_000L);
+                    long segDur = lastHeader.hasDurationMs() && lastHeader.getDurationMs() > 0L
+                            ? lastHeader.getDurationMs() : 5_000L;
                     vodHook.onVodChunkCompleted(
                             manifest,
                             vodDataSourceFactory,
@@ -585,6 +589,9 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                             completedItag,
                             sabrHeaders,
                             lastHeader,
+                            segSeq,
+                            segStart,
+                            segDur,
                             nextStartMs,
                             chunkSessionId);
                 }
