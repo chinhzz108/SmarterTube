@@ -1,24 +1,31 @@
-//! TubeTube Kakashi Edition — Native Rust Core (`libtubetube_rust.so` v0.5.0)
+//! TubeTube Kakashi Edition — Native Rust Core (`libtubetube_rust.so` v0.6.0)
 //!
 //! Zero-array-JNI flat-buffer + Off-Heap native memory architecture:
-//! 1. Pre-folded flat-buffer Vietnamese + Latin fuzzy search index + SWAR/NEON fast ASCII path.
+//! 1. Pre-folded off-heap resident Vietnamese + Latin fuzzy search index + SWAR/NEON ASCII fast-path.
 //! 2. Open-addressing FNV-1a 64-bit video feed deduplication + SWR change fingerprinting.
-//! 3. Single-pass zero-regex rich-text scanner with ARM64 NEON/SWAR 16-byte fast skip.
-//! 4. `TTFC` word-accelerated LZ + Slice-by-8 CRC32 binary cache codec + zero-copy direct file I/O.
-//! 5. Off-heap LZ-compressed `SectionArena` & 64-bit hashed `AvatarStore` (`TTAV`) — zero ART GC pressure.
-//! 6. Zero-DOM single-pass streaming JSON extractor for InnerTube `/player` responses.
-//! 7. Compact YouTube InnerTube Protobuf + Base64 token encoder & tactile rubber-band physics.
+//! 3. Single-pass zero-regex rich-text scanner with ARM64 NEON/SWAR 16-byte fast skip + YT video IDs.
+//! 4. `TTFC` word-accelerated LZ + Slice-by-8 CRC32 binary cache codec + unified Arena/TTFC file I/O.
+//! 5. Off-heap LZ-compressed `SectionArena`, `AvatarStore` (`TTAV` + failed ring), & `TTNS` seen-ID vault.
+//! 6. Shared Zero-DOM streaming JSON scanner (`json_scan`) for InnerTube `/player`, GitHub `/releases`,
+//!    offline `meta.json`, and comment/error fields + zero-regex ReleaseNotes HTML formatter.
+//! 7. Native offline library scanner (`scan_offline_library`) & atomic `meta.json` writer.
+//! 8. Compact YouTube InnerTube Protobuf + Base64 token encoder & tactile rubber-band physics.
 
+pub mod github_json;
+pub mod json_scan;
+pub mod notif_store;
 pub mod offheap;
+pub mod offline_store;
 pub mod player_json;
+pub mod settings_index;
 
 use std::panic;
 
-use jni::objects::{JBooleanArray, JByteArray, JClass, JLongArray, JObjectArray, JString};
+use jni::objects::{JBooleanArray, JByteArray, JClass, JIntArray, JLongArray, JObjectArray, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jlongArray, jstring};
 use jni::JNIEnv;
 
-pub const CORE_VERSION: &str = "tubetube-rust-0.5.0";
+pub const CORE_VERSION: &str = "tubetube-rust-0.6.0";
 
 // Rich-link entity types shared with TubeTubeRustBridge.java
 pub const LINK_TYPE_URL: i32 = 1;
@@ -318,6 +325,14 @@ pub fn build_folded_settings_index(raw_packed: &[u8]) -> Option<Vec<u8>> {
 
 /// Scores every entry in a pre-folded flat settings index in ONE JNI call with zero allocations.
 pub fn score_settings_flat(folded_packed: &[u8], query: &str) -> Option<Vec<i32>> {
+    let folded_query = fold_vietnamese_ascii(query.trim());
+    score_settings_flat_with_folded(folded_packed, &folded_query)
+}
+
+pub(crate) fn score_settings_flat_with_folded(
+    folded_packed: &[u8],
+    folded_query: &str,
+) -> Option<Vec<i32>> {
     if folded_packed.len() < 4 {
         return None;
     }
@@ -325,7 +340,6 @@ pub fn score_settings_flat(folded_packed: &[u8], query: &str) -> Option<Vec<i32>
     if count > (folded_packed.len() - 4) / 8 {
         return None;
     }
-    let folded_query = fold_vietnamese_ascii(query.trim());
     let mut stack_words: [&[u8]; 8] = [&[]; 8];
     let mut heap_words: Vec<&[u8]> = Vec::new();
     let mut word_count = 0usize;
@@ -663,13 +677,16 @@ fn scan_rich_links_into(
                 if trimmed_end > start_b + scheme_len {
                     let matched_slice = &text[start_b..trimmed_end];
                     let matched_u16 = matched_slice.encode_utf16().count() as i32;
+                    let yt_vid_u16 = extract_yt_video_id_offset_u16(matched_slice)
+                        .map(|off| start_u16 + off)
+                        .unwrap_or(0);
                     if let Some(idx) = item_index {
                         out.push(idx);
                     }
                     out.push(LINK_TYPE_URL);
                     out.push(start_u16);
                     out.push(start_u16 + matched_u16);
-                    out.push(0);
+                    out.push(yt_vid_u16);
 
                     // Advance to trimmed_end so trailing punctuation is processed normally
                     utf16 += matched_u16;
@@ -772,6 +789,55 @@ pub fn scan_rich_links_batch(packed: &[u8], include_timestamps: bool) -> Option<
         scan_rich_links_into(&text, include_timestamps, Some(idx as i32), &mut out);
     }
     Some(out)
+}
+
+/// If `url` is a YouTube video watch/short URL (`youtube.com/watch?...v=<11>` or `youtu.be/<11>`),
+/// returns the UTF-16 offset (relative to `url` start) of the 11-character video ID.
+#[inline]
+fn extract_yt_video_id_offset_u16(url: &str) -> Option<i32> {
+    let bytes = url.as_bytes();
+    let mut pos = if bytes.starts_with(b"https://") {
+        8
+    } else if bytes.starts_with(b"http://") {
+        7
+    } else {
+        return None;
+    };
+    if bytes[pos..].starts_with(b"www.") {
+        pos += 4;
+    } else if bytes[pos..].starts_with(b"m.") {
+        pos += 2;
+    }
+    let vid_byte_off = if bytes[pos..].starts_with(b"youtu.be/") {
+        pos + 9
+    } else if bytes[pos..].starts_with(b"youtube.com/watch?") {
+        let mut q = pos + 18;
+        let mut found = None;
+        while q < bytes.len() {
+            if bytes[q..].starts_with(b"v=") {
+                found = Some(q + 2);
+                break;
+            }
+            match bytes[q..].iter().position(|&b| b == b'&') {
+                Some(rel) => q += rel + 1,
+                None => break,
+            }
+        }
+        found?
+    } else {
+        return None;
+    };
+    if vid_byte_off + 11 > bytes.len() {
+        return None;
+    }
+    let id_slice = &bytes[vid_byte_off..vid_byte_off + 11];
+    if !id_slice
+        .iter()
+        .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    {
+        return None;
+    }
+    Some(url[..vid_byte_off].encode_utf16().count() as i32)
 }
 
 /// Attempts to parse `H:MM:SS`, `HH:MM:SS`, `M:SS`, or `MM:SS` at the start of `slice`.
@@ -1991,6 +2057,543 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     .unwrap_or(std::ptr::null_mut())
 }
 
+// ============================================================================
+// v0.6.0 JNI Bindings: Unified Off-Heap TTFC, Avatar Negative-Cache,
+// GitHub Releases JSON, ReleaseNotes HTML, Comment JSON, Offline Store,
+// Notification Vault (`TTNS`), and Resident Settings Search Index
+// ============================================================================
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSectionArenaPutAndSaveTtfc(
+    mut env: JNIEnv,
+    _class: JClass,
+    arena_key: JString,
+    ttfc_path: JString,
+    raw_payload: JByteArray,
+    fingerprint: jlong,
+    saved_at_ms: jlong,
+) -> jboolean {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let ak: String = if arena_key.is_null() {
+            String::new()
+        } else {
+            match env.get_string(&arena_key) {
+                Ok(v) => v.into(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    return 0;
+                }
+            }
+        };
+        let tp: String = if ttfc_path.is_null() {
+            String::new()
+        } else {
+            match env.get_string(&ttfc_path) {
+                Ok(v) => v.into(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    return 0;
+                }
+            }
+        };
+        let bytes = match env.convert_byte_array(&raw_payload) {
+            Ok(v) => v,
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        if offheap::section_arena_put_and_save_ttfc(&ak, &tp, &bytes, fingerprint, saved_at_ms) {
+            1
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSectionArenaLoadFromTtfc(
+    mut env: JNIEnv,
+    _class: JClass,
+    arena_key: JString,
+    ttfc_path: JString,
+    fingerprint: jlong,
+    out_saved_at_ms: JLongArray,
+) -> jbyteArray {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let ak: String = if arena_key.is_null() {
+            String::new()
+        } else {
+            match env.get_string(&arena_key) {
+                Ok(v) => v.into(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    return std::ptr::null_mut();
+                }
+            }
+        };
+        let tp: String = match env.get_string(&ttfc_path) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        let (ts, raw) = match offheap::section_arena_load_from_ttfc(&ak, &tp, fingerprint) {
+            Some(v) => v,
+            None => return std::ptr::null_mut(),
+        };
+        if !out_saved_at_ms.is_null() {
+            if let Ok(n) = env.get_array_length(&out_saved_at_ms) {
+                if n >= 1 && env.set_long_array_region(&out_saved_at_ms, 0, &[ts]).is_err() {
+                    clear_pending_exception(&mut env);
+                }
+            }
+        }
+        match env.byte_array_from_slice(&raw) {
+            Ok(arr) => arr.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeAvatarLookup(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: JString,
+) -> jstring {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let k: String = match env.get_string(&key) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        match offheap::avatar_lookup(&k) {
+            offheap::AvatarLookup::Hit(url) => match env.new_string(&url) {
+                Ok(s) => s.into_raw(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    std::ptr::null_mut()
+                }
+            },
+            // Empty string sentinel distinguishes known-failed from cache miss (null).
+            offheap::AvatarLookup::Failed => match env.new_string("") {
+                Ok(s) => s.into_raw(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    std::ptr::null_mut()
+                }
+            },
+            offheap::AvatarLookup::Miss => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeAvatarMarkFailed(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: JString,
+) {
+    let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        if let Ok(k) = env.get_string(&key) {
+            let ks: String = k.into();
+            offheap::avatar_mark_failed(&ks);
+        } else {
+            clear_pending_exception(&mut env);
+        }
+    }));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeParseGithubReleasesJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    utf8_json: JByteArray,
+) -> jbyteArray {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let bytes = match env.convert_byte_array(&utf8_json) {
+            Ok(v) => v,
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        let flat = github_json::parse_github_releases_json(&bytes);
+        if flat.is_empty() {
+            return std::ptr::null_mut();
+        }
+        match env.byte_array_from_slice(&flat) {
+            Ok(arr) => arr.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeFormatReleaseNotesHtml(
+    mut env: JNIEnv,
+    _class: JClass,
+    body: JString,
+) -> jstring {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let b: String = match env.get_string(&body) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        match github_json::format_release_notes_html(&b) {
+            Some(html) => match env.new_string(&html) {
+                Ok(s) => s.into_raw(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    std::ptr::null_mut()
+                }
+            },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeExtractJsonStringField(
+    mut env: JNIEnv,
+    _class: JClass,
+    utf8_json: JByteArray,
+    key: JString,
+) -> jstring {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let bytes = match env.convert_byte_array(&utf8_json) {
+            Ok(v) => v,
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        let k: String = match env.get_string(&key) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        match json_scan::extract_json_string_field(&bytes, &k) {
+            Some(val) => match env.new_string(&val) {
+                Ok(s) => s.into_raw(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    std::ptr::null_mut()
+                }
+            },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeExtractJsonErrorMessage(
+    mut env: JNIEnv,
+    _class: JClass,
+    utf8_json: JByteArray,
+) -> jstring {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let bytes = match env.convert_byte_array(&utf8_json) {
+            Ok(v) => v,
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        match json_scan::extract_json_error_message(&bytes) {
+            Some(val) => match env.new_string(&val) {
+                Ok(s) => s.into_raw(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    std::ptr::null_mut()
+                }
+            },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeScanOfflineLibrary(
+    mut env: JNIEnv,
+    _class: JClass,
+    root_path: JString,
+) -> jbyteArray {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let p: String = match env.get_string(&root_path) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        let flat = offline_store::scan_offline_library(&p);
+        match env.byte_array_from_slice(&flat) {
+            Ok(arr) => arr.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeReadSavedVideoFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    meta_path: JString,
+) -> jbyteArray {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let p: String = match env.get_string(&meta_path) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        match offline_store::read_saved_video_file(&p) {
+            Some(flat) => match env.byte_array_from_slice(&flat) {
+                Ok(arr) => arr.into_raw(),
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    std::ptr::null_mut()
+                }
+            },
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeWriteSavedVideoAtomic(
+    mut env: JNIEnv,
+    _class: JClass,
+    meta_path: JString,
+    flat_record: JByteArray,
+) -> jboolean {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let p: String = match env.get_string(&meta_path) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        let bytes = match env.convert_byte_array(&flat_record) {
+            Ok(v) => v,
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        if offline_store::write_saved_video_atomic(&p, &bytes) { 1 } else { 0 }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeTtfcHasRecords(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jboolean {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let p: String = match env.get_string(&path) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        if notif_store::ttfc_has_records(&p) { 1 } else { 0 }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeNotifSeenLoad(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jbyteArray {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let p: String = match env.get_string(&path) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        let raw = notif_store::notif_seen_load(&p);
+        match env.byte_array_from_slice(&raw) {
+            Ok(arr) => arr.into_raw(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                std::ptr::null_mut()
+            }
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeNotifSeenSave(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+    freshest: JByteArray,
+    older: JByteArray,
+    max_seen: jint,
+) -> jboolean {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let p: String = match env.get_string(&path) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        let f_bytes = if freshest.is_null() {
+            Vec::new()
+        } else {
+            match env.convert_byte_array(&freshest) {
+                Ok(v) => v,
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    return 0;
+                }
+            }
+        };
+        let o_bytes = if older.is_null() {
+            Vec::new()
+        } else {
+            match env.convert_byte_array(&older) {
+                Ok(v) => v,
+                Err(_) => {
+                    clear_pending_exception(&mut env);
+                    return 0;
+                }
+            }
+        };
+        if notif_store::notif_seen_save(&p, &f_bytes, &o_bytes, max_seen.max(1) as usize) {
+            1
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeNotifSeenClear(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jboolean {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let p: String = match env.get_string(&path) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        if notif_store::notif_seen_clear(&p) { 1 } else { 0 }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSettingsIndexBuild(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_packed: JByteArray,
+    dedup_key_ids: JIntArray,
+    unique_key_count: jint,
+) -> jboolean {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let raw = match env.convert_byte_array(&raw_packed) {
+            Ok(v) => v,
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        let len = match env.get_array_length(&dedup_key_ids) {
+            Ok(n) if n >= 0 => n as usize,
+            _ => {
+                clear_pending_exception(&mut env);
+                return 0;
+            }
+        };
+        let mut kids = vec![0i32; len];
+        if len > 0 && env.get_int_array_region(&dedup_key_ids, 0, &mut kids).is_err() {
+            clear_pending_exception(&mut env);
+            return 0;
+        }
+        if settings_index::settings_index_build(&raw, &kids, unique_key_count.max(1) as usize) {
+            1
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSettingsIndexQuery(
+    mut env: JNIEnv,
+    _class: JClass,
+    query: JString,
+    max_results: jint,
+) -> jintArray {
+    panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let q: String = match env.get_string(&query) {
+            Ok(v) => v.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        let indices = settings_index::settings_index_query(&q, max_results.max(0) as usize);
+        to_jint_array(&mut env, &indices)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativeSettingsIndexClear(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    let _ = panic::catch_unwind(settings_index::settings_index_clear);
+}
+
 fn clear_pending_exception(env: &mut JNIEnv) {
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_clear();
@@ -2128,9 +2731,12 @@ mod tests {
 
         assert_eq!(extract(0), (LINK_TYPE_TIMESTAMP, "02:35".to_string(), 155));
         assert_eq!(extract(1), (LINK_TYPE_TIMESTAMP, "1:05:09".to_string(), 3909));
+        let (t2, u2, vid_off) = extract(2);
+        assert_eq!(t2, LINK_TYPE_URL);
+        assert_eq!(u2, "https://youtu.be/dQw4w9WgXcQ");
         assert_eq!(
-            extract(2),
-            (LINK_TYPE_URL, "https://youtu.be/dQw4w9WgXcQ".to_string(), 0)
+            String::from_utf16(&utf16[vid_off as usize..vid_off as usize + 11]).unwrap(),
+            "dQw4w9WgXcQ"
         );
         assert_eq!(extract(3), (LINK_TYPE_HASHTAG, "#HàiHước".to_string(), 0));
     }
@@ -2658,5 +3264,168 @@ mod tests {
         assert_eq!(parsed.height, 720);
         assert_eq!(parsed.quality_label, "720p");
         assert_eq!(parsed.content_length, 18_000_000);
+    }
+
+    #[test]
+    fn v06_github_releases_json_and_release_notes_html() {
+        let sample = br###"[
+            {
+                "id": 999,
+                "author": {"login": "bot", "avatar_url": "https://ignored"},
+                "tag_name": "v1.0.20+st32.93",
+                "prerelease": false,
+                "html_url": "https://github.com/chinhzz108/SmarterTube/releases/tag/v1.0.20+st32.93",
+                "body": "## What's new\n- **Rust v0.6** zero-DOM parser (#46, #47)\n  - Nested `code` & [link](https://example.com) <ok>\n## Checksums\n- ignored",
+                "assets": [
+                    {"name": "TubeTube-v1.0.20-st32.93-arm64-v8a.apk", "uploader": {"id": 1}, "browser_download_url": "https://github.com/a.apk"}
+                ]
+            },
+            {"tag_name": "", "assets": []}
+        ]"###;
+        let flat = github_json::parse_github_releases_json(sample);
+        assert!(flat.len() > 20);
+        assert_eq!(&flat[0..4], b"TTGH");
+        assert_eq!(flat[4], 1);
+        let count = u32::from_le_bytes(flat[5..9].try_into().unwrap());
+        assert_eq!(count, 1);
+
+        let html = github_json::format_release_notes_html(
+            "## What's new\n- **Rust v0.6** zero-DOM parser (#46, #47)\n  - Nested `code` & [link](https://example.com) <ok>\n## Checksums\n- ignored",
+        )
+        .expect("html");
+        assert_eq!(
+            html,
+            "\u{2022}&nbsp;<b>Rust v0.6</b> zero-DOM parser<br>&nbsp;&nbsp;&nbsp;&nbsp;\u{25E6}&nbsp;Nested code &amp; link &lt;ok&gt;"
+        );
+    }
+
+    #[test]
+    fn v06_offline_store_scan_and_atomic_codec() {
+        let dir = std::env::temp_dir().join("tubetube_rust_v06_offline");
+        let _ = std::fs::remove_dir_all(&dir);
+        let v1_dir = dir.join("dQw4w9WgXcQ");
+        let v2_dir = dir.join("abcDEF123_-");
+        std::fs::create_dir_all(&v1_dir).unwrap();
+        std::fs::create_dir_all(&v2_dir).unwrap();
+        let m1 = v1_dir.join("meta.json");
+        let m2 = v2_dir.join("meta.json");
+        let j1 = offline_store::encode_saved_video_json(&offline_store::SavedVideoRec {
+            video_id: "dQw4w9WgXcQ".into(),
+            title: Some("Rick \"HD\"".into()),
+            author: Some("Official".into()),
+            duration_sec: 212,
+            state: "DONE".into(),
+            reason: None,
+            total_bytes: 12345,
+            itag: 22,
+            max_height: 720,
+            video_bytes: 10000,
+            audio_itag: 140,
+            audio_bytes: 2345,
+            quality_label: Some("720p".into()),
+            created_at: 1000,
+            position_ms: 5000,
+        });
+        std::fs::write(&m1, &j1).unwrap();
+        std::fs::write(v1_dir.join("video.mp4"), vec![0u8; 4096]).unwrap();
+        std::fs::write(v1_dir.join("thumb.jpg"), vec![1u8; 512]).unwrap();
+
+        let j2 = offline_store::encode_saved_video_json(&offline_store::SavedVideoRec {
+            video_id: "abcDEF123_-".into(),
+            title: Some("Newer".into()),
+            state: "DOWNLOADING".into(),
+            created_at: 2000,
+            ..Default::default()
+        });
+        std::fs::write(&m2, &j2).unwrap();
+        std::fs::write(v2_dir.join("video.mp4.part"), vec![0u8; 1024]).unwrap();
+
+        let flat1 = offline_store::read_saved_video_file(&m1.to_string_lossy()).expect("read flat");
+        assert!(offline_store::write_saved_video_atomic(&m1.to_string_lossy(), &flat1));
+        let scanned = offline_store::scan_offline_library(&dir.to_string_lossy());
+        assert_eq!(&scanned[0..4], b"TTOL");
+        let total_used = i64::from_le_bytes(scanned[5..13].try_into().unwrap());
+        let count = u32::from_le_bytes(scanned[13..17].try_into().unwrap());
+        assert_eq!(count, 2);
+        assert!(total_used >= 4096 + 512 + 1024);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v06_notif_seen_ttns_and_ttfc_probe_and_resident_settings_index() {
+        let dir = std::env::temp_dir().join("tubetube_rust_v06_notif");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let seen_path = dir.join("seen.ttns").to_string_lossy().to_string();
+        assert!(notif_store::notif_seen_save(&seen_path, b"id1\nid2\nid1", b"id2\nid3\nid4", 3));
+        let loaded = String::from_utf8(notif_store::notif_seen_load(&seen_path)).unwrap();
+        assert_eq!(loaded, "id1\nid2\nid3");
+
+        let ttfc_path = dir.join("hist.ttfc").to_string_lossy().to_string();
+        assert!(offheap::section_arena_put_and_save_ttfc(
+            "s1:guest:5",
+            &ttfc_path,
+            b"TTV2_payload_repeated_repeated_1234567890",
+            42,
+            1796875555000
+        ));
+        assert!(notif_store::ttfc_has_records(&ttfc_path));
+        assert!(offheap::section_arena_get("s1:guest:5").is_some());
+        offheap::section_arena_invalidate("s1:guest:5");
+        let (ts, raw) = offheap::section_arena_load_from_ttfc("s1:guest:5", &ttfc_path, 42).unwrap();
+        assert_eq!(ts, 1796875555000);
+        assert_eq!(raw, b"TTV2_payload_repeated_repeated_1234567890");
+        assert!(offheap::section_arena_get("s1:guest:5").is_some());
+
+        // Avatar failed negative-cache
+        offheap::avatar_mark_failed("UC_missing_test");
+        assert_eq!(offheap::avatar_lookup("UC_missing_test"), offheap::AvatarLookup::Failed);
+        assert!(offheap::avatar_put("UC_missing_test", "https://yt3/a.jpg"));
+        assert_eq!(
+            offheap::avatar_lookup("UC_missing_test"),
+            offheap::AvatarLookup::Hit("https://yt3/a.jpg".into())
+        );
+
+        // Resident off-heap SettingsSearchIndex
+        let mut packed = Vec::new();
+        packed.extend_from_slice(&2u32.to_le_bytes());
+        for (t, c, s, e) in [
+            ("Chất lượng video", "Player", "Tự động 1080p", ""),
+            ("Giao diện tối", "UI", "Chế độ ban đêm", ""),
+        ] {
+            for f in [t, c, s, e] {
+                packed.extend_from_slice(&(f.len() as u16).to_le_bytes());
+                packed.extend_from_slice(f.as_bytes());
+            }
+        }
+        assert!(settings_index::settings_index_build(&packed, &[0, 1], 2));
+        assert_eq!(settings_index::settings_index_query("chat luong", 10), vec![0]);
+        assert_eq!(settings_index::settings_index_query("ban dem", 10), vec![1]);
+        settings_index::settings_index_clear();
+
+        // JSON field & error message zero-DOM extractors
+        let next_json = br#"{"x":"\"createCommentParams\":\"fake\"","nested":{"createCommentParams":"Eg0SC2FiYzEyMzQ1Njc4"}}"#;
+        assert_eq!(
+            json_scan::extract_json_string_field(next_json, "createCommentParams").as_deref(),
+            Some("Eg0SC2FiYzEyMzQ1Njc4")
+        );
+        let err_json = br#"{"error":{"code":403,"message":"Channel required"}}"#;
+        assert_eq!(
+            json_scan::extract_json_error_message(err_json).as_deref(),
+            Some("Channel required")
+        );
+
+        // Single-pass YouTube video URL ID offset in scan_rich_links
+        let desc = "Xem https://youtu.be/dQw4w9WgXcQ va https://www.youtube.com/watch?list=PL1&v=abcDEF123_-";
+        let q = scan_rich_links(desc, false);
+        assert_eq!(q.len(), 8);
+        assert_eq!(q[0], LINK_TYPE_URL);
+        let u16s: Vec<u16> = desc.encode_utf16().collect();
+        let id1 = String::from_utf16(&u16s[q[3] as usize..q[3] as usize + 11]).unwrap();
+        let id2 = String::from_utf16(&u16s[q[7] as usize..q[7] as usize + 11]).unwrap();
+        assert_eq!(id1, "dQw4w9WgXcQ");
+        assert_eq!(id2, "abcDEF123_-");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

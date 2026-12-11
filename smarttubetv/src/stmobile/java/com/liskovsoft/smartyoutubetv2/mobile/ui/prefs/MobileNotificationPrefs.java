@@ -7,11 +7,14 @@ import android.text.format.DateUtils;
 
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.mobile.nativecore.RustFeedCache;
+import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -20,13 +23,16 @@ import java.util.List;
 /**
  * Flavor-local persistence for the phone "Upload notifications" feature (Part 2 — push).
  *
- * Upload history is now stored in TubeTube's native Rust `TTFC` LZ-compressed + CRC32 binary cache
- * (`notifications_history.ttfc`) for sub-millisecond reads, automatically migrating any legacy
- * SharedPreferences JSON history on first read.
+ * Upload history is stored in TubeTube's native Rust `TTFC` LZ-compressed + CRC32 binary cache
+ * (`notifications_history.ttfc`) and seen video IDs are stored in Rust's compact `TTNS` binary
+ * vault (`notifications_seen.ttns`), eliminating XML SharedPreferences memory pinning and regex
+ * split churn while automatically migrating legacy SharedPreferences data on first read.
  */
 public final class MobileNotificationPrefs {
     private static final String PREFS_NAME = "mobile_notification_prefs";
     private static final String CACHE_KEY_HISTORY = "notifications_history";
+    private static final String SEEN_VAULT_FILE = "notifications_seen.ttns";
+    private static final Charset UTF_8 = Charset.forName("UTF-8");
     private static final String KEY_ENABLED = "enabled";
     private static final String KEY_BELL_ONLY = "bell_only";
     private static final String KEY_PROMPTED = "prompted";
@@ -78,18 +84,42 @@ public final class MobileNotificationPrefs {
 
     public static LinkedHashSet<String> getSeenIds(Context context) {
         LinkedHashSet<String> result = new LinkedHashSet<>();
-        String raw = prefs(context).getString(KEY_SEEN, null);
-        if (!TextUtils.isEmpty(raw)) {
-            for (String id : raw.split(DELIM)) {
-                if (!TextUtils.isEmpty(id)) {
-                    result.add(id);
+        if (TubeTubeRustBridge.isNativeLoaded()) {
+            String path = seenVaultPath(context);
+            byte[] raw = TubeTubeRustBridge.notifSeenLoad(path);
+            if (raw != null && raw.length > 0) {
+                parseNewlineIdsInto(new String(raw, UTF_8), result);
+                return result;
+            }
+            // One-time migration off legacy XML SharedPreferences -> compact Rust TTNS vault
+            String legacy = prefs(context).getString(KEY_SEEN, null);
+            if (!TextUtils.isEmpty(legacy)) {
+                parseNewlineIdsInto(legacy, result);
+                byte[] legacyBytes = legacy.getBytes(UTF_8);
+                if (TubeTubeRustBridge.notifSeenSave(path, legacyBytes, null, MAX_SEEN)) {
+                    prefs(context).edit().remove(KEY_SEEN).apply();
                 }
             }
+            return result;
+        }
+        String raw = prefs(context).getString(KEY_SEEN, null);
+        if (!TextUtils.isEmpty(raw)) {
+            parseNewlineIdsInto(raw, result);
         }
         return result;
     }
 
     public static void saveSeenIds(Context context, Collection<String> freshest, Collection<String> older) {
+        if (TubeTubeRustBridge.isNativeLoaded()) {
+            byte[] fBytes = joinIdsUtf8(freshest);
+            byte[] oBytes = joinIdsUtf8(older);
+            if (TubeTubeRustBridge.notifSeenSave(seenVaultPath(context), fBytes, oBytes, MAX_SEEN)) {
+                if (prefs(context).contains(KEY_SEEN)) {
+                    prefs(context).edit().remove(KEY_SEEN).apply();
+                }
+                return;
+            }
+        }
         LinkedHashSet<String> merged = new LinkedHashSet<>();
         if (freshest != null) {
             merged.addAll(freshest);
@@ -109,6 +139,7 @@ public final class MobileNotificationPrefs {
     public static void clearSeenIds(Context context) {
         synchronized (HISTORY_LOCK) {
             prefs(context).edit().remove(KEY_SEEN).remove(KEY_HISTORY).putBoolean(KEY_UNREAD, false).apply();
+            TubeTubeRustBridge.notifSeenClear(seenVaultPath(context));
             RustFeedCache.clear(context, CACHE_KEY_HISTORY);
         }
     }
@@ -185,7 +216,11 @@ public final class MobileNotificationPrefs {
 
     public static boolean hasHistory(Context context) {
         synchronized (HISTORY_LOCK) {
-            return !loadRawHistoryWithMigration(context).isEmpty();
+            // O(1) Rust 22-byte header probe (0 Video object allocations / 0 decompression).
+            if (RustFeedCache.hasFlatVideosFast(context, CACHE_KEY_HISTORY)) {
+                return true;
+            }
+            return !TextUtils.isEmpty(prefs(context).getString(KEY_HISTORY, null));
         }
     }
 
@@ -252,6 +287,37 @@ public final class MobileNotificationPrefs {
             return out;
         }
         return cached;
+    }
+
+    private static String seenVaultPath(Context context) {
+        return new File(context.getApplicationContext().getCacheDir(), SEEN_VAULT_FILE).getAbsolutePath();
+    }
+
+    private static void parseNewlineIdsInto(String raw, LinkedHashSet<String> out) {
+        int len = raw.length();
+        int start = 0;
+        while (start < len) {
+            int nl = raw.indexOf('\n', start);
+            int end = nl >= 0 ? nl : len;
+            if (end > start) {
+                out.add(raw.substring(start, end));
+            }
+            start = end + 1;
+        }
+    }
+
+    private static byte[] joinIdsUtf8(Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return new byte[0];
+        }
+        StringBuilder sb = new StringBuilder(ids.size() * 12);
+        for (String id : ids) {
+            if (id != null && !id.isEmpty()) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(id);
+            }
+        }
+        return sb.toString().getBytes(UTF_8);
     }
 
     private static SharedPreferences prefs(Context context) {

@@ -391,7 +391,8 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         boolean hasSubs = subscriberCount != null && !subscriberCount.isEmpty();
         if (!hasAvatar && !hasSubs) return;
         if (mAvatarView != null && hasAvatar) {
-            Glide.with(this).load(avatarUrl).circleCrop().into(mAvatarView);
+            int px = Math.round(64f * getResources().getDisplayMetrics().density);
+            Glide.with(this).load(avatarUrl).override(px, px).dontAnimate().circleCrop().into(mAvatarView);
         }
         if (mSubsHeaderView != null) {
             mSubsHeaderView.setText(hasSubs ? subscriberCount : "");

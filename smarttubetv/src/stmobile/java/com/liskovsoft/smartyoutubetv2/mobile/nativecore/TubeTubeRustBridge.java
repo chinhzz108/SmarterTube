@@ -623,6 +623,188 @@ public final class TubeTubeRustBridge {
         return nativeParseOfflinePlayerJson(utf8Json);
     }
 
+    // ---- v0.6.0 APIs: Unified Arena+TTFC, Avatar Negative-Cache, GitHub/Offline/Comment JSON, TTNS, Resident Search ----
+
+    /**
+     * Single-compress unified write: compresses `rawPayload` ONCE in Rust, stores the compressed
+     * slab in `SectionArena` (when `arenaKey` non-empty) AND writes the identical compressed bytes
+     * with TTFC header + CRC32 atomically to `ttfcPath` (when non-empty).
+     */
+    public static boolean sectionArenaPutAndSaveTtfc(String arenaKey,
+                                                     String ttfcPath,
+                                                     byte[] rawPayload,
+                                                     long fingerprint,
+                                                     long savedAtMs) {
+        if (rawPayload == null || rawPayload.length == 0) {
+            return false;
+        }
+        if (sNativeLoaded) {
+            return nativeSectionArenaPutAndSaveTtfc(
+                    arenaKey != null ? arenaKey : "",
+                    ttfcPath != null ? ttfcPath : "",
+                    rawPayload,
+                    fingerprint,
+                    savedAtMs);
+        }
+        if (arenaKey != null && !arenaKey.isEmpty()) {
+            sectionArenaPut(arenaKey, rawPayload, fingerprint, savedAtMs);
+        }
+        return true;
+    }
+
+    /**
+     * Reads & CRC32-verifies a `TTFC` file in Rust and directly populates `SectionArena` with the
+     * file's already-compressed bytes (zero re-compression!) when `arenaKey` is non-empty.
+     */
+    public static byte[] sectionArenaLoadFromTtfc(String arenaKey,
+                                                  String ttfcPath,
+                                                  long fingerprint,
+                                                  long[] outSavedAtMs) {
+        if (!sNativeLoaded || ttfcPath == null || ttfcPath.isEmpty()) {
+            return null;
+        }
+        return nativeSectionArenaLoadFromTtfc(
+                arenaKey != null ? arenaKey : "",
+                ttfcPath,
+                fingerprint,
+                outSavedAtMs);
+    }
+
+    /**
+     * Single-JNI avatar lookup: returns URL string on hit, {@code ""} (empty string) if known
+     * failed, or {@code null} on cache miss.
+     */
+    public static String avatarLookup(String key) {
+        if (!sNativeLoaded || key == null || key.isEmpty()) {
+            return null;
+        }
+        return nativeAvatarLookup(key);
+    }
+
+    /** Records a channel key in Rust's bounded 512-entry FNV-1a failed-avatar negative cache. */
+    public static void avatarMarkFailed(String key) {
+        if (sNativeLoaded && key != null && !key.isEmpty()) {
+            nativeAvatarMarkFailed(key);
+        }
+    }
+
+    /** Zero-DOM single-pass Rust streaming parser for GitHub `/releases` UTF-8 JSON bytes (`TTGH` v1). */
+    public static byte[] parseGithubReleasesJson(byte[] utf8Json) {
+        if (!sNativeLoaded || utf8Json == null || utf8Json.length == 0) {
+            return null;
+        }
+        return nativeParseGithubReleasesJson(utf8Json);
+    }
+
+    /** Zero-regex Rust Markdown -> `HtmlCompat` formatter for GitHub release "What's new" notes. */
+    public static String formatReleaseNotesHtml(String body) {
+        if (!sNativeLoaded || body == null || body.isEmpty()) {
+            return null;
+        }
+        return nativeFormatReleaseNotesHtml(body);
+    }
+
+    /** Zero-DOM streaming JSON string-field extractor directly over UTF-8 bytes (no UTF-16 copy). */
+    public static String extractJsonStringField(byte[] utf8Json, String key) {
+        if (!sNativeLoaded || utf8Json == null || utf8Json.length == 0 || key == null || key.isEmpty()) {
+            return null;
+        }
+        return nativeExtractJsonStringField(utf8Json, key);
+    }
+
+    /** Zero-DOM streaming extractor for InnerTube `{"error":{"message":"..."}}` error responses. */
+    public static String extractJsonErrorMessage(byte[] utf8Json) {
+        if (!sNativeLoaded || utf8Json == null || utf8Json.length == 0) {
+            return null;
+        }
+        return nativeExtractJsonErrorMessage(utf8Json);
+    }
+
+    /** Single native filesystem pass over offline downloads root (`TTOL` v1 binary summary). */
+    public static byte[] scanOfflineLibrary(String rootPath) {
+        if (!sNativeLoaded || rootPath == null || rootPath.isEmpty()) {
+            return null;
+        }
+        return nativeScanOfflineLibrary(rootPath);
+    }
+
+    /** Reads & zero-DOM parses `<videoId>/meta.json` directly in Rust (`TTSV` v1 binary record). */
+    public static byte[] readSavedVideoFile(String metaPath) {
+        if (!sNativeLoaded || metaPath == null || metaPath.isEmpty()) {
+            return null;
+        }
+        return nativeReadSavedVideoFile(metaPath);
+    }
+
+    /** Formats JSON from `TTSV` v1 record and writes atomically with fsync in Rust. */
+    public static boolean writeSavedVideoAtomic(String metaPath, byte[] flatRecord) {
+        if (!sNativeLoaded || metaPath == null || metaPath.isEmpty() || flatRecord == null) {
+            return false;
+        }
+        return nativeWriteSavedVideoAtomic(metaPath, flatRecord);
+    }
+
+    /** O(1) 22-byte header check whether a `TTFC` cache file holds >=1 record (zero decompression). */
+    public static boolean ttfcHasRecords(String path) {
+        if (!sNativeLoaded || path == null || path.isEmpty()) {
+            return false;
+        }
+        return nativeTtfcHasRecords(path);
+    }
+
+    /** Loads newline-delimited seen notification video IDs from compact `TTNS` binary vault. */
+    public static byte[] notifSeenLoad(String path) {
+        if (!sNativeLoaded || path == null || path.isEmpty()) {
+            return null;
+        }
+        return nativeNotifSeenLoad(path);
+    }
+
+    /** Deduplicates, caps, and atomically writes notification seen IDs to `TTNS` binary vault. */
+    public static boolean notifSeenSave(String path, byte[] freshest, byte[] older, int maxSeen) {
+        if (!sNativeLoaded || path == null || path.isEmpty()) {
+            return false;
+        }
+        return nativeNotifSeenSave(path, freshest, older, maxSeen);
+    }
+
+    /** Deletes the `TTNS` seen-ID vault file on account switch / reset. */
+    public static boolean notifSeenClear(String path) {
+        if (!sNativeLoaded || path == null || path.isEmpty()) {
+            return false;
+        }
+        return nativeNotifSeenClear(path);
+    }
+
+    /** Builds the pre-folded Settings search index in Rust off-heap native memory. */
+    public static boolean settingsIndexBuild(String[] titles,
+                                             String[] contexts,
+                                             String[] summaries,
+                                             String[] extras,
+                                             int[] dedupKeyIds,
+                                             int uniqueKeyCount) {
+        if (!sNativeLoaded || titles == null || dedupKeyIds == null || titles.length != dedupKeyIds.length) {
+            return false;
+        }
+        byte[] raw = packSettingsRaw(titles, contexts, summaries, extras);
+        return nativeSettingsIndexBuild(raw, dedupKeyIds, Math.max(1, uniqueKeyCount));
+    }
+
+    /** Queries the off-heap resident Settings index in ONE tiny JNI call (returns sorted indices). */
+    public static int[] settingsIndexQuery(String query, int maxResults) {
+        if (!sNativeLoaded || query == null || query.trim().isEmpty() || maxResults <= 0) {
+            return null;
+        }
+        return nativeSettingsIndexQuery(query, maxResults);
+    }
+
+    /** Frees Rust's off-heap resident Settings search index (call on Activity destroy / trim). */
+    public static void settingsIndexClear() {
+        if (sNativeLoaded) {
+            nativeSettingsIndexClear();
+        }
+    }
+
     // ---- Pure-Java baselines (host JVM fallback + head-to-head benchmark reference) ----
 
     static int[] filterDedupIndicesJava(String[] ids, boolean[] shorts, boolean hideShorts) {
@@ -661,7 +843,8 @@ public final class TubeTubeRustBridge {
             if (end <= start + schemeLen) {
                 continue;
             }
-            matches.add(new int[]{LINK_TYPE_URL, start, end, 0});
+            int ytVidOffset = findYtVideoIdOffsetJava(s, start, end);
+            matches.add(new int[]{LINK_TYPE_URL, start, end, ytVidOffset});
             for (int i = start; i < end; i++) taken[i] = true;
         }
 
@@ -707,6 +890,48 @@ public final class TubeTubeRustBridge {
             if (taken[i]) return true;
         }
         return false;
+    }
+
+    /** Pure-Java fallback matching Rust `extract_yt_video_id_offset_u16` for host JVM tests. */
+    static int findYtVideoIdOffsetJava(String s, int start, int end) {
+        int pos = start;
+        if (s.regionMatches(pos, "https://", 0, 8)) {
+            pos += 8;
+        } else if (s.regionMatches(pos, "http://", 0, 7)) {
+            pos += 7;
+        } else {
+            return 0;
+        }
+        if (s.regionMatches(pos, "www.", 0, 4)) {
+            pos += 4;
+        } else if (s.regionMatches(pos, "m.", 0, 2)) {
+            pos += 2;
+        }
+        int vidStart = -1;
+        if (s.regionMatches(pos, "youtu.be/", 0, 9)) {
+            vidStart = pos + 9;
+        } else if (s.regionMatches(pos, "youtube.com/watch?", 0, 18)) {
+            int q = pos + 18;
+            while (q < end) {
+                if (s.regionMatches(q, "v=", 0, 2)) {
+                    vidStart = q + 2;
+                    break;
+                }
+                int amp = s.indexOf('&', q);
+                if (amp < 0 || amp >= end) break;
+                q = amp + 1;
+            }
+        }
+        if (vidStart < 0 || vidStart + 11 > end) {
+            return 0;
+        }
+        for (int i = 0; i < 11; i++) {
+            char c = s.charAt(vidStart + i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-';
+            if (!ok) return 0;
+        }
+        return vidStart;
     }
 
     static byte[] packFeedBlobJava(long savedAtMs, byte[] payload) {
@@ -1282,4 +1507,22 @@ public final class TubeTubeRustBridge {
     private static native boolean nativeSaveTtfcFile(String path, long savedAtMs, byte[] payload);
     private static native byte[] nativeLoadTtfcFile(String path, long[] outSavedAtMs);
     private static native byte[] nativeParseOfflinePlayerJson(byte[] utf8Json);
+    private static native boolean nativeSectionArenaPutAndSaveTtfc(String arenaKey, String ttfcPath, byte[] rawPayload, long fingerprint, long savedAtMs);
+    private static native byte[] nativeSectionArenaLoadFromTtfc(String arenaKey, String ttfcPath, long fingerprint, long[] outSavedAtMs);
+    private static native String nativeAvatarLookup(String key);
+    private static native void nativeAvatarMarkFailed(String key);
+    private static native byte[] nativeParseGithubReleasesJson(byte[] utf8Json);
+    private static native String nativeFormatReleaseNotesHtml(String body);
+    private static native String nativeExtractJsonStringField(byte[] utf8Json, String key);
+    private static native String nativeExtractJsonErrorMessage(byte[] utf8Json);
+    private static native byte[] nativeScanOfflineLibrary(String rootPath);
+    private static native byte[] nativeReadSavedVideoFile(String metaPath);
+    private static native boolean nativeWriteSavedVideoAtomic(String metaPath, byte[] flatRecord);
+    private static native boolean nativeTtfcHasRecords(String path);
+    private static native byte[] nativeNotifSeenLoad(String path);
+    private static native boolean nativeNotifSeenSave(String path, byte[] freshest, byte[] older, int maxSeen);
+    private static native boolean nativeNotifSeenClear(String path);
+    private static native boolean nativeSettingsIndexBuild(byte[] rawPacked, int[] dedupKeyIds, int uniqueKeyCount);
+    private static native int[] nativeSettingsIndexQuery(String query, int maxResults);
+    private static native void nativeSettingsIndexClear();
 }

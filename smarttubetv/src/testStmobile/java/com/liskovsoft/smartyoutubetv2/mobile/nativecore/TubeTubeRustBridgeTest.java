@@ -230,4 +230,25 @@ public class TubeTubeRustBridgeTest {
                 TubeTubeRustBridge.feedFingerprintGroups(java.util.Collections.singletonList(g1)),
                 TubeTubeRustBridge.feedFingerprintGroups(java.util.Collections.singletonList(g2)));
     }
+
+    @Test
+    public void v06ZeroRegexVideoIdReleaseNotesAndYtLinkParity() {
+        // OfflineStore zero-regex ID check
+        assertTrue(com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineStore.isValidVideoId("dQw4w9WgXcQ"));
+        assertTrue(com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineStore.isValidVideoId("abc_DEF-123"));
+        assertTrue(!com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineStore.isValidVideoId(""));
+        assertTrue(!com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineStore.isValidVideoId("../escape"));
+
+        // TextLinks zero-regex YouTube video URL detection via scanRichLinks
+        java.util.List<String[]> links = com.liskovsoft.smartyoutubetv2.mobile.ui.base.TextLinks.youtubeVideoLinks(
+                "Xem https://youtu.be/dQw4w9WgXcQ. va https://m.youtube.com/watch?list=PL1&v=abcDEF123_-&t=10", 3);
+        assertEquals(2, links.size());
+        assertEquals("dQw4w9WgXcQ", links.get(0)[1]);
+        assertEquals("abcDEF123_-", links.get(1)[1]);
+
+        // ReleaseNotes zero-regex Markdown -> HTML
+        String html = com.liskovsoft.smartyoutubetv2.mobile.update.ReleaseNotes.whatsNewHtml(
+                "## What's new\n- **Rust v0.6** zero-DOM (#46, #47)\n  - `code` & [link](https://a.b) <ok>\n## Other\n- skip");
+        assertEquals("\u2022&nbsp;<b>Rust v0.6</b> zero-DOM<br>&nbsp;&nbsp;&nbsp;&nbsp;\u25E6&nbsp;code &amp; link &lt;ok&gt;", html);
+    }
 }

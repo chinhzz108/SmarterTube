@@ -201,6 +201,11 @@ public final class MobileCommentComposer {
         return sCachedAuthHeader;
     }
 
+    /** Clears cached createCommentParams under memory pressure / background trim. */
+    public static void trimMemory() {
+        sCreateParamsCache.clear();
+    }
+
     private static String resolveCreateCommentParams(String videoId, String authHeader, @Nullable String pageId) {
         String cached = sCreateParamsCache.get(videoId);
         if (!TextUtils.isEmpty(cached)) {
@@ -220,8 +225,10 @@ public final class MobileCommentComposer {
             try (Response resp = client.newCall(rb.build()).execute()) {
                 ResponseBody body = resp.body();
                 if (resp.isSuccessful() && body != null) {
-                    String raw = body.string();
-                    String extracted = extractJsonStringField(raw, "createCommentParams");
+                    byte[] rawBytes = body.bytes();
+                    String extracted = TubeTubeRustBridge.isNativeLoaded()
+                            ? TubeTubeRustBridge.extractJsonStringField(rawBytes, "createCommentParams")
+                            : extractJsonStringField(new String(rawBytes, java.nio.charset.Charset.forName("UTF-8")), "createCommentParams");
                     if (!TextUtils.isEmpty(extracted)) {
                         if (sCreateParamsCache.size() >= 128) {
                             sCreateParamsCache.clear();
@@ -262,10 +269,19 @@ public final class MobileCommentComposer {
         OkHttpClient client = OkHttpManager.instance().getClient();
         try (Response resp = client.newCall(rb.build()).execute()) {
             ResponseBody rbBody = resp.body();
-            String raw = rbBody != null ? rbBody.string() : "";
+            byte[] rawBytes = rbBody != null ? rbBody.bytes() : new byte[0];
             if (!resp.isSuccessful()) {
-                return new PostOutcome(false, resp.code(), null, parseServerError(raw));
+                return new PostOutcome(false, resp.code(), null, parseServerErrorBytes(rawBytes));
             }
+            if (TubeTubeRustBridge.isNativeLoaded()) {
+                String errMsg = TubeTubeRustBridge.extractJsonErrorMessage(rawBytes);
+                if (!TextUtils.isEmpty(errMsg) && containsAscii(rawBytes, "\"error\"") && containsAscii(rawBytes, "\"code\"")) {
+                    return new PostOutcome(false, resp.code(), null, errMsg);
+                }
+                String createdId = TubeTubeRustBridge.extractJsonStringField(rawBytes, "commentId");
+                return new PostOutcome(true, resp.code(), createdId, null);
+            }
+            String raw = new String(rawBytes, java.nio.charset.Charset.forName("UTF-8"));
             if (raw.contains("\"error\"") && raw.contains("\"code\"")) {
                 return new PostOutcome(false, resp.code(), null, parseServerError(raw));
             }
@@ -381,6 +397,35 @@ public final class MobileCommentComposer {
             }
         }
         return sb.toString();
+    }
+
+    private static String parseServerErrorBytes(byte[] rawBytes) {
+        if (rawBytes == null || rawBytes.length == 0) {
+            return null;
+        }
+        if (TubeTubeRustBridge.isNativeLoaded()) {
+            return TubeTubeRustBridge.extractJsonErrorMessage(rawBytes);
+        }
+        return parseServerError(new String(rawBytes, java.nio.charset.Charset.forName("UTF-8")));
+    }
+
+    private static boolean containsAscii(byte[] hay, String needle) {
+        int nLen = needle.length();
+        if (hay == null || hay.length < nLen) return false;
+        char first = needle.charAt(0);
+        for (int i = 0; i <= hay.length - nLen; i++) {
+            if ((hay[i] & 0xFF) == first) {
+                boolean match = true;
+                for (int j = 1; j < nLen; j++) {
+                    if ((hay[i + j] & 0xFF) != needle.charAt(j)) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) return true;
+            }
+        }
+        return false;
     }
 
     private static String parseServerError(String raw) {

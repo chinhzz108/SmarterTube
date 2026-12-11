@@ -1,6 +1,6 @@
 [package]
 name = "tubetube_core"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Native Rust acceleration & memory-efficiency core v0.5.0 for TubeTube (Kakashi Edition): off-heap LZ SectionArena & AvatarVault, zero-copy TTFC file I/O, zero-DOM streaming InnerTube /player JSON extractor, ARM64 NEON/SWAR text/link scanning, and flat-buffer Vietnamese fuzzy search."
 

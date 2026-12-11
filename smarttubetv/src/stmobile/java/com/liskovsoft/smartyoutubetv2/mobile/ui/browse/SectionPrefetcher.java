@@ -154,8 +154,12 @@ final class SectionPrefetcher {
                             }
                             if (!shelves.isEmpty()) {
                                 long fp = TubeTubeRustBridge.feedFingerprintGroups(shelves);
-                                mMemoryCache.putRows(accountTag, sectionId, shelves, fp, null, System.currentTimeMillis());
-                                RustFeedCache.saveShelvesAsync(mAppContext, "sec_" + sectionId + "_" + accountTag, shelves);
+                                // Single-compress unified write straight to Rust off-heap SectionArena + .ttfc
+                                // without polluting Java L1 heap with unvisited prefetched tabs.
+                                mMemoryCache.putRowsOffHeapAndDisk(
+                                        mAppContext, accountTag, sectionId,
+                                        "sec_" + sectionId + "_" + accountTag,
+                                        shelves, fp, System.currentTimeMillis());
                                 Log.i(TAG, "Prefetched ROW section=" + sectionId + " shelves=" + shelves.size());
                             }
                         }
@@ -182,8 +186,10 @@ final class SectionPrefetcher {
                                 List<Video> clean = TubeTubeRustBridge.filterAndDedupVideos(raw, mHideShorts);
                                 if (!clean.isEmpty()) {
                                     long fp = TubeTubeRustBridge.feedFingerprintVideos(clean);
-                                    mMemoryCache.putGrid(accountTag, sectionId, clean, fp, null, System.currentTimeMillis());
-                                    RustFeedCache.saveGridAsync(mAppContext, "sec_" + sectionId + "_" + accountTag, clean);
+                                    mMemoryCache.putGridOffHeapAndDisk(
+                                            mAppContext, accountTag, sectionId,
+                                            "sec_" + sectionId + "_" + accountTag,
+                                            clean, fp, System.currentTimeMillis());
                                     Log.i(TAG, "Prefetched GRID section=" + sectionId + " videos=" + clean.size());
                                 }
                             }

@@ -34,7 +34,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class SectionMemoryCache {
     static final long DEFAULT_TTL_MS = 4L * 60L * 1000L; // 4 minutes
     static final long HISTORY_TTL_MS = 45L * 1000L;      // 45 seconds (watch history updates often)
-    static final int MAX_HOT_JAVA_ENTRIES = 2;
+    // Keep at most 1 hot tab on Java ART Heap (active tab already lives in RecyclerView adapter;
+    // all other visited & prefetched tabs stay LZ-compressed off-heap in Rust's SectionArena).
+    static final int MAX_HOT_JAVA_ENTRIES = 1;
     private static final int MAX_TRACKED_KEYS = 16;
 
     private static final AtomicInteger sNextInstanceId = new AtomicInteger(1);
@@ -135,6 +137,40 @@ public final class SectionMemoryCache {
         long ttl = ttlForSection(sectionId);
         long age = nowMs - savedAtMs;
         return ttl > 0L && age >= 0L && age <= ttl;
+    }
+
+    /**
+     * Off-heap-only unified write for background {@link SectionPrefetcher} tabs: NEVER inserts
+     * unvisited tabs into Java L1 (`mHotEntries`), and compresses ONCE into both Rust's off-heap
+     * `SectionArena` and the `.ttfc` disk cache off the main thread.
+     */
+    void putRowsOffHeapAndDisk(android.content.Context context, String accountTag, int sectionId,
+                               String ttfcKey, List<VideoGroup> shelves, long fingerprint, long nowMs) {
+        if (context == null || shelves == null || shelves.isEmpty()) {
+            return;
+        }
+        String k = key(accountTag, sectionId);
+        synchronized (this) {
+            mIsRowByKey.put(k, Boolean.TRUE);
+            pruneTrackedMetadataIfNeeded();
+            mHotEntries.remove(k);
+        }
+        RustFeedCache.saveShelvesUnifiedAsync(context, arenaKey(k), ttfcKey, shelves, fingerprint, nowMs);
+    }
+
+    /** Off-heap-only unified write for background prefetched grid tabs (0 Java L1 retention). */
+    void putGridOffHeapAndDisk(android.content.Context context, String accountTag, int sectionId,
+                               String ttfcKey, List<Video> videos, long fingerprint, long nowMs) {
+        if (context == null || videos == null || videos.isEmpty()) {
+            return;
+        }
+        String k = key(accountTag, sectionId);
+        synchronized (this) {
+            mIsRowByKey.put(k, Boolean.FALSE);
+            pruneTrackedMetadataIfNeeded();
+            mHotEntries.remove(k);
+        }
+        RustFeedCache.saveGridUnifiedAsync(context, arenaKey(k), ttfcKey, videos, fingerprint, nowMs);
     }
 
     synchronized void putRows(String accountTag, int sectionId, List<VideoGroup> shelves,

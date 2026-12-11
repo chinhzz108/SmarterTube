@@ -19,6 +19,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.DecodeFormat;
 import com.bumptech.glide.load.engine.DiskCacheStrategy;
 import com.bumptech.glide.request.RequestOptions;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.SystemBarInsets;
@@ -53,9 +54,7 @@ public class MobileOfflineActivity extends AppCompatActivity {
         return t;
     });
     private final List<RowItem> mItems = new ArrayList<>();
-    private final RequestOptions mThumbOpts = new RequestOptions()
-            .diskCacheStrategy(DiskCacheStrategy.NONE)
-            .dontAnimate();
+    private RequestOptions mThumbOpts;
     private OfflineStore mStore;
     private RowAdapter mAdapter;
     private TextView mUsage;
@@ -70,6 +69,12 @@ public class MobileOfflineActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.mobile_offline_activity);
         SystemBarInsets.apply(this);
+        float d = getResources().getDisplayMetrics().density;
+        mThumbOpts = new RequestOptions()
+                .format(DecodeFormat.PREFER_RGB_565)
+                .override(Math.round(160f * d), Math.round(90f * d))
+                .diskCacheStrategy(DiskCacheStrategy.NONE)
+                .dontAnimate();
         mStore = OfflinePrefs.store(this);
 
         mUsage = findViewById(R.id.offline_usage);
@@ -118,17 +123,20 @@ public class MobileOfflineActivity extends AppCompatActivity {
         }
         mRefreshQueued = true;
         mIo.execute(() -> {
-            List<SavedVideo> fresh = mStore.list();
+            OfflineStore.LibrarySnapshot snap = mStore.scanLibrary();
+            List<SavedVideo> fresh = snap.items;
             List<RowItem> rows = new ArrayList<>(fresh.size());
             boolean hasActive = false;
-            for (SavedVideo v : fresh) {
-                long onDisk = mStore.bytesOnDisk(v.videoId);
-                rows.add(new RowItem(v, onDisk, mStore.thumbFile(v.videoId)));
+            for (int i = 0; i < fresh.size(); i++) {
+                SavedVideo v = fresh.get(i);
+                long onDisk = snap.bytesOnDisk[i];
+                File thumb = snap.hasThumb[i] ? mStore.thumbFile(v.videoId) : null;
+                rows.add(new RowItem(v, onDisk, thumb));
                 if (SavedVideo.QUEUED.equals(v.state) || SavedVideo.DOWNLOADING.equals(v.state)) {
                     hasActive = true;
                 }
             }
-            long used = mStore.totalUsedBytes();
+            long used = snap.totalUsedBytes;
             long free = OfflinePrefs.freeBytes(getApplicationContext());
             final boolean keepPolling = hasActive;
             mHandler.post(() -> {
@@ -233,7 +241,7 @@ public class MobileOfflineActivity extends AppCompatActivity {
             if (inFlight) h.progress.setProgress(OfflineDownloadPlan.percent(row.bytesOnDisk, v.totalBytes));
 
             if (!isFinishing() && !isDestroyed()) {
-                if (row.thumbFile != null && row.thumbFile.exists()) {
+                if (row.thumbFile != null) {
                     Glide.with(MobileOfflineActivity.this)
                             .load(row.thumbFile)
                             .apply(mThumbOpts)
@@ -249,6 +257,15 @@ public class MobileOfflineActivity extends AppCompatActivity {
                 confirmDelete(v);
                 return true;
             });
+        }
+
+        @Override
+        public void onViewRecycled(@NonNull Holder h) {
+            super.onViewRecycled(h);
+            if (!isFinishing() && !isDestroyed()) {
+                Glide.with(MobileOfflineActivity.this).clear(h.thumb);
+            }
+            h.thumb.setImageDrawable(null);
         }
 
         @Override

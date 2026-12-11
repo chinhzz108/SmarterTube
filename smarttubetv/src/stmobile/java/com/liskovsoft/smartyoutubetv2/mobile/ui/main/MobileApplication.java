@@ -10,6 +10,13 @@ import android.os.Handler;
 import android.os.Looper;
 
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.GlideBuilder;
+import com.bumptech.glide.load.DecodeFormat;
+import com.bumptech.glide.load.engine.bitmap_recycle.LruArrayPool;
+import com.bumptech.glide.load.engine.bitmap_recycle.LruBitmapPool;
+import com.bumptech.glide.load.engine.cache.LruResourceCache;
+import com.bumptech.glide.load.engine.cache.MemorySizeCalculator;
+import com.bumptech.glide.request.RequestOptions;
 
 import com.liskovsoft.smartyoutubetv2.common.app.views.AddDeviceView;
 import com.liskovsoft.smartyoutubetv2.common.app.views.AppDialogView;
@@ -41,6 +48,7 @@ import com.liskovsoft.smartyoutubetv2.mobile.ui.browse.SectionMemoryCache;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.channel.MobileChannelActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.channeluploads.MobileChannelUploadsActivity;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.dialogs.MobileAppDialogActivity;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.dialogs.MobileCommentComposer;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerTasks;
 import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 import com.liskovsoft.smartyoutubetv2.mobile.notifications.NotificationPollWorker;
@@ -92,6 +100,10 @@ public class MobileApplication extends MainApplication {
     };
 
     private static final long BACKGROUND_TRIM_DELAY_MS = 1_500L;
+    private static final long BACKGROUND_GC_DELAY_MS = 2_500L;
+    private static final int GLIDE_MAX_MEM_CACHE_BYTES = 10 * 1024 * 1024;
+    private static final int GLIDE_MAX_BITMAP_POOL_BYTES = 6 * 1024 * 1024;
+    private static final int GLIDE_ARRAY_POOL_BYTES = 1 * 1024 * 1024;
 
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private java.lang.ref.WeakReference<Activity> mForeground;
@@ -105,6 +117,17 @@ public class MobileApplication extends MainApplication {
         if (mStartedActivityCount <= 0 && !mBackgroundTrimmed) {
             mBackgroundTrimmed = true;
             performBackgroundMemoryTrim("all_activities_stopped", false);
+        }
+    };
+
+    /**
+     * Runs once after ExoPlayer's async {@code NO_VIDEO} track release + {@code DefaultAllocator.trim()}
+     * have returned freed 64 KB video chunks, encouraging Android 15 ART to {@code madvise(MADV_DONTNEED)}
+     * Large Object Space pages back to the kernel while TubeTube runs in background MP3 mode.
+     */
+    private final Runnable mBackgroundGcRunnable = () -> {
+        if (mStartedActivityCount <= 0) {
+            Runtime.getRuntime().gc();
         }
     };
 
@@ -126,6 +149,7 @@ public class MobileApplication extends MainApplication {
         // exceptions it deliberately swallows are never recorded as crashes.
         StatsReporter.installCrashHandler(this);
         super.onCreate();
+        configureCompactGlideMemory();
         TubeTubeRustBridge.logStartupStatus();
         // Re-enable HTTP keep-alive (MainApplication static block disables it for legacy TV boxes)
         // and apply phone-optimized networking BEFORE any OkHttp/YouTube client is built.
@@ -152,6 +176,7 @@ public class MobileApplication extends MainApplication {
                 mStartedActivityCount++;
                 mBackgroundTrimmed = false;
                 mMainHandler.removeCallbacks(mBackgroundTrimRunnable);
+                mMainHandler.removeCallbacks(mBackgroundGcRunnable);
             }
 
             @Override
@@ -284,19 +309,57 @@ public class MobileApplication extends MainApplication {
     }
 
     /**
-     * Upgrades default phone ExoPlayer buffer once based on device RAM:
-     * - >= 4 GB RAM phones: BUFFER_HIGHEST (100s forward preload + 50s back-buffer, safely bounded
-     *   by ExoPlayerInitializer at totalRam / 18 <= 196 MB) for deep YouTube-style preloading.
-     * - < 4 GB RAM phones: BUFFER_HIGH (50s forward preload + 50s back-buffer) to avoid OOM.
-     * Users who explicitly chose BUFFER_LOW or another custom tier keep their choice.
+     * Configures Glide's global in-memory caches BEFORE any screen calls {@code Glide.with()}
+     * (runs alongside upstream {@code GlideCachingModule}, which only sets disk cache).
+     * Caps decoded bitmap RAM at <=10 MB LruResourceCache + <=6 MB BitmapPool + 1 MB ArrayPool
+     * (down from ~35-65 MB defaults on 1080p/QHD phones) and defaults opaque bitmaps to RGB_565.
+     */
+    @android.annotation.SuppressLint("VisibleForTests")
+    @SuppressWarnings("VisibleForTests")
+    private void configureCompactGlideMemory() {
+        try {
+            MemorySizeCalculator calc = new MemorySizeCalculator.Builder(this)
+                    .setMemoryCacheScreens(0.75f)
+                    .setBitmapPoolScreens(0.5f)
+                    .setArrayPoolSize(GLIDE_ARRAY_POOL_BYTES)
+                    .build();
+            int memCacheBytes = Math.min(calc.getMemoryCacheSize(), GLIDE_MAX_MEM_CACHE_BYTES);
+            int bitmapPoolBytes = Math.min(calc.getBitmapPoolSize(), GLIDE_MAX_BITMAP_POOL_BYTES);
+            int arrayPoolBytes = Math.min(calc.getArrayPoolSizeInBytes(), GLIDE_ARRAY_POOL_BYTES);
+            GlideBuilder builder = new GlideBuilder()
+                    .setMemoryCache(new LruResourceCache(memCacheBytes))
+                    .setBitmapPool(new LruBitmapPool(bitmapPoolBytes))
+                    .setArrayPool(new LruArrayPool(arrayPoolBytes))
+                    .setDefaultRequestOptions(new RequestOptions()
+                            .format(DecodeFormat.PREFER_RGB_565)
+                            .dontAnimate());
+            Glide.init(this, builder);
+            android.util.Log.i("TubeTubeMemory", "Glide budget: memCache=" + (memCacheBytes / 1024)
+                    + "KB bitmapPool=" + (bitmapPoolBytes / 1024) + "KB arrayPool="
+                    + (arrayPoolBytes / 1024) + "KB default=RGB_565");
+        } catch (Throwable ignored) {
+            // Safe fallback to Glide defaults if already initialized in tests.
+        }
+    }
+
+    /**
+     * Tunes default phone ExoPlayer buffer once based on device RAM to maximize smoothness while
+     * preventing ExoPlayer's Java Heap Large-Object-Space bloat:
+     * - < 4 GB RAM phones: BUFFER_MEDIUM (30s forward, 0s back-buffer, targetBufferBytes=UNSET)
+     *   -> saves ~18-25 MB foreground 1080p60 Java Heap and drops cleanly to 3.45 MB in bg MP3.
+     * - >= 4 GB RAM phones: BUFFER_HIGH (50s forward + 50s back-buffer, targetBufferBytes=UNSET)
+     *   -> avoids upstream BUFFER_HIGHEST's fixed targetBufferBytesOverwrite bug that pinned up to
+     *   196 MB of video buffers permanently in DefaultAllocator during background MP3 playback!
+     * Users who explicitly chose BUFFER_LOW keep their choice.
      */
     private void upgradePhoneBufferSizeOnce() {
         SharedPreferences prefs = getSharedPreferences("mobile_player_prefs", MODE_PRIVATE);
-        if (!prefs.getBoolean("phone_buffer_tier_v2", false)) {
+        if (!prefs.getBoolean("phone_buffer_tier_v3", false)) {
             PlayerData playerData = PlayerData.instance(this);
             int cur = playerData.getVideoBufferType();
-            if (cur == PlayerData.BUFFER_MEDIUM || cur == PlayerData.BUFFER_HIGH) {
-                int target = hasAtLeast4GbRam() ? PlayerData.BUFFER_HIGHEST : PlayerData.BUFFER_HIGH;
+            if (cur == PlayerData.BUFFER_MEDIUM || cur == PlayerData.BUFFER_HIGH
+                    || cur == PlayerData.BUFFER_HIGHEST) {
+                int target = hasAtLeast4GbRam() ? PlayerData.BUFFER_HIGH : PlayerData.BUFFER_MEDIUM;
                 if (cur != target) {
                     playerData.setVideoBufferType(target);
                     playerData.persistNow();
@@ -305,6 +368,7 @@ public class MobileApplication extends MainApplication {
             prefs.edit()
                     .putBoolean("phone_buffer_high_v1", true)
                     .putBoolean("phone_buffer_tier_v2", true)
+                    .putBoolean("phone_buffer_tier_v3", true)
                     .apply();
         }
     }
@@ -353,24 +417,44 @@ public class MobileApplication extends MainApplication {
     private void performBackgroundMemoryTrim(String reason, boolean severePressure) {
         SectionMemoryCache.compactAllActiveToOffHeap();
         ChannelAvatarLoader.trimMemory();
+        MobileCommentComposer.trimMemory();
+        TubeTubeRustBridge.settingsIndexClear();
         try {
             // Release decoded thumbnail bitmaps from RAM immediately (Glide disk cache stays warm
             // so returning to TubeTube restores visible thumbnails in milliseconds).
             Glide.get(this).clearMemory();
         } catch (Throwable ignored) {
         }
-        if (severePressure) {
-            TubeTubeRustBridge.sectionArenaTrim(512 * 1024);
-            MobileCardAvatarPrefs.trimMemory(this, 300);
-        } else {
-            // Backgrounded cleanly: persist any dirty avatars to compact TTAV without shrinking.
-            MobileCardAvatarPrefs.trimMemory(this, 600);
+        try {
+            // Drop idle TLS 1.3 sockets & Conscrypt SSL buffers while backgrounded.
+            OkHttpManager.instance().getClient().connectionPool().evictAll();
+        } catch (Throwable ignored) {
+        }
+        // Release hidden WebPoToken Chromium WebView while preserving cached streamingPot/visitorData.
+        releaseIdlePoTokenWebView();
+        // Trim Rust off-heap arena (tabs remain safely persisted in .ttfc on disk).
+        TubeTubeRustBridge.sectionArenaTrim(severePressure ? 128 * 1024 : 256 * 1024);
+        MobileCardAvatarPrefs.trimMemory(this, severePressure ? 250 : 500);
+        if (mStartedActivityCount <= 0) {
+            mMainHandler.removeCallbacks(mBackgroundGcRunnable);
+            mMainHandler.postDelayed(mBackgroundGcRunnable, BACKGROUND_GC_DELAY_MS);
         }
         long[] arena = TubeTubeRustBridge.sectionArenaStats();
         long[] avatars = TubeTubeRustBridge.avatarStats();
         android.util.Log.i("TubeTubeMemory", "trim(" + reason
                 + ") rustArena=[entries=" + arena[0] + ", compB=" + arena[1] + ", rawB=" + arena[2]
                 + "] rustAvatars=[entries=" + avatars[0] + ", bytes=" + avatars[1] + "]");
+    }
+
+    /** Calls MediaServiceCore's WebPoTokenProvider.releaseInBackground() safely without modifying upstream. */
+    private static void releaseIdlePoTokenWebView() {
+        try {
+            Class<?> cls = Class.forName("com.liskovsoft.youtubeapi.app.potokennp2.WebPoTokenProvider");
+            Object instance = cls.getField("INSTANCE").get(null);
+            cls.getMethod("releaseInBackground").invoke(instance);
+        } catch (Throwable ignored) {
+            // Optional best-effort cleanup (not present on JVM host tests).
+        }
     }
 
     @Override

@@ -234,11 +234,11 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
                 .inflate(R.layout.mobile_shelf, parent, false);
         ViewHolder holder = new ViewHolder(view);
         LinearLayoutManager lm = new LinearLayoutManager(parent.getContext(), LinearLayoutManager.HORIZONTAL, false);
-        lm.setInitialPrefetchItemCount(4);
+        lm.setInitialPrefetchItemCount(3);
         holder.list.setHasFixedSize(true);
         holder.list.setLayoutManager(lm);
         holder.list.setRecycledViewPool(mPool);
-        holder.list.setItemViewCacheSize(4);
+        holder.list.setItemViewCacheSize(2);
         holder.list.setNestedScrollingEnabled(false);
         if (mScrollEnd != null) {
             holder.scrollEndListener = new HorizontalScrollEndListener(holder);

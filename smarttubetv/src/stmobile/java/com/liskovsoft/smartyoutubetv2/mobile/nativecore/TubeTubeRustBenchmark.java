@@ -56,6 +56,8 @@ public final class TubeTubeRustBenchmark {
         public final double arenaRoundtripUs;
         public final long arenaCompBytes;
         public final long arenaRawBytes;
+        public final double githubJsonRustUs;
+        public final double githubJsonJavaUs;
         public final long usedHeapKb;
         public final long allocatedBytesDelta;
         public final long gcCountDelta;
@@ -70,6 +72,7 @@ public final class TubeTubeRustBenchmark {
                int rawCacheBytes, int rustCacheBytes,
                double playerJsonRustUs, double playerJsonJavaUs,
                double arenaRoundtripUs, long arenaCompBytes, long arenaRawBytes,
+               double githubJsonRustUs, double githubJsonJavaUs,
                long usedHeapKb, long allocatedBytesDelta, long gcCountDelta) {
             this.rustActive = rustActive;
             this.rustVersion = rustVersion;
@@ -93,6 +96,8 @@ public final class TubeTubeRustBenchmark {
             this.arenaRoundtripUs = arenaRoundtripUs;
             this.arenaCompBytes = arenaCompBytes;
             this.arenaRawBytes = arenaRawBytes;
+            this.githubJsonRustUs = githubJsonRustUs;
+            this.githubJsonJavaUs = githubJsonJavaUs;
             this.usedHeapKb = usedHeapKb;
             this.allocatedBytesDelta = allocatedBytesDelta;
             this.gcCountDelta = gcCountDelta;
@@ -108,6 +113,7 @@ public final class TubeTubeRustBenchmark {
             double compression = rustCacheBytes > 0 ? (double) rawCacheBytes / rustCacheBytes : 1.0;
             double playerJsonSpeedup = playerJsonRustUs > 0 ? playerJsonJavaUs / playerJsonRustUs : 1.0;
             double arenaRatio = arenaCompBytes > 0 ? (double) arenaRawBytes / arenaCompBytes : 1.0;
+            double githubJsonSpeedup = githubJsonRustUs > 0 ? githubJsonJavaUs / githubJsonRustUs : 1.0;
             return String.format(Locale.US,
                     "Rust Core: %s (%s) — 9-sample median\n\n"
                             + "1) Rich-Text Batch Scan (500 comments, NEON/1 JNI):\n"
@@ -116,8 +122,8 @@ public final class TubeTubeRustBenchmark {
                             + "   Pack+Unpack v2: %.2f ms  |  TSV v1: %.2f ms  |  org.json: %.2f ms (%.2fx vs JSON)\n"
                             + "   Warm Decode Only: Binary v2 %.0f us  |  Legacy TSV %.0f us (%.2fx faster)\n"
                             + "   Disk footprint: %d B -> %d B (%.2fx smaller)\n\n"
-                            + "3) Vietnamese Fuzzy Search (180 items x 20 queries):\n"
-                            + "   Rust Flat Index: %.2f ms  |  Java Full Scan: %.2f ms  (%.2fx faster)\n\n"
+                            + "3) Resident Off-Heap Settings Search (180 x 20):\n"
+                            + "   Rust Off-Heap: %.2f ms  |  Java Full Scan: %.2f ms  (%.2fx faster)\n\n"
                             + "4) Flat-Buffer Feed Dedup + FNV-1a (500 videos x 10):\n"
                             + "   Rust Open-Addr: %.2f ms  |  Java HashSet: %.2f ms  (%.2fx)\n\n"
                             + "5) SWR Feed Fingerprint (144 videos x 50):\n"
@@ -126,6 +132,8 @@ public final class TubeTubeRustBenchmark {
                             + "   Rust Stream: %.0f us  |  org.json DOM: %.0f us  (%.2fx faster)\n\n"
                             + "7) Off-Heap SectionArena (144 videos off ART Heap):\n"
                             + "   Put+Get: %.0f us  |  %d B -> %d B (%.2fx smaller)\n\n"
+                            + "8) GitHub /releases JSON (~150 KB, Zero-DOM Rust):\n"
+                            + "   Rust Stream: %.0f us  |  org.json DOM: %.0f us  (%.2fx faster)\n\n"
                             + "JVM Heap Used: %.1f MB  |  Bench Alloc: %.2f MB (GC=%d)",
                     rustActive ? "ACTIVE" : "FALLBACK",
                     rustVersion,
@@ -138,6 +146,7 @@ public final class TubeTubeRustBenchmark {
                     fingerprintInlineUs, fingerprintBuilderUs, fpSpeedup,
                     playerJsonRustUs, playerJsonJavaUs, playerJsonSpeedup,
                     arenaRoundtripUs, arenaRawBytes, arenaCompBytes, arenaRatio,
+                    githubJsonRustUs, githubJsonJavaUs, githubJsonSpeedup,
                     usedHeapKb / 1024.0,
                     allocatedBytesDelta / (1024.0 * 1024.0),
                     gcCountDelta);
@@ -155,6 +164,7 @@ public final class TubeTubeRustBenchmark {
                             + "\"fpInlineUs\":%.1f,\"fpBuilderUs\":%.1f,"
                             + "\"playerJsonRustUs\":%.1f,\"playerJsonJavaUs\":%.1f,"
                             + "\"arenaRoundtripUs\":%.1f,\"arenaCompBytes\":%d,\"arenaRawBytes\":%d,"
+                            + "\"githubJsonRustUs\":%.1f,\"githubJsonJavaUs\":%.1f,"
                             + "\"usedHeapKb\":%d,\"allocBytes\":%d,\"gcCount\":%d}",
                     rustActive, rustVersion,
                     richBatchRustMs, richBatchJavaMs,
@@ -166,6 +176,7 @@ public final class TubeTubeRustBenchmark {
                     fingerprintInlineUs, fingerprintBuilderUs,
                     playerJsonRustUs, playerJsonJavaUs,
                     arenaRoundtripUs, arenaCompBytes, arenaRawBytes,
+                    githubJsonRustUs, githubJsonJavaUs,
                     usedHeapKb, allocatedBytesDelta, gcCountDelta);
         }
     }
@@ -298,16 +309,29 @@ public final class TubeTubeRustBenchmark {
             summaries[i] = "Tùy chỉnh hiển thị độ phân giải và bộ đệm mạng";
             extras[i] = "1080p60 4K HDR Subtitles Speed";
         }
-        final byte[] foldedIndex = TubeTubeRustBridge.buildFoldedSettingsIndex(titles, contexts, summaries, extras);
+        final int[] dedupIds = new int[items];
+        for (int i = 0; i < items; i++) dedupIds[i] = i;
+        final boolean residentReady = TubeTubeRustBridge.settingsIndexBuild(
+                titles, contexts, summaries, extras, dedupIds, items);
+        final byte[] foldedIndex = residentReady
+                ? null : TubeTubeRustBridge.buildFoldedSettingsIndex(titles, contexts, summaries, extras);
 
         double searchRustMs = medianNs(3, SAMPLES, () -> {
             int acc = 0;
             for (int q = 0; q < 20; q++) {
-                acc += TubeTubeRustBridge.scoreSettingsFlat(foldedIndex, "phu de subtitls").length;
+                if (residentReady) {
+                    int[] hits = TubeTubeRustBridge.settingsIndexQuery("phu de subtitls", 80);
+                    acc += hits != null ? hits.length : 0;
+                } else {
+                    acc += TubeTubeRustBridge.scoreSettingsFlat(foldedIndex, "phu de subtitls").length;
+                }
             }
             sinkBox[0] += acc;
             return acc;
         }) / 1_000_000.0;
+        if (residentReady) {
+            TubeTubeRustBridge.settingsIndexClear();
+        }
 
         double searchJavaMs = medianNs(2, SAMPLES, () -> {
             int acc = 0;
@@ -423,6 +447,34 @@ public final class TubeTubeRustBenchmark {
         long arenaRawBytes = arenaStats.length >= 3 ? arenaStats[2] : rawV2.length;
         TubeTubeRustBridge.sectionArenaInvalidate(benchArenaKey);
 
+        // ---- 8. v0.6.0 Zero-DOM GitHub /releases JSON (~150 KB) vs org.json DOM ----
+        final String sampleGithubJson = buildSampleGithubReleasesJson();
+        final byte[] sampleGithubBytes = sampleGithubJson.getBytes(UTF_8);
+        double githubJsonRustUs = medianNs(3, SAMPLES, () -> {
+            byte[] flat = TubeTubeRustBridge.parseGithubReleasesJson(sampleGithubBytes);
+            int len = flat != null ? flat.length : 0;
+            sinkBox[0] += len;
+            return len;
+        }) / 1_000.0;
+
+        double githubJsonJavaUs = medianNs(3, SAMPLES, () -> {
+            int acc = 0;
+            try {
+                JSONArray arr = new JSONArray(sampleGithubJson);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o != null) {
+                        acc += o.optString("tag_name", "").length();
+                        JSONArray assets = o.optJSONArray("assets");
+                        if (assets != null) acc += assets.length();
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            sinkBox[0] += acc;
+            return acc;
+        }) / 1_000.0;
+
         Runtime rt = Runtime.getRuntime();
         long usedHeapKb = (rt.totalMemory() - rt.freeMemory()) / 1024L;
         long allocDelta = Math.max(0L, readAllocBytes() - allocStart);
@@ -440,6 +492,7 @@ public final class TubeTubeRustBenchmark {
                 rawV2.length, blobV2.length,
                 playerJsonRustUs, playerJsonJavaUs,
                 arenaRoundtripUs, arenaCompBytes, arenaRawBytes,
+                githubJsonRustUs, githubJsonJavaUs,
                 usedHeapKb, allocDelta, gcDelta
         );
         Log.i(TAG, "sink=" + sinkBox[0] + "\n" + report.formatSummary());
@@ -474,6 +527,33 @@ public final class TubeTubeRustBenchmark {
                     .append("\",\"mimeType\":\"video/webm; codecs=\\\"vp9\\\"\",\"bitrate\":3500000,\"width\":1920,\"height\":1080}");
         }
         sb.append("]}}");
+        return sb.toString();
+    }
+
+    private static String buildSampleGithubReleasesJson() {
+        StringBuilder sb = new StringBuilder(160 * 1024);
+        sb.append('[');
+        for (int i = 0; i < 30; i++) {
+            if (i > 0) sb.append(',');
+            sb.append("{\"id\":").append(100000 + i)
+                    .append(",\"author\":{\"login\":\"chinhzz108\",\"id\":12345,\"avatar_url\":\"https://avatars.githubusercontent.com/u/12345\",\"type\":\"User\",\"site_admin\":false}")
+                    .append(",\"tag_name\":\"v1.0.").append(i).append("+st32.93\"")
+                    .append(",\"prerelease\":false,\"draft\":false")
+                    .append(",\"html_url\":\"https://github.com/chinhzz108/SmarterTube/releases/tag/v1.0.").append(i).append("+st32.93\"")
+                    .append(",\"body\":\"## What's new\\n- **Rust v0.6** zero-DOM parser (#46)\\n- Lower RAM footprint on Android 15\\n\"")
+                    .append(",\"reactions\":{\"url\":\"https://api.github.com/r\",\"total_count\":5,\"+1\":5}")
+                    .append(",\"assets\":[");
+            for (int a = 0; a < 5; a++) {
+                if (a > 0) sb.append(',');
+                sb.append("{\"id\":").append(200000 + i * 10 + a)
+                        .append(",\"uploader\":{\"login\":\"github-actions\",\"id\":41898282,\"node_id\":\"MDM6Qm90\"}")
+                        .append(",\"name\":\"TubeTube-v1.0.").append(i).append("-st32.93-arm64-v8a-").append(a).append(".apk\"")
+                        .append(",\"content_type\":\"application/vnd.android.package-archive\",\"size\":27900000,\"download_count\":123")
+                        .append(",\"browser_download_url\":\"https://github.com/chinhzz108/SmarterTube/releases/download/v1.0.").append(i).append("/app").append(a).append(".apk\"}");
+            }
+            sb.append("]}");
+        }
+        sb.append(']');
         return sb.toString();
     }
 

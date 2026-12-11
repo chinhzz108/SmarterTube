@@ -72,6 +72,32 @@ public final class MobileCardAvatarPrefs {
         return prefs(context).getString(URL_PREFIX + channelId, null);
     }
 
+    /**
+     * Single-JNI lookup against Rust off-heap AvatarStore + negative-cache ring:
+     * returns URL on hit, {@code ""} if previously failed, or {@code null} on miss.
+     */
+    public static String lookupUrl(Context context, String channelId) {
+        if (context == null || channelId == null || channelId.isEmpty()) {
+            return null;
+        }
+        if (TubeTubeRustBridge.isNativeLoaded()) {
+            ensureVaultLoaded(context);
+            return TubeTubeRustBridge.avatarLookup(channelId);
+        }
+        return prefs(context).getString(URL_PREFIX + channelId, null);
+    }
+
+    /** Marks a channel key as failed in Rust's bounded 512-entry native FNV-1a negative cache. */
+    public static void markFailed(Context context, String channelId) {
+        if (context == null || channelId == null || channelId.isEmpty()) {
+            return;
+        }
+        if (TubeTubeRustBridge.isNativeLoaded()) {
+            ensureVaultLoaded(context);
+            TubeTubeRustBridge.avatarMarkFailed(channelId);
+        }
+    }
+
     public static void putUrl(Context context, String channelId, String url) {
         if (context == null || channelId == null || channelId.isEmpty() || url == null || url.isEmpty()) {
             return;

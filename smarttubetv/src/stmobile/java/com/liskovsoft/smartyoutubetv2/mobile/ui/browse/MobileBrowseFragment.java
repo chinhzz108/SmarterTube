@@ -215,13 +215,13 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         mGridCardWidth = screenWidth / mGridSpan;
         mShelfCardWidth = screenWidth * getResources().getInteger(R.integer.mobile_shelf_card_percent) / 100;
 
-        mShelfCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_VIDEO, 24);
-        mShelfCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_SHORT, 12);
-        mShelfOuterPool.setMaxRecycledViews(0, 10);
-        mGridCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_VIDEO, 24);
-        mGridCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_SHORT, 12);
-        mGridCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_PLAYLIST, 8);
-        mContentList.setItemViewCacheSize(10);
+        mShelfCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_VIDEO, 10);
+        mShelfCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_SHORT, 6);
+        mShelfOuterPool.setMaxRecycledViews(0, 5);
+        mGridCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_VIDEO, 12);
+        mGridCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_SHORT, 6);
+        mGridCardPool.setMaxRecycledViews(VideoCardAdapter.STYLE_PLAYLIST, 4);
+        mContentList.setItemViewCacheSize(3);
 
         setupKakashiBottomNav(view);
 
@@ -254,6 +254,14 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     }
 
     @Override
+    public void onStart() {
+        super.onStart();
+        if (mContentList != null) {
+            mContentList.setItemViewCacheSize(3);
+        }
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
         // Returning from the video player adds a new watch entry: let History re-fetch cleanly
@@ -271,6 +279,20 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (mPresenter != null) {
             mPresenter.onViewPaused();
         }
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        // Flush offscreen RecyclerView caches & recycled pools when hidden behind the player or
+        // launcher so offscreen ImageView holders trigger onViewRecycled -> Glide.clear().
+        if (mContentList != null) {
+            mContentList.setItemViewCacheSize(0);
+        }
+        mShelfCardPool.clear();
+        mShelfOuterPool.clear();
+        mGridCardPool.clear();
+        mSettingsPool.clear();
     }
 
     @Override
@@ -364,8 +386,11 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         Account current = MediaServiceManager.instance().getSelectedAccount();
         if (current != null && current.getAvatarImageUrl() != null) {
             ImageViewCompat.setImageTintList(mAccountView, null);
+            int avatarPx = Math.round(32f * getResources().getDisplayMetrics().density);
             Glide.with(this)
                     .load(current.getAvatarImageUrl())
+                    .override(avatarPx, avatarPx)
+                    .dontAnimate()
                     .placeholder(R.drawable.browse_title_account)
                     .circleCrop()
                     .into(mAccountView);
@@ -1322,9 +1347,11 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         }
         List<VideoGroup> snap = new ArrayList<>(mLiveShelvesForCache);
         long fp = TubeTubeRustBridge.feedFingerprintGroups(snap);
-        mMemoryCache.putRows(targetAcct, targetSection, snap, fp, null, System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        mMemoryCache.putRows(targetAcct, targetSection, snap, fp, null, now);
         if (isCacheableRowSection(targetSection)) {
-            RustFeedCache.saveShelvesAsync(getContext(), cacheKeyForSection(targetSection, targetAcct), snap);
+            RustFeedCache.saveShelvesUnifiedAsync(
+                    getContext(), null, cacheKeyForSection(targetSection, targetAcct), snap, fp, now);
         }
     };
 
@@ -1337,8 +1364,11 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 || !isCacheableGridSection(targetSection)) {
             return;
         }
-        RustFeedCache.saveGridAsync(getContext(), cacheKeyForSection(targetSection, targetAcct),
-                new ArrayList<>(mLiveGridForCache));
+        List<Video> snap = mLiveGridForCache;
+        mLiveGridForCache = null; // Release duplicate reference immediately after handing off.
+        RustFeedCache.saveGridUnifiedAsync(
+                getContext(), null, cacheKeyForSection(targetSection, targetAcct),
+                snap, 0L, System.currentTimeMillis());
     };
 
     private void stopSwipeRefresh() {

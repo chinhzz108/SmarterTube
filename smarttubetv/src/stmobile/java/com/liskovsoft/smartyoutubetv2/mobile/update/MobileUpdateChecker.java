@@ -7,12 +7,14 @@ import androidx.annotation.Nullable;
 
 import com.liskovsoft.sharedutils.helpers.DeviceHelpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
+import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 import com.liskovsoft.smartyoutubetv2.mobile.update.SmarterTubeVersion.Channel;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -45,6 +47,7 @@ import okhttp3.Response;
  */
 public final class MobileUpdateChecker {
     private static final String TAG = MobileUpdateChecker.class.getSimpleName();
+    private static final Charset UTF_8 = Charset.forName("UTF-8");
 
     public enum Status {
         /** Current build is the newest visible release. */
@@ -133,8 +136,8 @@ public final class MobileUpdateChecker {
         new Thread(() -> {
             Result result;
             try {
-                String json = fetch(releasesApiUrl);
-                List<ReleaseInfo> releases = parseReleases(json);
+                byte[] jsonBytes = fetchBytes(releasesApiUrl);
+                List<ReleaseInfo> releases = parseReleases(jsonBytes);
                 result = selectFrom(releases, currentVersionName, deviceAbi, channel);
             } catch (Exception e) {
                 Log.e(TAG, "Update check failed: %s", e.getMessage());
@@ -216,11 +219,36 @@ public final class MobileUpdateChecker {
                 bestVersion.getUpstreamBase(), assetUrl, bestRelease.htmlUrl, bestRelease.body, installed);
     }
 
+    /**
+     * Parses the GitHub {@code /releases} JSON array directly from UTF-8 bytes via Rust's
+     * zero-DOM streaming scanner (avoids 1.5-3.5 MB `org.json` DOM garbage on cold launch),
+     * falling back to `org.json` on host JVM unit tests.
+     */
+    public static List<ReleaseInfo> parseReleases(byte[] utf8Json) {
+        if (utf8Json == null || utf8Json.length == 0) {
+            return new ArrayList<>();
+        }
+        if (TubeTubeRustBridge.isNativeLoaded()) {
+            byte[] flat = TubeTubeRustBridge.parseGithubReleasesJson(utf8Json);
+            if (flat != null) {
+                List<ReleaseInfo> decoded = decodeGithubReleasesFlat(flat);
+                if (decoded != null) {
+                    return decoded;
+                }
+            }
+            return new ArrayList<>();
+        }
+        return parseReleases(new String(utf8Json, UTF_8));
+    }
+
     /** Parses the GitHub {@code /releases} JSON array. Tolerates malformed entries (skips them). */
     public static List<ReleaseInfo> parseReleases(String json) {
         List<ReleaseInfo> out = new ArrayList<>();
         if (json == null) {
             return out;
+        }
+        if (TubeTubeRustBridge.isNativeLoaded()) {
+            return parseReleases(json.getBytes(UTF_8));
         }
         try {
             JSONArray arr = new JSONArray(json);
@@ -259,6 +287,80 @@ public final class MobileUpdateChecker {
         return out;
     }
 
+    @Nullable
+    private static List<ReleaseInfo> decodeGithubReleasesFlat(byte[] flat) {
+        if (flat == null || flat.length < 9
+                || flat[0] != 'T' || flat[1] != 'T' || flat[2] != 'G' || flat[3] != 'H' || flat[4] != 1) {
+            return null;
+        }
+        int[] pos = new int[]{5};
+        int count = readIntLE(flat, pos);
+        if (count < 0 || count > 200) {
+            return null;
+        }
+        List<ReleaseInfo> out = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            if (pos[0] >= flat.length) return null;
+            boolean prerelease = flat[pos[0]++] != 0;
+            String tag = readStr16(flat, pos);
+            String htmlUrl = readOptStr16(flat, pos);
+            String body = readOptStr32(flat, pos);
+            int assetCount = readUShortLE(flat, pos);
+            if (tag == null || assetCount < 0) return null;
+            List<Asset> assets = new ArrayList<>(assetCount);
+            for (int j = 0; j < assetCount; j++) {
+                String name = readStr16(flat, pos);
+                String url = readStr16(flat, pos);
+                if (name == null || url == null) return null;
+                assets.add(new Asset(name, url));
+            }
+            out.add(new ReleaseInfo(tag, prerelease, htmlUrl, assets, body));
+        }
+        return out;
+    }
+
+    private static int readUShortLE(byte[] b, int[] pos) {
+        int p = pos[0];
+        if (p + 2 > b.length) return -1;
+        pos[0] = p + 2;
+        return (b[p] & 0xFF) | ((b[p + 1] & 0xFF) << 8);
+    }
+
+    private static int readIntLE(byte[] b, int[] pos) {
+        int p = pos[0];
+        if (p + 4 > b.length) return -1;
+        pos[0] = p + 4;
+        return (b[p] & 0xFF) | ((b[p + 1] & 0xFF) << 8)
+                | ((b[p + 2] & 0xFF) << 16) | ((b[p + 3] & 0xFF) << 24);
+    }
+
+    @Nullable
+    private static String readStr16(byte[] b, int[] pos) {
+        int len = readUShortLE(b, pos);
+        if (len < 0 || pos[0] + len > b.length) return null;
+        String s = new String(b, pos[0], len, UTF_8);
+        pos[0] += len;
+        return s;
+    }
+
+    @Nullable
+    private static String readOptStr16(byte[] b, int[] pos) {
+        if (pos[0] >= b.length) return null;
+        if (b[pos[0]++] == 0) return null;
+        return readStr16(b, pos);
+    }
+
+    @Nullable
+    private static String readOptStr32(byte[] b, int[] pos) {
+        if (pos[0] >= b.length) return null;
+        if (b[pos[0]++] == 0) return null;
+        int len = readIntLE(b, pos);
+        if (len < 0 || pos[0] + len > b.length) return null;
+        String s = new String(b, pos[0], len, UTF_8);
+        pos[0] += len;
+        return s;
+    }
+
     /** Current build's release channel, defaulting to BETA while the app is pre-1.0. */
     public static Channel channelOf(String versionName) {
         SmarterTubeVersion v = SmarterTubeVersion.parse(versionName);
@@ -292,7 +394,7 @@ public final class MobileUpdateChecker {
                 .build();
     }
 
-    private static String fetch(String url) throws Exception {
+    private static byte[] fetchBytes(String url) throws Exception {
         if (!UpdateInstallPolicy.isTrustedGithubUrl(url)) {
             throw new IllegalArgumentException("Untrusted update endpoint: " + url);
         }
@@ -307,7 +409,7 @@ public final class MobileUpdateChecker {
             if (!response.isSuccessful() || response.body() == null) {
                 throw new IllegalStateException("HTTP " + response.code() + " for " + url);
             }
-            return response.body().string();
+            return response.body().bytes();
         }
     }
 }

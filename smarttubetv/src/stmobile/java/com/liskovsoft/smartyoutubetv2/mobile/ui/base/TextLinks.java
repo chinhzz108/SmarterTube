@@ -18,8 +18,6 @@ import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Makes URLs, #hashtags and m:ss timestamps in a description / comment tappable, without
@@ -37,18 +35,99 @@ public final class TextLinks {
     private TextLinks() {
     }
 
-    private static final Pattern YT_VIDEO = Pattern.compile(
-            "https?://(?:www\\.|m\\.)?(?:youtube\\.com/watch\\?(?:[^\\s<>\"]*?&)?v=|youtu\\.be/)([A-Za-z0-9_-]{11})[^\\s<>\"]*");
+    /** Result of a single-pass Rust NEON description scan (spans + hashtags + YouTube video links). */
+    public static final class DescriptionEntities {
+        public final SpannableString linkified;
+        public final String hashtags;
+        public final java.util.List<String[]> youtubeLinks;
 
-    /** Distinct YouTube video links in the text as {url, videoId}, at most {@code max}. */
+        DescriptionEntities(SpannableString linkified, String hashtags, java.util.List<String[]> youtubeLinks) {
+            this.linkified = linkified;
+            this.hashtags = hashtags;
+            this.youtubeLinks = youtubeLinks;
+        }
+    }
+
+    /**
+     * Single-pass Rust NEON scanner producing clickable spans, up to {@code maxTags} distinct
+     * hashtags, and up to {@code maxYtLinks} distinct YouTube video links from ONE scan (replaces
+     * 3 separate description scans and eliminates static regex {@code YT_VIDEO}).
+     */
+    public static DescriptionEntities extractAll(Context context, CharSequence text,
+                                                 TimestampHandler timestamps,
+                                                 int maxTags, int maxYtLinks) {
+        String s = text != null ? text.toString() : "";
+        java.util.List<String[]> ytLinks = new java.util.ArrayList<>();
+        if (s.isEmpty()) {
+            return new DescriptionEntities(new SpannableString(""), null, ytLinks);
+        }
+        int[] matches = TubeTubeRustBridge.scanRichLinks(s, timestamps != null);
+        if (matches.length == 0) {
+            return new DescriptionEntities(new SpannableString(s), null, ytLinks);
+        }
+        CharSequence built = applyMatches(context, s, matches, 0, matches.length, 4, timestamps);
+        SpannableString spanned = built instanceof SpannableString ? (SpannableString) built : new SpannableString(built);
+
+        StringBuilder tagSb = new StringBuilder();
+        Set<String> seenTags = new HashSet<>();
+        int tagCount = 0;
+        int len = s.length();
+        for (int i = 0; i + 3 < matches.length; i += 4) {
+            int type = matches[i];
+            int start = matches[i + 1];
+            int end = matches[i + 2];
+            int extra = matches[i + 3];
+            if (start < 0 || end <= start || end > len) {
+                continue;
+            }
+            if (type == TubeTubeRustBridge.LINK_TYPE_HASHTAG && tagCount < maxTags) {
+                String tag = s.substring(start, end);
+                if (seenTags.add(tag)) {
+                    if (tagSb.length() > 0) tagSb.append(' ');
+                    tagSb.append(tag);
+                    tagCount++;
+                }
+            } else if (type == TubeTubeRustBridge.LINK_TYPE_URL && extra > 0
+                    && extra + 11 <= len && ytLinks.size() < maxYtLinks) {
+                String id = s.substring(extra, extra + 11);
+                boolean dup = false;
+                for (String[] r : ytLinks) {
+                    if (r[1].equals(id)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    ytLinks.add(new String[]{s.substring(start, end), id});
+                }
+            }
+        }
+        return new DescriptionEntities(spanned, tagSb.length() > 0 ? tagSb.toString() : null, ytLinks);
+    }
+
+    /** Distinct YouTube video links in the text as {url, videoId}, at most {@code max} (zero-regex Rust NEON). */
     public static java.util.List<String[]> youtubeVideoLinks(CharSequence text, int max) {
         java.util.List<String[]> result = new java.util.ArrayList<>();
-        if (text == null) {
+        if (text == null || max <= 0) {
             return result;
         }
-        Matcher m = YT_VIDEO.matcher(text);
-        while (result.size() < max && m.find()) {
-            String id = m.group(1);
+        String s = text.toString();
+        if (s.indexOf("youtu") < 0) {
+            return result;
+        }
+        int[] matches = TubeTubeRustBridge.scanRichLinks(s, false);
+        int len = s.length();
+        for (int i = 0; i + 3 < matches.length && result.size() < max; i += 4) {
+            if (matches[i] != TubeTubeRustBridge.LINK_TYPE_URL) {
+                continue;
+            }
+            int start = matches[i + 1];
+            int end = matches[i + 2];
+            int vidOff = matches[i + 3];
+            if (vidOff <= 0 || vidOff + 11 > len || start < 0 || end <= start || end > len) {
+                continue;
+            }
+            String id = s.substring(vidOff, vidOff + 11);
             boolean dup = false;
             for (String[] r : result) {
                 if (r[1].equals(id)) {
@@ -57,11 +136,7 @@ public final class TextLinks {
                 }
             }
             if (!dup) {
-                String url = m.group();
-                while (url.length() > 1 && ".,;:!?)]}'".indexOf(url.charAt(url.length() - 1)) >= 0) {
-                    url = url.substring(0, url.length() - 1);
-                }
-                result.add(new String[]{url, id});
+                result.add(new String[]{s.substring(start, end), id});
             }
         }
         return result;
@@ -118,6 +193,15 @@ public final class TextLinks {
         }
         CharSequence built = applyMatches(context, s, matches, 0, matches.length, 4, timestamps);
         return built instanceof SpannableString ? (SpannableString) built : new SpannableString(built);
+    }
+
+    /** Linkifies a single string from pre-scanned 4-int matches (eliminates duplicate Rust scan). */
+    public static CharSequence linkifyMatches(Context context, String text, int[] matches,
+                                              TimestampHandler timestamps) {
+        if (text == null || text.isEmpty() || matches == null || matches.length == 0) {
+            return text != null ? text : "";
+        }
+        return applyMatches(context, text, matches, 0, matches.length, 4, timestamps);
     }
 
     /**

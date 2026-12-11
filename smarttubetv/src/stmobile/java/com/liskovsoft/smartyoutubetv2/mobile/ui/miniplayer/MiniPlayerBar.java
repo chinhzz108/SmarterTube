@@ -358,7 +358,13 @@ public final class MiniPlayerBar {
         }
         if (url != null && !url.equals(mPosterUrl)) {
             mPosterUrl = url;
-            Glide.with(mActivity).load(url).centerCrop().into(mPoster);
+            float d = mActivity.getResources().getDisplayMetrics().density;
+            Glide.with(mActivity).load(url)
+                    .format(com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565)
+                    .override(Math.round(72f * d), Math.round(44f * d))
+                    .dontAnimate()
+                    .centerCrop()
+                    .into(mPoster);
         }
     }
 
@@ -379,6 +385,12 @@ public final class MiniPlayerBar {
         MiniPlayerState.setMinimised(false);
         mVisible = false;
         mRoot.setVisibility(View.GONE);
+        mPosterUrl = null;
+        if (!mActivity.isFinishing()
+                && (android.os.Build.VERSION.SDK_INT < 17 || !mActivity.isDestroyed())) {
+            Glide.with(mActivity).clear(mPoster);
+        }
+        mPoster.setImageDrawable(null);
         if (view != null) {
             view.blockEngine(false);
             view.finishReally();

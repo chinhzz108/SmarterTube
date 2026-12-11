@@ -57,24 +57,23 @@ public final class ChannelAvatarLoader {
         return precomputedAuthor != null && !precomputedAuthor.isEmpty() ? "a:" + precomputedAuthor : null;
     }
 
-    /** Real channel id resolved for a key, or null. */
+    /** Real channel id resolved for a key, or null (stored off-heap in Rust AvatarStore). */
     String channelIdFor(Context context, String key) {
         if (!key.startsWith("a:")) {
             return key;
         }
-        String id = mChannelIds.get(key);
-        return id != null ? id : MobileCardAvatarPrefs.getUrl(context, "id_" + key);
+        return MobileCardAvatarPrefs.getUrl(context, "id_" + key);
     }
 
     private static final int MAX_CONCURRENT = 2;
-    private static final int MAX_FAILED_CACHE = 500;
+    private static final int HOT_VIEWPORT_CACHE_SIZE = 32;
     private static final long START_DELAY_MS = 300;
     private static final ChannelAvatarLoader INSTANCE = new ChannelAvatarLoader();
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
-    private final LruCache<String, String> mUrls = new LruCache<>(500);
-    private final LruCache<String, String> mChannelIds = new LruCache<>(500);
-    private final Set<String> mFailed = new HashSet<>();
+    // Tiny visible-viewport L1 (32 entries) so 120fps RecyclerView binds skip JNI; full 600-entry
+    // URL vault, channelId map, and 512-entry failed-key ring live off-heap in Rust AvatarStore.
+    private final LruCache<String, String> mUrls = new LruCache<>(HOT_VIEWPORT_CACHE_SIZE);
     private final Map<String, List<Callback>> mWaiting = new HashMap<>();
     private final ArrayDeque<Video> mQueue = new ArrayDeque<>();
     private final Set<String> mRunning = new HashSet<>();
@@ -84,16 +83,14 @@ public final class ChannelAvatarLoader {
         return INSTANCE;
     }
 
-    /** Clears Java LruCache maps under memory pressure; Rust off-heap AvatarStore retains URLs. */
+    /** Clears Java viewport LruCache under memory pressure; Rust off-heap AvatarStore retains URLs. */
     public static void trimMemory() {
         INSTANCE.mUrls.evictAll();
-        INSTANCE.mChannelIds.evictAll();
-        INSTANCE.mFailed.clear();
     }
 
     private ChannelAvatarLoader() {}
 
-    /** Cached url, or null (also checks the persisted map). */
+    /** Cached url, or null (checks tiny viewport L1 then Rust off-heap AvatarStore). */
     String peek(Context context, String channelId) {
         String url = mUrls.get(channelId);
         if (url == null) {
@@ -108,12 +105,21 @@ public final class ChannelAvatarLoader {
     /** Ask for a channel's avatar; {@code cb} is called on the main thread if/when it resolves. */
     void request(Context context, Video video, Callback cb) {
         String channelId = keyOf(video);
-        if (channelId == null || video.videoId == null || mFailed.contains(channelId)) {
+        if (channelId == null || video.videoId == null) {
             return;
         }
-        String cached = peek(context, channelId);
+        String cached = mUrls.get(channelId);
         if (cached != null) {
             cb.onAvatar(channelId, cached);
+            return;
+        }
+        String nativeRes = MobileCardAvatarPrefs.lookupUrl(context, channelId);
+        if (nativeRes != null) {
+            if (!nativeRes.isEmpty()) {
+                mUrls.put(channelId, nativeRes);
+                cb.onAvatar(channelId, nativeRes);
+            }
+            // Empty string sentinel = known failed in Rust off-heap negative cache -> skip refetch.
             return;
         }
         List<Callback> list = mWaiting.get(channelId);
@@ -174,7 +180,6 @@ public final class ChannelAvatarLoader {
                     (MediaItemMetadata metadata) -> {
                         mActions.remove(holder[0]);
                         if (metadata != null && metadata.getChannelId() != null && channelId.startsWith("a:")) {
-                            mChannelIds.put(channelId, metadata.getChannelId());
                             MobileCardAvatarPrefs.putUrl(context, "id_" + channelId, metadata.getChannelId());
                         }
                         finish(context, channelId, metadata != null ? metadata.getAuthorImageUrl() : null);
@@ -191,10 +196,7 @@ public final class ChannelAvatarLoader {
         mRunning.remove(channelId);
         List<Callback> list = mWaiting.remove(channelId);
         if (url == null || url.isEmpty()) {
-            if (mFailed.size() >= MAX_FAILED_CACHE) {
-                mFailed.clear();
-            }
-            mFailed.add(channelId);
+            MobileCardAvatarPrefs.markFailed(context, channelId);
         } else {
             mUrls.put(channelId, url);
             MobileCardAvatarPrefs.putUrl(context, channelId, url);

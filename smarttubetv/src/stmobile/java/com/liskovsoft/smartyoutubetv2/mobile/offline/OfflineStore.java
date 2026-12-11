@@ -1,5 +1,7 @@
 package com.liskovsoft.smartyoutubetv2.mobile.offline;
 
+import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -40,9 +42,39 @@ public final class OfflineStore {
     public File audioPartFile(String videoId) { return new File(dir(videoId), AUDIO_PART); }
     public File thumbFile(String videoId) { return new File(dir(videoId), THUMB); }
 
-    /** True when {@code videoId} matches the safe folder-name pattern. */
+    /** Snapshot returned by a single native Rust filesystem pass over the offline root. */
+    public static final class LibrarySnapshot {
+        public final List<SavedVideo> items;
+        public final long[] bytesOnDisk;
+        public final boolean[] hasThumb;
+        public final long totalUsedBytes;
+
+        public LibrarySnapshot(List<SavedVideo> items, long[] bytesOnDisk, boolean[] hasThumb, long totalUsedBytes) {
+            this.items = items;
+            this.bytesOnDisk = bytesOnDisk;
+            this.hasThumb = hasThumb;
+            this.totalUsedBytes = totalUsedBytes;
+        }
+    }
+
+    /** True when {@code videoId} matches the safe folder-name pattern (zero-regex ASCII loop). */
     public static boolean isValidVideoId(String videoId) {
-        return videoId != null && videoId.matches("[A-Za-z0-9_-]{1,40}");
+        if (videoId == null) {
+            return false;
+        }
+        int len = videoId.length();
+        if (len == 0 || len > 40) {
+            return false;
+        }
+        for (int i = 0; i < len; i++) {
+            char c = videoId.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Video ids are 11 chars of [A-Za-z0-9_-]; reject anything that could escape the folder. */
@@ -56,6 +88,16 @@ public final class OfflineStore {
     public SavedVideo get(String videoId) {
         synchronized (IO_LOCK) {
             File meta = new File(dir(videoId), META);
+            if (TubeTubeRustBridge.isNativeLoaded()) {
+                byte[] flat = TubeTubeRustBridge.readSavedVideoFile(meta.getAbsolutePath());
+                if (flat != null) {
+                    SavedVideo decoded = decodeSingleRecord(flat);
+                    if (decoded != null) {
+                        return decoded;
+                    }
+                }
+                return null;
+            }
             if (!meta.exists()) return null;
             try {
                 return SavedVideo.fromJson(new String(readAll(meta), UTF8));
@@ -107,6 +149,13 @@ public final class OfflineStore {
 
     private void writeMetaLocked(SavedVideo v) throws IOException {
         File dir = dir(v.videoId);
+        File meta = new File(dir, META);
+        if (TubeTubeRustBridge.isNativeLoaded()) {
+            byte[] flat = encodeSingleRecord(v);
+            if (TubeTubeRustBridge.writeSavedVideoAtomic(meta.getAbsolutePath(), flat)) {
+                return;
+            }
+        }
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("mkdirs " + dir);
         File tmp = File.createTempFile("meta.", ".tmp", dir);
         try {
@@ -121,7 +170,6 @@ public final class OfflineStore {
             } finally {
                 out.close();
             }
-            File meta = new File(dir, META);
             if (!tmp.renameTo(meta)) {
                 //noinspection ResultOfMethodCallIgnored
                 meta.delete();
@@ -132,6 +180,33 @@ public final class OfflineStore {
                 //noinspection ResultOfMethodCallIgnored
                 tmp.delete();
             }
+        }
+    }
+
+    /**
+     * Single-pass native Rust scan of the offline library: reads & zero-DOM parses every
+     * {@code meta.json}, stats all media/thumb files, sums total disk usage, and sorts newest first
+     * in ONE JNI call (eliminating per-second polling GC & double directory walks).
+     */
+    public LibrarySnapshot scanLibrary() {
+        synchronized (IO_LOCK) {
+            if (TubeTubeRustBridge.isNativeLoaded()) {
+                byte[] flat = TubeTubeRustBridge.scanOfflineLibrary(mRoot.getAbsolutePath());
+                LibrarySnapshot decoded = decodeLibrarySnapshot(flat);
+                if (decoded != null) {
+                    return decoded;
+                }
+            }
+            List<SavedVideo> list = list();
+            long[] onDisk = new long[list.size()];
+            boolean[] thumbs = new boolean[list.size()];
+            for (int i = 0; i < list.size(); i++) {
+                String id = list.get(i).videoId;
+                onDisk[i] = bytesOnDisk(id);
+                File tf = thumbFile(id);
+                thumbs[i] = tf.exists() && tf.length() > 0;
+            }
+            return new LibrarySnapshot(list, onDisk, thumbs, totalUsedBytes());
         }
     }
 
@@ -219,5 +294,145 @@ public final class OfflineStore {
         } finally {
             in.close();
         }
+    }
+
+    // ---- Compact TTSV / TTOL binary codecs shared with rust/tubetube_core/src/offline_store.rs ----
+
+    private static byte[] encodeSingleRecord(SavedVideo v) {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(192);
+        bos.write('T'); bos.write('T'); bos.write('S'); bos.write('V');
+        bos.write(1);
+        writeOptStr16(bos, v.videoId);
+        writeOptStr16(bos, v.title);
+        writeOptStr16(bos, v.author);
+        writeLongLE(bos, v.durationSec);
+        writeOptStr16(bos, v.state != null ? v.state : SavedVideo.QUEUED);
+        writeOptStr16(bos, v.reason);
+        writeLongLE(bos, v.totalBytes);
+        writeIntLE(bos, v.itag);
+        writeIntLE(bos, v.maxHeight);
+        writeLongLE(bos, v.videoBytes);
+        writeIntLE(bos, v.audioItag);
+        writeLongLE(bos, v.audioBytes);
+        writeOptStr16(bos, v.qualityLabel);
+        writeLongLE(bos, v.createdAt);
+        writeLongLE(bos, v.positionMs);
+        return bos.toByteArray();
+    }
+
+    private static SavedVideo decodeSingleRecord(byte[] b) {
+        if (b == null || b.length < 5
+                || b[0] != 'T' || b[1] != 'T' || b[2] != 'S' || b[3] != 'V' || b[4] != 1) {
+            return null;
+        }
+        int[] pos = new int[]{5};
+        return readRecFlat(b, pos);
+    }
+
+    private static LibrarySnapshot decodeLibrarySnapshot(byte[] b) {
+        if (b == null || b.length < 17
+                || b[0] != 'T' || b[1] != 'T' || b[2] != 'O' || b[3] != 'L' || b[4] != 1) {
+            return null;
+        }
+        int[] pos = new int[]{5};
+        long totalUsed = readLongLE(b, pos);
+        int count = readIntLE(b, pos);
+        if (count < 0 || count > 10_000) {
+            return null;
+        }
+        List<SavedVideo> items = new ArrayList<>(count);
+        long[] bytesOnDisk = new long[count];
+        boolean[] hasThumb = new boolean[count];
+        for (int i = 0; i < count; i++) {
+            SavedVideo rec = readRecFlat(b, pos);
+            if (rec == null || pos[0] + 9 > b.length) {
+                return null;
+            }
+            bytesOnDisk[i] = readLongLE(b, pos);
+            hasThumb[i] = b[pos[0]++] != 0;
+            items.add(rec);
+        }
+        return new LibrarySnapshot(items, bytesOnDisk, hasThumb, totalUsed);
+    }
+
+    private static SavedVideo readRecFlat(byte[] b, int[] pos) {
+        String videoId = readOptStr16(b, pos);
+        if (videoId == null || videoId.isEmpty()) return null;
+        SavedVideo v = new SavedVideo();
+        v.videoId = videoId;
+        v.title = readOptStr16(b, pos);
+        v.author = readOptStr16(b, pos);
+        if (pos[0] + 8 > b.length) return null;
+        v.durationSec = readLongLE(b, pos);
+        String st = readOptStr16(b, pos);
+        v.state = st != null ? st : SavedVideo.QUEUED;
+        v.reason = readOptStr16(b, pos);
+        if (pos[0] + 32 > b.length) return null;
+        v.totalBytes = readLongLE(b, pos);
+        v.itag = readIntLE(b, pos);
+        v.maxHeight = readIntLE(b, pos);
+        v.videoBytes = readLongLE(b, pos);
+        v.audioItag = readIntLE(b, pos);
+        v.audioBytes = readLongLE(b, pos);
+        v.qualityLabel = readOptStr16(b, pos);
+        if (pos[0] + 16 > b.length) return null;
+        v.createdAt = readLongLE(b, pos);
+        v.positionMs = readLongLE(b, pos);
+        return v;
+    }
+
+    private static void writeOptStr16(ByteArrayOutputStream out, String s) {
+        if (s == null) {
+            out.write(0);
+            return;
+        }
+        out.write(1);
+        byte[] bytes = s.getBytes(UTF8);
+        int len = Math.min(bytes.length, 0xFFFF);
+        out.write(len & 0xFF);
+        out.write((len >>> 8) & 0xFF);
+        out.write(bytes, 0, len);
+    }
+
+    private static String readOptStr16(byte[] b, int[] pos) {
+        if (pos[0] >= b.length) return null;
+        if (b[pos[0]++] == 0) return null;
+        if (pos[0] + 2 > b.length) return null;
+        int len = (b[pos[0]] & 0xFF) | ((b[pos[0] + 1] & 0xFF) << 8);
+        pos[0] += 2;
+        if (pos[0] + len > b.length) return null;
+        String s = new String(b, pos[0], len, UTF8);
+        pos[0] += len;
+        return s;
+    }
+
+    private static void writeIntLE(ByteArrayOutputStream out, int v) {
+        out.write(v & 0xFF);
+        out.write((v >>> 8) & 0xFF);
+        out.write((v >>> 16) & 0xFF);
+        out.write((v >>> 24) & 0xFF);
+    }
+
+    private static void writeLongLE(ByteArrayOutputStream out, long v) {
+        for (int i = 0; i < 8; i++) {
+            out.write((int) ((v >>> (i * 8)) & 0xFF));
+        }
+    }
+
+    private static int readIntLE(byte[] b, int[] pos) {
+        int p = pos[0];
+        pos[0] = p + 4;
+        return (b[p] & 0xFF) | ((b[p + 1] & 0xFF) << 8)
+                | ((b[p + 2] & 0xFF) << 16) | ((b[p + 3] & 0xFF) << 24);
+    }
+
+    private static long readLongLE(byte[] b, int[] pos) {
+        int p = pos[0];
+        pos[0] = p + 8;
+        long v = 0L;
+        for (int i = 0; i < 8; i++) {
+            v |= ((long) (b[p + i] & 0xFF)) << (i * 8);
+        }
+        return v;
     }
 }

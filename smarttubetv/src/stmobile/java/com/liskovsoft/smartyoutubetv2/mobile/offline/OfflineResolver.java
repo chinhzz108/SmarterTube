@@ -56,7 +56,7 @@ public final class OfflineResolver {
             if (!response.isSuccessful() || response.body() == null) {
                 throw new IOException("player HTTP " + response.code());
             }
-            return OfflinePlayerResponse.parse(response.body().string());
+            return OfflinePlayerResponse.parse(response.body().bytes());
         } catch (org.json.JSONException e) {
             throw new IOException("bad player response", e);
         } finally {

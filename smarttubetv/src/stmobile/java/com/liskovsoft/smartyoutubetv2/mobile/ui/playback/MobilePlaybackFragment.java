@@ -375,6 +375,13 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mAdaptiveQuality.onQualityModeChanged(autoMode);
     }
 
+    // Cached single-pass Rust NEON description scan result to avoid scanning 3x per metadata load.
+    private String mLastDescKey;
+    private String mLastDescHashtagsAll;
+    private java.util.List<String[]> mLastDescYtLinks = java.util.Collections.emptyList();
+    // Detached TextureView held while in background audio-only mode to free 3x1080p GPU GraphicBuffers (~16-24 MB).
+    private View mDetachedTextureView;
+
     private void enterBackgroundAudioOnly(String reason) {
         if (mBackgroundAudioOnly || !isEngineInitialized()) {
             return;
@@ -401,8 +408,47 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mBackgroundAudioOnly = true;
         // Strictly in-memory: never writes NO_VIDEO to PlayerData.
         super.setFormat(FormatItem.NO_VIDEO);
+        detachTextureViewForBackground();
+        trimBackgroundPlaybackViews();
         android.util.Log.i("TubeTubeBgAudio", "ENTER audio-only (" + reason + ") saved="
                 + VideoQualitySelector.shortLabel(mDeferredVideoFormat));
+    }
+
+    /** Detaches TextureView on background MP3 so Android destroys its SurfaceTexture & GPU buffers. */
+    private void detachTextureViewForBackground() {
+        if (isInPIPMode() || mDetachedTextureView != null) {
+            return;
+        }
+        View sv = getSurfaceView();
+        if (sv instanceof android.view.TextureView && sv.getParent() instanceof ViewGroup) {
+            ((ViewGroup) sv.getParent()).removeView(sv);
+            mDetachedTextureView = sv;
+        }
+    }
+
+    /** Re-attaches detached TextureView at index 0 so TextureViewWrapper auto-recreates its Surface. */
+    private void reattachTextureViewIfNeeded() {
+        View sv = mDetachedTextureView;
+        if (sv == null) {
+            return;
+        }
+        mDetachedTextureView = null;
+        View root = getView();
+        if (root != null && sv.getParent() == null) {
+            View surfaceRoot = root.findViewById(R.id.surface_root);
+            if (surfaceRoot instanceof ViewGroup) {
+                ((ViewGroup) surfaceRoot).addView(sv, 0);
+            }
+        }
+    }
+
+    /** Releases offscreen RecyclerView caches & full-screen posters while hidden in background MP3. */
+    private void trimBackgroundPlaybackViews() {
+        hideShortsPosters();
+        if (mUpNextList != null) {
+            mUpNextList.setItemViewCacheSize(0);
+            mUpNextList.getRecycledViewPool().clear();
+        }
     }
 
     void exitBackgroundAudioOnlyIfVisible(String reason) {
@@ -421,6 +467,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             return;
         }
         mBackgroundAudioOnly = false;
+        reattachTextureViewIfNeeded();
+        if (mUpNextList != null) {
+            mUpNextList.setItemViewCacheSize(2);
+        }
         if (!isEngineInitialized()) {
             mPendingVideoRestoreFormat = null;
             return;
@@ -579,6 +629,12 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         mSwipeEnabled = MobilePlayerStylePrefs.isSwipeGesturesEnabled(requireContext());
         mHoldSpeedEnabled = MobilePlayerStylePrefs.isHoldSpeedEnabled(requireContext());
         ensureSurfaceLayoutSyncAttached();
+        if (!mBackgroundAudioOnly) {
+            reattachTextureViewIfNeeded();
+            if (mUpNextList != null) {
+                mUpNextList.setItemViewCacheSize(2);
+            }
+        }
         applyMobileLayout();
         syncSurfaceLayout();
         ensureVideoSurfaceVisible();
@@ -748,6 +804,8 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     @Override
     public void onDestroyView() {
+        reattachTextureViewIfNeeded();
+        hideShortsPosters();
         mAdaptiveQuality.stop();
         mChromeHandler.removeCallbacksAndMessages(null);
         disposeAllMetadataActions();
@@ -1205,8 +1263,15 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
         mTitleView.setText(video.getTitleFull() != null ? video.getTitleFull() : "");
         if (mModernChrome != null) mModernChrome.bindVideo(video);
-        mDescriptionView.setText(TextLinks.linkify(ctx, video.description,
-                ms -> setPositionMs(ms)));
+        String descKey = video.videoId + "|" + (video.description != null ? video.description.hashCode() : 0);
+        if (!descKey.equals(mLastDescKey)) {
+            mLastDescKey = descKey;
+            TextLinks.DescriptionEntities entities = TextLinks.extractAll(
+                    ctx, video.description, ms -> setPositionMs(ms), 3, 3);
+            mDescriptionView.setText(entities.linkified);
+            mLastDescHashtagsAll = entities.hashtags;
+            mLastDescYtLinks = entities.youtubeLinks;
+        }
         mExpandView.setVisibility(TextUtils.isEmpty(video.description) ? View.GONE : View.VISIBLE);
         refreshInfoLine(video);
         updateBellButton(video);
@@ -1275,14 +1340,17 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                     }
                     String url = metadata != null ? metadata.getAuthorImageUrl() : null;
                     if (url == null || url.isEmpty()) return;
+                    int avatarPx = Math.round(40f * getResources().getDisplayMetrics().density);
                     if (mPortraitAvatarView != null) {
-                        Glide.with(MobilePlaybackFragment.this).load(url).circleCrop()
+                        Glide.with(MobilePlaybackFragment.this).load(url)
+                                .override(avatarPx, avatarPx).dontAnimate().circleCrop()
                                 .into(mPortraitAvatarView);
                         mPortraitAvatarView.setVisibility(View.VISIBLE);
                     }
                     if (mShortsChannelBtn != null) {
                         // The Shorts rail channel button doubles as the channel avatar.
-                        Glide.with(MobilePlaybackFragment.this).load(url).circleCrop()
+                        Glide.with(MobilePlaybackFragment.this).load(url)
+                                .override(avatarPx, avatarPx).dontAnimate().circleCrop()
                                 .into(mShortsChannelBtn);
                     }
                 },
@@ -1483,8 +1551,13 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             if (!TextUtils.isEmpty(mUploadDate)) age = mUploadDate;
         }
 
+        String tagsPart = mLastDescHashtagsAll;
+        if (!expanded && tagsPart != null) {
+            int sp = tagsPart.indexOf(' ');
+            if (sp > 0) tagsPart = tagsPart.substring(0, sp);
+        }
         StringBuilder sb = new StringBuilder();
-        for (String part : new String[]{views, age, TextLinks.hashtags(video.description, expanded ? 3 : 1)}) {
+        for (String part : new String[]{views, age, tagsPart}) {
             if (!TextUtils.isEmpty(part)) {
                 if (sb.length() > 0) sb.append("   ");
                 sb.append(part);
@@ -1517,7 +1590,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (itemService == null) {
             return;
         }
-        for (String[] link : TextLinks.youtubeVideoLinks(video.description, 3)) {
+        java.util.List<String[]> ytLinks = key.equals(mLastDescKey)
+                ? mLastDescYtLinks : TextLinks.youtubeVideoLinks(video.description, 3);
+        for (String[] link : ytLinks) {
             if (TextUtils.equals(link[1], video.videoId)) {
                 continue; // link to the video being watched
             }
@@ -1542,8 +1617,12 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                         if (!TextUtils.isEmpty(md.getAuthor())) sub.append(" \u2022 ").append(md.getAuthor());
                         if (!TextUtils.isEmpty(age)) sub.append(" \u2022 ").append(age);
                         ((TextView) card.findViewById(R.id.link_card_sub)).setText(sub);
+                        float ld = getResources().getDisplayMetrics().density;
                         Glide.with(MobilePlaybackFragment.this)
                                 .load("https://i.ytimg.com/vi/" + id + "/mqdefault.jpg")
+                                .format(com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565)
+                                .override(Math.round(112f * ld), Math.round(63f * ld))
+                                .dontAnimate()
                                 .into((ImageView) card.findViewById(R.id.link_card_thumb));
                         card.setOnClickListener(v -> {
                             Context c = getContext();
@@ -1620,7 +1699,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             return;
         }
 
-        mSuggestionGroups.add(group);
+        // Modern player mode never shows Leanback suggestion rows (only chapters are queried via
+        // mSuggestionGroups), so avoid duplicating 50-100+ Up Next Video objects in ART Heap.
+        if (!mStyle.isModern() || group.isChapters()) {
+            mSuggestionGroups.add(group);
+        }
 
         // Chapters get their own labelled strip at the top of the list (tap = seek).
         if (group.isChapters()) {
@@ -2703,8 +2786,12 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     @Override
     public void loadStoryboard() {
+        // Modern style uses mModernChrome's StoryboardManager exclusively; skip duplicate TV manager.
+        if (mStyle.isModern() && mModernChrome != null) {
+            mModernChrome.loadStoryboard(getVideo(), getDurationMs());
+            return;
+        }
         super.loadStoryboard();
-        // Storyboard frames for the Modern seek bar's scrub preview.
         if (mModernChrome != null) mModernChrome.loadStoryboard(getVideo(), getDurationMs());
     }
 
@@ -3099,7 +3186,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 if (emailView != null)
                     emailView.setText(account.getEmail() != null ? account.getEmail() : "");
                 if (avatarView != null && account.getAvatarImageUrl() != null) {
-                    Glide.with(this).load(account.getAvatarImageUrl()).circleCrop().into(avatarView);
+                    int px = Math.round(48f * getResources().getDisplayMetrics().density);
+                    Glide.with(this).load(account.getAvatarImageUrl())
+                            .override(px, px).dontAnimate().circleCrop().into(avatarView);
                 }
             }
         } catch (Exception ignored) {}
@@ -3365,22 +3454,31 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             poster.animate().cancel();
             poster.setAlpha(1f);
             poster.setVisibility(View.VISIBLE);
-            Glide.with(this).load(url).into(poster);
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            Glide.with(this).load(url)
+                    .format(com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565)
+                    .override(Math.max(360, dm.widthPixels / 2), Math.max(640, dm.heightPixels / 2))
+                    .dontAnimate()
+                    .into(poster);
         } else {
-            poster.setVisibility(View.INVISIBLE);
-            poster.setImageDrawable(null);
+            clearPosterImage(poster);
         }
     }
 
+    private void clearPosterImage(ImageView poster) {
+        if (poster == null) return;
+        poster.setVisibility(View.INVISIBLE);
+        Activity host = getActivity();
+        if (isAdded() && host != null && !host.isFinishing()
+                && (VERSION.SDK_INT < 17 || !host.isDestroyed())) {
+            Glide.with(this).clear(poster);
+        }
+        poster.setImageDrawable(null);
+    }
+
     private void hideShortsPosters() {
-        if (mShortsNextPoster != null) {
-            mShortsNextPoster.setVisibility(View.INVISIBLE);
-            mShortsNextPoster.setImageDrawable(null);
-        }
-        if (mShortsPrevPoster != null) {
-            mShortsPrevPoster.setVisibility(View.INVISIBLE);
-            mShortsPrevPoster.setImageDrawable(null);
-        }
+        clearPosterImage(mShortsNextPoster);
+        clearPosterImage(mShortsPrevPoster);
     }
 
     /** On finger release, commit to next/prev using distance + fling velocity physics, or spring back. */
@@ -3517,8 +3615,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (poster == null || poster.getVisibility() != View.VISIBLE) return;
         poster.animate().cancel();
         poster.animate().alpha(0f).setDuration(150).withEndAction(() -> {
-            poster.setVisibility(View.INVISIBLE);
-            poster.setImageDrawable(null);
+            clearPosterImage(poster);
             poster.setAlpha(1f);
         }).start();
     }

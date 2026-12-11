@@ -204,7 +204,12 @@ public class CastRemoteActivity extends AppCompatActivity implements CastControl
         }
         if (videoId != null && !videoId.equals(mPosterId)) {
             mPosterId = videoId;
-            Glide.with(this).load("https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg").into(mPoster);
+            float d = getResources().getDisplayMetrics().density;
+            Glide.with(this).load("https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg")
+                    .format(com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565)
+                    .override(Math.round(320f * d), Math.round(180f * d))
+                    .dontAnimate()
+                    .into(mPoster);
         }
         renderPosition();
     }

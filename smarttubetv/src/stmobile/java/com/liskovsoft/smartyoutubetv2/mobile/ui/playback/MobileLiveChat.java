@@ -323,7 +323,9 @@ final class MobileLiveChat {
             sb.append(": ").append(m.text);
             holder.text.setText(sb);
             if (m.photoUrl != null && !m.photoUrl.isEmpty() && isContextAlive(holder.avatar.getContext())) {
-                Glide.with(holder.avatar.getContext()).load(m.photoUrl).circleCrop().into(holder.avatar);
+                int px = Math.round(24f * holder.avatar.getResources().getDisplayMetrics().density);
+                Glide.with(holder.avatar.getContext()).load(m.photoUrl)
+                        .override(px, px).dontAnimate().circleCrop().into(holder.avatar);
             } else {
                 holder.avatar.setImageDrawable(null);
             }

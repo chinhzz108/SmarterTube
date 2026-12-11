@@ -501,8 +501,11 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
         if (mComposerAvatar != null) {
             if (account != null && !TextUtils.isEmpty(account.getAvatarImageUrl())) {
                 ImageViewCompat.setImageTintList(mComposerAvatar, null);
+                int px = Math.round(32f * getResources().getDisplayMetrics().density);
                 Glide.with(this)
                         .load(account.getAvatarImageUrl())
+                        .override(px, px)
+                        .dontAnimate()
                         .placeholder(R.drawable.browse_title_account)
                         .circleCrop()
                         .into(mComposerAvatar);

@@ -146,6 +146,88 @@ public final class RustFeedCache {
         return out;
     }
 
+    /**
+     * Single-compress unified async save: encodes Binary v2 ONCE off the UI thread, then calls
+     * Rust's `sectionArenaPutAndSaveTtfc` to compress ONCE into both Rust's off-heap `SectionArena`
+     * and the atomic `.ttfc` disk cache file (zero double-encode, zero double-LZ, zero main-thread jank).
+     */
+    public static void saveShelvesUnifiedAsync(@NonNull Context context,
+                                               @Nullable String arenaKey,
+                                               @Nullable String ttfcKey,
+                                               @NonNull List<VideoGroup> groups,
+                                               long fingerprint,
+                                               long savedAtMs) {
+        final Context app = context.getApplicationContext();
+        final List<ShelfSnap> snapshot = captureShelvesSnapshot(groups);
+        if (snapshot.isEmpty()) {
+            return;
+        }
+        sIo.execute(() -> {
+            try {
+                byte[] payload = encodeShelvesSnapshotV2(snapshot);
+                if (payload.length == 0) return;
+                String ttfcPath = (ttfcKey != null && !ttfcKey.isEmpty())
+                        ? cacheFile(app, ttfcKey).getAbsolutePath() : "";
+                if (!TubeTubeRustBridge.sectionArenaPutAndSaveTtfc(
+                        arenaKey != null ? arenaKey : "", ttfcPath, payload, fingerprint, savedAtMs)) {
+                    if (!ttfcPath.isEmpty()) {
+                        byte[] blob = TubeTubeRustBridge.packFeedBlob(savedAtMs, payload);
+                        writeFileAtomic(new File(ttfcPath), blob);
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "saveShelvesUnified failed (" + ttfcKey + "): " + e.getMessage());
+            }
+        });
+    }
+
+    /** Single-compress unified async save for grid sections (Subscriptions, History, Music, etc.). */
+    public static void saveGridUnifiedAsync(@NonNull Context context,
+                                            @Nullable String arenaKey,
+                                            @Nullable String ttfcKey,
+                                            @NonNull List<Video> videos,
+                                            long fingerprint,
+                                            long savedAtMs) {
+        final Context app = context.getApplicationContext();
+        final List<VideoSnap> snapshot = captureFlatSnapshot(videos, null);
+        if (snapshot.isEmpty()) {
+            return;
+        }
+        sIo.execute(() -> {
+            try {
+                byte[] payload = encodeFlatSnapshotV2(snapshot);
+                if (payload.length == 0) return;
+                String ttfcPath = (ttfcKey != null && !ttfcKey.isEmpty())
+                        ? cacheFile(app, ttfcKey).getAbsolutePath() : "";
+                if (!TubeTubeRustBridge.sectionArenaPutAndSaveTtfc(
+                        arenaKey != null ? arenaKey : "", ttfcPath, payload, fingerprint, savedAtMs)) {
+                    if (!ttfcPath.isEmpty()) {
+                        byte[] blob = TubeTubeRustBridge.packFeedBlob(savedAtMs, payload);
+                        writeFileAtomic(new File(ttfcPath), blob);
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "saveGridUnified failed (" + ttfcKey + "): " + e.getMessage());
+            }
+        });
+    }
+
+    /** O(1) Rust 22-byte header check whether a flat video TTFC file holds >=1 record (0 allocs). */
+    public static boolean hasFlatVideosFast(@NonNull Context context, @NonNull String key) {
+        try {
+            File f = cacheFile(context.getApplicationContext(), key);
+            if (!f.exists() || f.length() < 22) {
+                return false;
+            }
+            if (TubeTubeRustBridge.isNativeLoaded()) {
+                return TubeTubeRustBridge.ttfcHasRecords(f.getAbsolutePath());
+            }
+            return !loadFlatVideos(context, key).isEmpty();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     public static void saveShelvesAsync(@NonNull Context context,
                                         @NonNull String key,
                                         @NonNull List<VideoGroup> groups) {

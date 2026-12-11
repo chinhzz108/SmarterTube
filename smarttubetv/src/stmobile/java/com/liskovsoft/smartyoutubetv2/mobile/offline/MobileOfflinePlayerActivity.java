@@ -66,8 +66,11 @@ public class MobileOfflinePlayerActivity extends AppCompatActivity {
         setContentView(mView);
         hideSystemBars();
         if (!mStore.videoFile(videoId).exists()) {
-            // Audio only: show the picture and keep the controls up.
-            Bitmap art = BitmapFactory.decodeFile(mStore.thumbFile(videoId).getAbsolutePath());
+            // Audio only: decode bounded RGB_565 artwork (50% less RAM than ARGB_8888).
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            opts.inSampleSize = 2;
+            Bitmap art = BitmapFactory.decodeFile(mStore.thumbFile(videoId).getAbsolutePath(), opts);
             if (art != null) mView.setDefaultArtwork(new BitmapDrawable(getResources(), art));
             mView.setControllerShowTimeoutMs(0);
             mView.setControllerHideOnTouch(false);

@@ -157,9 +157,21 @@ public class MobileSettingsActivity extends MobileActivity {
     protected void onResume() {
         super.onResume();
         // Back from a section dialog: values may have changed, so re-read them on the next search.
-        mCompiledIndex = null;
+        if (mCompiledIndex != null) {
+            mCompiledIndex.release();
+            mCompiledIndex = null;
+        }
         if (mSearchBox != null && mSearchBox.length() > 0) {
             updateResults(mSearchBox.getText().toString());
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (mCompiledIndex != null) {
+            mCompiledIndex.release();
+            mCompiledIndex = null;
         }
     }
 

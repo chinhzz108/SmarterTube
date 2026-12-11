@@ -125,7 +125,7 @@ public class MobileCommentsAdapter extends RecyclerView.Adapter<MobileCommentsAd
                     e.linkedMessage = "";
                 } else {
                     int[] matches = TubeTubeRustBridge.scanRichLinks(msg, includeTs);
-                    e.linkedMessage = matches.length == 0 ? msg : TextLinks.linkify(mAppContext, msg, mTimestampHandler);
+                    e.linkedMessage = matches.length == 0 ? msg : TextLinks.linkifyMatches(mAppContext, msg, matches, mTimestampHandler);
                 }
             }
             return;

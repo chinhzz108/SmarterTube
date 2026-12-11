@@ -121,12 +121,16 @@ final class SettingsSearchIndex {
     }
 
     /**
-     * Pre-compiled flat-buffer Rust search index. Built ONCE per Settings open so every keystroke
-     * queries the pre-folded ASCII buffer in a single JNI call with zero Unicode folding overhead,
-     * zero per-keystroke String dedup keys, and primitive {@code long[]} sorting.
+     * Off-heap resident Rust search index (v0.6.0). On Android, the pre-folded flat bytes, title
+     * ranges, and dedup table live completely off the Java ART heap in Rust native memory, so each
+     * keystroke runs fold + score + title-prefix tie-break + dedup + sort in ONE tiny JNI call
+     * returning at most 80 matching indices (eliminating the ~100 KB Java `byte[]` copy per
+     * keystroke and 600+ `foldedTitles` Strings). Falls back to pure Java on host JVM unit tests.
      */
     static final class CompiledIndex {
         final List<Entry> entries;
+        final boolean residentInRust;
+        // Fallback fields only populated on host JVM when libtubetube_rust.so is not loaded.
         final byte[] foldedFlatIndex;
         final String[] foldedTitles;
         final int[] dedupKeyId;
@@ -139,7 +143,7 @@ final class SettingsSearchIndex {
             String[] contexts = new String[n];
             String[] summaries = new String[n];
             String[] extras = new String[n];
-            this.dedupKeyId = new int[n];
+            int[] keyIds = new int[n];
             Map<String, Integer> keyToId = new HashMap<>(n * 2);
             int nextId = 0;
             for (int i = 0; i < n; i++) {
@@ -154,16 +158,31 @@ final class SettingsSearchIndex {
                     existing = nextId++;
                     keyToId.put(dedupKey, existing);
                 }
-                this.dedupKeyId[i] = existing;
+                keyIds[i] = existing;
             }
             this.uniqueKeyCount = nextId;
-            this.foldedFlatIndex = TubeTubeRustBridge.buildFoldedSettingsIndex(titles, contexts, summaries, extras);
-            // Reuse pre-folded titles directly from the packed buffer (eliminates N JNI foldText calls).
-            this.foldedTitles = TubeTubeRustBridge.extractFoldedTitles(this.foldedFlatIndex, n);
+            if (TubeTubeRustBridge.isNativeLoaded()
+                    && TubeTubeRustBridge.settingsIndexBuild(titles, contexts, summaries, extras, keyIds, nextId)) {
+                this.residentInRust = true;
+                this.foldedFlatIndex = null;
+                this.foldedTitles = null;
+                this.dedupKeyId = null;
+            } else {
+                this.residentInRust = false;
+                this.dedupKeyId = keyIds;
+                this.foldedFlatIndex = TubeTubeRustBridge.buildFoldedSettingsIndex(titles, contexts, summaries, extras);
+                this.foldedTitles = TubeTubeRustBridge.extractFoldedTitles(this.foldedFlatIndex, n);
+            }
         }
 
         List<Entry> filter(String query) {
             return filterWithCompiled(this, query);
+        }
+
+        void release() {
+            if (residentInRust) {
+                TubeTubeRustBridge.settingsIndexClear();
+            }
         }
     }
 
@@ -191,6 +210,17 @@ final class SettingsSearchIndex {
             return out;
         }
         int n = compiled.entries.size();
+        if (compiled.residentInRust) {
+            int[] hitIndices = TubeTubeRustBridge.settingsIndexQuery(trimmed, MAX_RESULTS);
+            if (hitIndices != null) {
+                for (int idx : hitIndices) {
+                    if (idx >= 0 && idx < n) {
+                        out.add(compiled.entries.get(idx));
+                    }
+                }
+            }
+            return out;
+        }
         String foldedQuery = TubeTubeRustBridge.foldText(trimmed).trim();
         if (foldedQuery.isEmpty()) {
             return out;

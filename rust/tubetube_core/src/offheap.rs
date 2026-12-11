@@ -4,7 +4,7 @@
 //! inside compact LZ-compressed native `Box<[u8]>` slabs, eliminating GC mark-sweep churn and
 //! slashing idle/background RAM footprint.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -16,6 +16,11 @@ const MAX_ARENA_BYTES: usize = 2 * 1024 * 1024; // 2 MiB compressed (~8-12 MiB r
 const MAX_CACHE_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 const MAX_AVATAR_ENTRIES: usize = 600;
+const MAX_FAILED_AVATARS: usize = 512;
+const TTFC_MAGIC: &[u8; 4] = b"TTFC";
+const TTFC_VERSION: u8 = 1;
+const TTFC_FLAG_COMPRESSED: u8 = 1;
+const TTFC_HEADER_LEN: usize = 22;
 const TTAV_MAGIC: &[u8; 4] = b"TTAV";
 const TTAV_VERSION: u8 = 1;
 const TTAV_FLAG_COMPRESSED: u8 = 1;
@@ -86,6 +91,47 @@ impl SectionArena {
             SectionEntry {
                 data: stored,
                 raw_len: raw.len() as u32,
+                compressed,
+                fingerprint,
+                saved_at_ms,
+                touch_seq,
+            },
+        );
+        self.evict_to_limits(self.max_entries, self.max_bytes);
+        true
+    }
+
+    /// Inserts already-compressed (or raw) payload bytes directly into the arena without
+    /// re-compressing — shared by `section_arena_put_and_save_ttfc` and `section_arena_load_from_ttfc`.
+    pub fn put_precompressed(
+        &mut self,
+        key: String,
+        stored: Box<[u8]>,
+        raw_len: usize,
+        compressed: bool,
+        fingerprint: i64,
+        saved_at_ms: i64,
+    ) -> bool {
+        if raw_len == 0 || raw_len > (MAX_CACHE_FILE_BYTES as usize) {
+            return false;
+        }
+        if let Some(old) = self.entries.remove(&key) {
+            self.total_compressed_bytes = self.total_compressed_bytes.saturating_sub(old.data.len());
+            self.total_raw_bytes = self.total_raw_bytes.saturating_sub(old.raw_len as usize);
+        }
+        let stored_len = stored.len();
+        if stored_len > self.max_bytes {
+            return false;
+        }
+        self.seq = self.seq.wrapping_add(1);
+        let touch_seq = self.seq;
+        self.total_compressed_bytes += stored_len;
+        self.total_raw_bytes += raw_len;
+        self.entries.insert(
+            key,
+            SectionEntry {
+                data: stored,
+                raw_len: raw_len as u32,
                 compressed,
                 fingerprint,
                 saved_at_ms,
@@ -205,6 +251,111 @@ pub fn section_arena_stats() -> [i64; 3] {
     }
 }
 
+/// Compresses `raw` ONCE, stores the compressed `Box<[u8]>` in `SectionArena` (when `arena_key`
+/// is non-empty), AND atomically writes the exact same compressed bytes with `TTFC` header + CRC32
+/// to `ttfc_path` (when non-empty). Eliminates double-encode and double-LZ across L1.5 and L2!
+pub fn section_arena_put_and_save_ttfc(
+    arena_key: &str,
+    ttfc_path: &str,
+    raw: &[u8],
+    fingerprint: i64,
+    saved_at_ms: i64,
+) -> bool {
+    if raw.is_empty() || raw.len() > (MAX_CACHE_FILE_BYTES as usize) {
+        return false;
+    }
+    let comp = lz_compress(raw);
+    let compressed = comp.len() + 8 < raw.len();
+    let body: &[u8] = if compressed { &comp } else { raw };
+
+    let mut arena_ok = true;
+    if !arena_key.is_empty() {
+        let boxed = body.to_vec().into_boxed_slice();
+        arena_ok = match global_section_arena().lock() {
+            Ok(mut g) => {
+                g.put_precompressed(arena_key.to_string(), boxed, raw.len(), compressed, fingerprint, saved_at_ms)
+            }
+            Err(_) => false,
+        };
+    }
+
+    let mut file_ok = true;
+    if !ttfc_path.is_empty() {
+        let crc = crc32_ieee(raw);
+        let flags: u8 = if compressed { TTFC_FLAG_COMPRESSED } else { 0 };
+        let mut blob = Vec::with_capacity(TTFC_HEADER_LEN + body.len());
+        blob.extend_from_slice(TTFC_MAGIC);
+        blob.push(TTFC_VERSION);
+        blob.push(flags);
+        blob.extend_from_slice(&saved_at_ms.to_le_bytes());
+        blob.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        blob.extend_from_slice(&crc.to_le_bytes());
+        blob.extend_from_slice(body);
+        file_ok = write_file_atomic(Path::new(ttfc_path), &blob);
+    }
+
+    arena_ok && file_ok
+}
+
+/// Reads a `TTFC` disk file in Rust, verifies CRC32, decompresses once, AND seeds `SectionArena`
+/// directly with the file's already-compressed bytes (zero re-compression!) when `arena_key` is
+/// non-empty.
+pub fn section_arena_load_from_ttfc(
+    arena_key: &str,
+    ttfc_path: &str,
+    fingerprint: i64,
+) -> Option<(i64, Vec<u8>)> {
+    if ttfc_path.is_empty() {
+        return None;
+    }
+    let p = Path::new(ttfc_path);
+    let meta = fs::metadata(p).ok()?;
+    if !meta.is_file() || meta.len() < TTFC_HEADER_LEN as u64 || meta.len() > MAX_CACHE_FILE_BYTES {
+        return None;
+    }
+    let blob = fs::read(p).ok()?;
+    if blob.len() < TTFC_HEADER_LEN || &blob[0..4] != TTFC_MAGIC || blob[4] != TTFC_VERSION {
+        return None;
+    }
+    let flags = blob[5];
+    if (flags & !TTFC_FLAG_COMPRESSED) != 0 {
+        return None;
+    }
+    let saved_at_ms = i64::from_le_bytes(blob[6..14].try_into().ok()?);
+    let raw_len = u32::from_le_bytes(blob[14..18].try_into().ok()?) as usize;
+    let expected_crc = u32::from_le_bytes(blob[18..22].try_into().ok()?);
+    if raw_len == 0 || raw_len > (MAX_CACHE_FILE_BYTES as usize) {
+        return None;
+    }
+    let body = &blob[TTFC_HEADER_LEN..];
+    let compressed = (flags & TTFC_FLAG_COMPRESSED) != 0;
+    let raw = if compressed {
+        lz_decompress(body, raw_len)?
+    } else {
+        if body.len() != raw_len {
+            return None;
+        }
+        body.to_vec()
+    };
+    if crc32_ieee(&raw) != expected_crc {
+        return None;
+    }
+    if !arena_key.is_empty() {
+        let boxed = body.to_vec().into_boxed_slice();
+        if let Ok(mut g) = global_section_arena().lock() {
+            g.put_precompressed(
+                arena_key.to_string(),
+                boxed,
+                raw_len,
+                compressed,
+                fingerprint,
+                saved_at_ms,
+            );
+        }
+    }
+    Some((saved_at_ms, raw))
+}
+
 // ============================================================================
 // 2. Off-Heap Compact Avatar Vault (`AvatarStore` + `TTAV` binary file)
 // ============================================================================
@@ -214,8 +365,17 @@ struct AvatarEntry {
     touch_seq: u64,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum AvatarLookup {
+    Hit(String),
+    Failed,
+    Miss,
+}
+
 pub struct AvatarStore {
     entries: HashMap<u64, AvatarEntry>,
+    failed_set: HashSet<u64>,
+    failed_ring: VecDeque<u64>,
     total_bytes: usize,
     seq: u64,
     dirty: bool,
@@ -226,10 +386,43 @@ impl AvatarStore {
     pub fn new(max_entries: usize) -> Self {
         Self {
             entries: HashMap::with_capacity(64),
+            failed_set: HashSet::new(),
+            failed_ring: VecDeque::new(),
             total_bytes: 0,
             seq: 0,
             dirty: false,
             max_entries: max_entries.max(16),
+        }
+    }
+
+    pub fn lookup(&mut self, key: &str) -> AvatarLookup {
+        let hash = fnv1a_64(key.as_bytes());
+        if let Some(entry) = self.entries.get_mut(&hash) {
+            self.seq = self.seq.wrapping_add(1);
+            entry.touch_seq = self.seq;
+            if let Ok(s) = String::from_utf8(entry.url.to_vec()) {
+                return AvatarLookup::Hit(s);
+            }
+        }
+        if self.failed_set.contains(&hash) {
+            return AvatarLookup::Failed;
+        }
+        AvatarLookup::Miss
+    }
+
+    pub fn mark_failed(&mut self, key: &str) {
+        if key.is_empty() {
+            return;
+        }
+        let hash = fnv1a_64(key.as_bytes());
+        if self.entries.contains_key(&hash) || !self.failed_set.insert(hash) {
+            return;
+        }
+        self.failed_ring.push_back(hash);
+        while self.failed_ring.len() > MAX_FAILED_AVATARS {
+            if let Some(old) = self.failed_ring.pop_front() {
+                self.failed_set.remove(&old);
+            }
         }
     }
 
@@ -247,6 +440,7 @@ impl AvatarStore {
             return false;
         }
         let hash = fnv1a_64(key.as_bytes());
+        self.failed_set.remove(&hash);
         let url_bytes = url.as_bytes();
         if let Some(existing) = self.entries.get_mut(&hash) {
             self.seq = self.seq.wrapping_add(1);
@@ -278,6 +472,10 @@ impl AvatarStore {
     pub fn trim(&mut self, max_entries: usize) {
         self.evict_to(max_entries);
         self.entries.shrink_to_fit();
+        self.failed_set.clear();
+        self.failed_set.shrink_to(0);
+        self.failed_ring.clear();
+        self.failed_ring.shrink_to(0);
     }
 
     pub fn stats(&self) -> [i64; 2] {
@@ -420,6 +618,19 @@ pub fn avatar_get(key: &str) -> Option<String> {
     global_avatar_store().lock().ok()?.get(key)
 }
 
+pub fn avatar_lookup(key: &str) -> AvatarLookup {
+    match global_avatar_store().lock() {
+        Ok(mut g) => g.lookup(key),
+        Err(_) => AvatarLookup::Miss,
+    }
+}
+
+pub fn avatar_mark_failed(key: &str) {
+    if let Ok(mut g) = global_avatar_store().lock() {
+        g.mark_failed(key);
+    }
+}
+
 pub fn avatar_put(key: &str, url: &str) -> bool {
     match global_avatar_store().lock() {
         Ok(mut g) => g.put(key, url),
@@ -484,7 +695,7 @@ pub fn load_ttfc_file(path: &str) -> Option<(i64, Vec<u8>)> {
     unpack_feed_blob(&blob)
 }
 
-fn write_file_atomic(dest: &Path, data: &[u8]) -> bool {
+pub(crate) fn write_file_atomic(dest: &Path, data: &[u8]) -> bool {
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             if fs::create_dir_all(parent).is_err() {
