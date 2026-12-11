@@ -49,11 +49,12 @@ public class BackgroundAudioPolicyTest {
         // Opening opaque Description / Video Info / Channel / Queue while TubeTube stays foreground:
         assertFalse(BackgroundAudioPolicy.shouldEnterAudioOnly(
                 true, false, false, false, false, true, false, true));
-        // Player engine MUST stay alive across in-app screens even if background audio setting is off:
-        assertTrue(BackgroundAudioPolicy.shouldKeepPlayerAliveOnStop(true, false, false, false, true));
-        // Finishing or leaving the app without background sound does NOT force-keep player alive:
-        assertFalse(BackgroundAudioPolicy.shouldKeepPlayerAliveOnStop(true, true, false, false, true));
-        assertFalse(BackgroundAudioPolicy.shouldKeepPlayerAliveOnStop(true, false, false, false, false));
+        // Player engine MUST stay alive across in-app screens (Description/Channel/Mini-Player):
+        assertTrue(BackgroundAudioPolicy.shouldKeepPlayerAliveOnStop(true, true, false, false));
+        assertTrue(BackgroundAudioPolicy.shouldKeepPlayerAliveOnStop(false, true, false, false));
+        // Finishing or leaving the app without being minimised does NOT force-keep player alive:
+        assertFalse(BackgroundAudioPolicy.shouldKeepPlayerAliveOnStop(false, true, true, false));
+        assertFalse(BackgroundAudioPolicy.shouldKeepPlayerAliveOnStop(false, false, false, false));
 
         // Leaving TubeTube completely (Home button / another app) -> enters 131 MB background MP3 mode!
         assertTrue(BackgroundAudioPolicy.shouldEnterAudioOnly(
