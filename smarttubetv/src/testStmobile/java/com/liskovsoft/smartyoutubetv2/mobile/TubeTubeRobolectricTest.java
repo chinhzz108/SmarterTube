@@ -17,6 +17,8 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.ConscryptMode;
+import org.robolectric.annotation.GraphicsMode;
 
 import java.io.File;
 import java.util.Arrays;
@@ -39,6 +41,8 @@ import static org.junit.Assert.fail;
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = Application.class)
+@ConscryptMode(ConscryptMode.Mode.OFF)
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
 public class TubeTubeRobolectricTest {
 
     private static final String[] STRIPPED_TV_LAUNCHERS = new String[] {
