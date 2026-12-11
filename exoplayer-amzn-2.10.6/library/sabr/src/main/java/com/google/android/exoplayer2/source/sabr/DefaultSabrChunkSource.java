@@ -106,6 +106,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                     closedCaptionFormats,
                     playerEmsgHandler);
             source.enableLivePrefetch(dataSourceFactory, transferListener);
+            source.vodDataSourceFactory = dataSourceFactory;
             return source;
         }
 
@@ -133,6 +134,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
     private final int[] adaptationSetIndices;
     private final int trackType;
     private final DataSource dataSource;
+    @Nullable private DataSource.Factory vodDataSourceFactory;
     private final long elapsedRealtimeOffsetMs;
     private final int maxSegmentsPerLoad;
     @Nullable private final PlayerTrackEmsgHandler playerTrackEmsgHandler;
@@ -567,6 +569,27 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             playerTrackEmsgHandler.onChunkLoadCompleted(chunk);
         }
         maybeWaitForLiveSegment(chunk);
+        SabrVodDiskCacheHook vodHook = SabrVodDiskCacheHook.Holder.sInstance;
+        if (vodHook != null && !manifest.isLive() && sabrStream != null
+                && vodDataSourceFactory != null && chunk instanceof MediaChunk) {
+            FormatId fId = formatSelector != null ? formatSelector.getSelectedFormatId() : null;
+            int completedItag = fId != null ? fId.getItag() : -1;
+            if (completedItag > 0) {
+                MediaHeader lastHeader = sabrStream.getInitializedFormat(completedItag);
+                long nextStartMs = sabrStream.getSegmentStartTimeMs(completedItag);
+                if (lastHeader != null && !lastHeader.getIsInitSeg() && nextStartMs > 0) {
+                    vodHook.onVodChunkCompleted(
+                            manifest,
+                            vodDataSourceFactory,
+                            trackType,
+                            completedItag,
+                            sabrHeaders,
+                            lastHeader,
+                            nextStartMs,
+                            chunkSessionId);
+                }
+            }
+        }
         // FIX: the connection broke in the middle of the response, which ended the chunk early (see
         // SabrFragmentedMp4Adapter, SabrMatroskaAdapter). A media network that stalls is left as after a failed load.
         IOException responseError = sabrStream != null ? sabrStream.pollResponseError() : null;
@@ -1066,6 +1089,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
 
         // FIX: seek backwards does infinite loading after 60 second but the buffer is full
         boolean isSeek = seekTimeUs != C.TIME_UNSET; // same condition used for seekTimeUs
+        int lastSeqBeforeSeek = (int) getLastSequenceNumber(iTag);
         if (isSeek) {
             sabrStream.reset(iTag);
             nexChunkIdx = -1; // or whatever "post-init" value newMediaChunk expects
@@ -1122,6 +1146,23 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         // that gives none isn't asked again until a load ends (the player stalled). Also a seek retried after an answer with no media
         // (see getNextChunk): the seek's target may be the head's next segment.
         DataSource chunkDataSource = maybePrefetch(trackType, iTag, isSeek);
+        SabrVodDiskCacheHook vodHook = SabrVodDiskCacheHook.Holder.sInstance;
+        if (vodHook != null && !manifest.isLive() && iTag > 0 && chunkDataSource == dataSource) {
+            long targetTimeMs = isSeek ? (seekTimeUs / 1_000L) : startTimeMs;
+            int wantedSeq = isSeek ? -1 : (lastSeqBeforeSeek > 0 ? lastSeqBeforeSeek + 1 : -1);
+            DataSource cached = vodHook.openCachedDataSource(
+                    manifest.getVideoId(),
+                    trackType,
+                    iTag,
+                    targetTimeMs,
+                    wantedSeq,
+                    isSeek,
+                    sessionId,
+                    dataSource);
+            if (cached != null) {
+                chunkDataSource = cached;
+            }
+        }
         if (nextLiveLoadTimeMs != C.TIME_UNSET) {
             if (chunkDataSource == dataSource) {
                 chunkDataSource = new DelayedOpenDataSource(dataSource, nextLiveLoadTimeMs);

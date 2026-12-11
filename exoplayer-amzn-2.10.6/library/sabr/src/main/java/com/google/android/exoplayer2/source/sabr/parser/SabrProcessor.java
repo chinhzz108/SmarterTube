@@ -74,7 +74,7 @@ public class SabrProcessor {
     private boolean isLive;
     private volatile LiveMetadata liveMetadata; // read on the playback thread too (see getLiveHeadSequenceNumber)
     private long totalDurationMs;
-    private NextRequestPolicy nextRequestPolicy;
+    private volatile NextRequestPolicy nextRequestPolicy;
     private final Map<Integer, SabrContextUpdate> sabrContextUpdates;
     private final Set<Integer> sabrContextsToSend;
     private final Map<Integer, MediaHeader> initializedFormats;
@@ -124,9 +124,9 @@ public class SabrProcessor {
 
         partialSegments = new HashMap<>();
         totalDurationMs = NO_VALUE;
-        sabrContextsToSend = new HashSet<>();
-        sabrContextUpdates = new HashMap<>();
-        initializedFormats = new HashMap<>();
+        sabrContextsToSend = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        sabrContextUpdates = new java.util.concurrent.ConcurrentHashMap<>();
+        initializedFormats = new java.util.concurrent.ConcurrentHashMap<>();
         emptySelector = new FormatSelector("ignore", true);
         initializeFormatSelector();
     }

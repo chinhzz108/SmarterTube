@@ -446,4 +446,7 @@ dependencies {
     // ListenableWorker's API - required on the compile classpath to subclass Worker (same
     // "Work library deps" pairing that common and leanbackassistant use).
     stmobileImplementation 'com.google.guava:guava:' + guavaVersion
+    // Expose SABR classes already packaged at runtime via :common so stmobile can attach
+    // its opt-in single-video Flash disk prefetcher to VOD SABR streams.
+    stmobileImplementation project(':exoplayer-library-sabr')
 }

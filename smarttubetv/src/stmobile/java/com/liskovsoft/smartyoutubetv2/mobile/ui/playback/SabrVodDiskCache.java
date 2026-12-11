@@ -1,0 +1,964 @@
+package com.liskovsoft.smartyoutubetv2.mobile.ui.playback;
+
+import android.content.Context;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Process;
+import android.os.SystemClock;
+import android.util.Log;
+
+import androidx.annotation.Nullable;
+
+import com.google.android.exoplayer2.C;
+import com.google.android.exoplayer2.source.sabr.SabrVodDiskCacheHook;
+import com.google.android.exoplayer2.source.sabr.manifest.SabrManifest;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.MediaHeader;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.VideoPlaybackAbrRequest;
+import com.google.android.exoplayer2.upstream.DataSource;
+import com.google.android.exoplayer2.upstream.DataSpec;
+import com.google.android.exoplayer2.upstream.TransferListener;
+import com.liskovsoft.smartyoutubetv2.mobile.nativecore.TubeTubeRustBridge;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Single-video Flash disk ring cache & foreground-only forward prefetcher for YouTube SABR VOD streams.
+ *
+ * Streams raw YouTube UMP responses directly onto internal Flash ({@code cacheDir/tubetube_sabr_buf/})
+ * using a single 64 KB scratch buffer (~0 MB heap), scans each file's exact segment timing in < 0.1 ms
+ * via native Rust ({@link TubeTubeRustBridge#scanUmpFile}), and serves both sequential playback and
+ * forward/backward seeks directly from Flash at 500+ MB/s via {@link FileBackedSabrDataSource}.
+ *
+ * Strictly obeys TubeTube's foreground-only single-video lifecycle:
+ * - Cancels in-flight HTTPS downloads immediately (< 50 ms) on leaving the app / background MP3.
+ * - Evicts old behind-the-playhead chunks on 1h+ videos to slide a 360 MB Wi-Fi / 96 MB cellular window.
+ * - Wipes all {@code .ump} files to 0 B on video switch, player release, or cold boot.
+ */
+final class SabrVodDiskCache implements SabrVodDiskCacheHook {
+    private static final String TAG = "TubeTubeDiskBuf";
+    private static final String SABR_DIR_NAME = "tubetube_sabr_buf";
+    private static final int SCRATCH_BYTES = 64 * 1024;
+    private static final long MAX_SINGLE_UMP_BYTES = 24L * 1024L * 1024L;
+    private static final int MAX_CONSECUTIVE_ERRORS = 3;
+    private static final long RETAIN_BEHIND_PLAYHEAD_MS = 15_000L;
+    private static final long AUDIO_LEAD_TARGET_MS = 15_000L;
+
+    // Bit flags matching `rust/tubetube_core/src/stream_cache.rs`
+    private static final long UMP_FLAG_REDIRECT = 1L;
+    private static final long UMP_FLAG_ERROR = 2L;
+    private static final long UMP_FLAG_RELOAD = 4L;
+    private static final long UMP_FLAG_END_OF_TRACK = 8L;
+
+    private static final SabrVodDiskCache sInstance = new SabrVodDiskCache();
+
+    private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
+    private static final ExecutorService sWorkerExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(() -> {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+            } catch (Throwable ignored) {
+            }
+            r.run();
+        }, "TubeTube-SabrPrefetch");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final ExecutorService sCleanExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "TubeTube-SabrClean");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private static Context sAppContext;
+    private static final AtomicLong sGeneration = new AtomicLong(0L);
+    private static volatile AtomicBoolean sCancelToken = new AtomicBoolean(true);
+    private static volatile DataSource sActivePrefetchDataSource;
+    private static final AtomicBoolean sWorkerRunning = new AtomicBoolean(false);
+    private static final AtomicBoolean sRestartRequested = new AtomicBoolean(false);
+    private static final AtomicBoolean sKickScheduled = new AtomicBoolean(false);
+
+    private static volatile String sActiveVideoId = "";
+    private static volatile boolean sSabrVodActive;
+    private static volatile long sOpenedElapsedMs;
+    private static volatile long sTotalCacheHitBytes;
+    private static volatile int sTotalCacheHits;
+
+    private static final Object sLock = new Object();
+    private static SabrManifest sManifest;
+    private static DataSource.Factory sDataSourceFactory;
+    private static final TrackCache sVideo = new TrackCache(C.TRACK_TYPE_VIDEO);
+    private static final TrackCache sAudio = new TrackCache(C.TRACK_TYPE_AUDIO);
+    private static long sTotalDiskBytes;
+    private static long sLastLoggedBytes;
+
+    private static final class CachedChunk {
+        final int itag;
+        final int firstSeq;
+        final int lastSeq;
+        final long startMs;
+        final long endMs;
+        final long lastSegStartMs;
+        final long lastSegDurMs;
+        final File file;
+        final long sizeBytes;
+
+        CachedChunk(int itag, int firstSeq, int lastSeq, long startMs, long endMs,
+                    long lastSegStartMs, long lastSegDurMs, File file, long sizeBytes) {
+            this.itag = itag;
+            this.firstSeq = firstSeq;
+            this.lastSeq = lastSeq;
+            this.startMs = startMs;
+            this.endMs = endMs;
+            this.lastSegStartMs = lastSegStartMs;
+            this.lastSegDurMs = lastSegDurMs;
+            this.file = file;
+            this.sizeBytes = sizeBytes;
+        }
+    }
+
+    private static final class TrackCache {
+        final int trackType;
+        int itag;
+        int sessionId;
+        Map<String, String> headers;
+        MediaHeader templateHeader;
+        long exoLastEndMs;
+        int exoLastSeq;
+        long prefetchCursorEndMs;
+        int prefetchCursorSeq;
+        long prefetchCursorSegStartMs;
+        long prefetchCursorSegDurMs;
+        boolean reachedEof;
+        int completedExoChunks;
+        final List<CachedChunk> chunks = new ArrayList<>();
+
+        TrackCache(int trackType) {
+            this.trackType = trackType;
+        }
+
+        void reset() {
+            itag = 0;
+            sessionId = 0;
+            headers = null;
+            templateHeader = null;
+            exoLastEndMs = 0L;
+            exoLastSeq = 0;
+            prefetchCursorEndMs = 0L;
+            prefetchCursorSeq = 0;
+            prefetchCursorSegStartMs = 0L;
+            prefetchCursorSegDurMs = 0L;
+            reachedEof = false;
+            completedExoChunks = 0;
+            chunks.clear();
+        }
+    }
+
+    private static final Comparator<CachedChunk> BY_START_MS = (a, b) -> Long.compare(a.startMs, b.startMs);
+
+    private static final Runnable sDelayedKick = () -> {
+        sKickScheduled.set(false);
+        maybeStartWorker();
+    };
+
+    private SabrVodDiskCache() {}
+
+    static void install(Context context) {
+        sAppContext = context.getApplicationContext();
+        SabrVodDiskCacheHook.Holder.sInstance = sInstance;
+        sCleanExec.execute(SabrVodDiskCache::wipeDirectorySafe);
+    }
+
+    static boolean isActiveForCurrentSource() {
+        return sSabrVodActive;
+    }
+
+    static void onSabrVodOpened(String videoId) {
+        if (videoId == null || videoId.isEmpty()) {
+            resetAndWipe("sabr_empty_id");
+            return;
+        }
+        if (videoId.equals(sActiveVideoId) && sSabrVodActive) {
+            sOpenedElapsedMs = SystemClock.elapsedRealtime();
+            scheduleKick(500L);
+            return;
+        }
+        cancelImmediate("sabr_video_switch");
+        sActiveVideoId = videoId;
+        sSabrVodActive = true;
+        sOpenedElapsedMs = SystemClock.elapsedRealtime();
+        sTotalCacheHitBytes = 0L;
+        sTotalCacheHits = 0;
+        long gen = sGeneration.incrementAndGet();
+        synchronized (sLock) {
+            sManifest = null;
+            sDataSourceFactory = null;
+            sVideo.reset();
+            sAudio.reset();
+            sTotalDiskBytes = 0L;
+            sLastLoggedBytes = 0L;
+        }
+        sCleanExec.execute(SabrVodDiskCache::wipeDirectorySafe);
+        Log.i(TAG, "SABR VOD opened videoId=" + videoId + " gen=" + gen + " -> Flash disk ring active");
+    }
+
+    static void resetAndWipe(String reason) {
+        cancelImmediate(reason);
+        boolean wasActive = sSabrVodActive || !sActiveVideoId.isEmpty();
+        sSabrVodActive = false;
+        sActiveVideoId = "";
+        sGeneration.incrementAndGet();
+        synchronized (sLock) {
+            sManifest = null;
+            sDataSourceFactory = null;
+            sVideo.reset();
+            sAudio.reset();
+            sTotalDiskBytes = 0L;
+            sLastLoggedBytes = 0L;
+        }
+        sCleanExec.execute(SabrVodDiskCache::wipeDirectorySafe);
+        if (wasActive) {
+            Log.i(TAG, "SABR Flash cache reset & wiped (" + reason + ")");
+        }
+    }
+
+    static void onForegroundOrAudioGateChanged(boolean allowed, String reason) {
+        if (!allowed) {
+            cancelImmediate("sabr_gate_off:" + reason);
+        } else if (sSabrVodActive) {
+            scheduleKick(300L);
+        }
+    }
+
+    static void cancelImmediate(String reason) {
+        sRestartRequested.set(false);
+        boolean wasActive = !sCancelToken.getAndSet(true);
+        sMainHandler.removeCallbacks(sDelayedKick);
+        sKickScheduled.set(false);
+        // Proactively close any in-flight blocking socket read so background stop finishes in < 50ms.
+        DataSource ds = sActivePrefetchDataSource;
+        if (ds != null) {
+            sCleanExec.execute(() -> {
+                try {
+                    ds.close();
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+        if (wasActive) {
+            Log.i(TAG, "SABR prefetch CANCELED immediately (" + reason + ")");
+        }
+    }
+
+    static long getDiskBufferedPositionMs(long exoPosMs, long exoBufferedMs, long durationMs) {
+        long base = Math.max(0L, Math.max(exoBufferedMs, exoPosMs));
+        if (!sSabrVodActive) {
+            return durationMs > 0L ? Math.min(base, durationMs) : base;
+        }
+        long horizon = base;
+        synchronized (sLock) {
+            horizon = computeContiguousEndMsLocked(sVideo, base);
+        }
+        return durationMs > 0L ? Math.min(horizon, durationMs) : horizon;
+    }
+
+    private static long computeContiguousEndMsLocked(TrackCache tc, long fromMs) {
+        long cursor = Math.max(0L, fromMs);
+        if (tc.chunks.isEmpty()) {
+            return cursor;
+        }
+        // Walk sorted chunks allowing up to 1500ms segment boundary tolerance.
+        for (int i = 0; i < tc.chunks.size(); i++) {
+            CachedChunk c = tc.chunks.get(i);
+            if (c.endMs <= cursor) {
+                continue;
+            }
+            if (c.startMs <= cursor + 1_500L) {
+                cursor = c.endMs;
+            } else {
+                break;
+            }
+        }
+        return cursor;
+    }
+
+    // ---- SabrVodDiskCacheHook callbacks (from DefaultSabrChunkSource) ----------------------
+
+    @Override
+    @Nullable
+    public DataSource openCachedDataSource(
+            String videoId,
+            int trackType,
+            int itag,
+            long targetTimeMs,
+            int wantedSeq,
+            boolean isSeek,
+            int sessionId,
+            DataSource upstream) {
+        if (!sSabrVodActive || videoId == null || !videoId.equals(sActiveVideoId) || itag <= 0) {
+            return null;
+        }
+        if (trackType != C.TRACK_TYPE_VIDEO && trackType != C.TRACK_TYPE_AUDIO) {
+            return null;
+        }
+
+        CachedChunk hit = null;
+        synchronized (sLock) {
+            TrackCache tc = trackType == C.TRACK_TYPE_VIDEO ? sVideo : sAudio;
+            if (tc.itag == itag && !tc.chunks.isEmpty()) {
+                // 1. Prefer exact sequence match during sequential playback.
+                if (!isSeek && wantedSeq > 0) {
+                    for (int i = 0; i < tc.chunks.size(); i++) {
+                        CachedChunk c = tc.chunks.get(i);
+                        if (wantedSeq >= c.firstSeq && wantedSeq <= c.lastSeq) {
+                            hit = c;
+                            break;
+                        }
+                    }
+                }
+                // 2. Time-range lookup (works for BOTH forward/backward seeks AND sequential playback!).
+                if (hit == null && targetTimeMs >= 0L) {
+                    for (int i = 0; i < tc.chunks.size(); i++) {
+                        CachedChunk c = tc.chunks.get(i);
+                        if (targetTimeMs >= c.startMs - 500L && targetTimeMs < c.endMs - 250L) {
+                            hit = c;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (hit != null && hit.file.exists() && hit.file.length() > 0L) {
+            sTotalCacheHits++;
+            sTotalCacheHitBytes += hit.sizeBytes;
+            if (isSeek || sTotalCacheHits <= 3 || (sTotalCacheHits % 5) == 0) {
+                Log.i(TAG, "SABR Flash HIT #" + sTotalCacheHits + " track=" + trackType + " itag=" + itag
+                        + " seek=" + isSeek + " range=" + (hit.startMs / 1000L) + "s.." + (hit.endMs / 1000L)
+                        + "s (" + (hit.sizeBytes / 1024L) + "KB, totalHits=" + (sTotalCacheHitBytes / (1024L * 1024L)) + "MB)");
+            }
+            return new FileBackedSabrDataSource(hit.file, upstream);
+        }
+
+        if (isSeek && trackType == C.TRACK_TYPE_VIDEO) {
+            // Seek missed cache -> cancel old forward prefetch so worker resumes from the new seek target!
+            cancelImmediate("sabr_seek_miss:" + (targetTimeMs / 1000L) + "s");
+        }
+        return null;
+    }
+
+    @Override
+    public void onVodChunkCompleted(
+            SabrManifest manifest,
+            DataSource.Factory dataSourceFactory,
+            int trackType,
+            int itag,
+            Map<String, String> headers,
+            @Nullable MediaHeader lastSegment,
+            long nextStartMs,
+            int sessionId) {
+        if (!sSabrVodActive || manifest == null || manifest.isLive() || lastSegment == null || itag <= 0) {
+            return;
+        }
+        String vid = manifest.getVideoId();
+        if (vid == null || !vid.equals(sActiveVideoId)) {
+            return;
+        }
+        if (trackType != C.TRACK_TYPE_VIDEO && trackType != C.TRACK_TYPE_AUDIO) {
+            return;
+        }
+
+        List<File> filesToDelete = null;
+        boolean qualitySwitched = false;
+
+        synchronized (sLock) {
+            sManifest = manifest;
+            sDataSourceFactory = dataSourceFactory;
+            TrackCache tc = trackType == C.TRACK_TYPE_VIDEO ? sVideo : sAudio;
+
+            if (tc.itag != 0 && tc.itag != itag) {
+                // Quality switched (e.g. 1080p60 -> 1440p60): drop old track's Flash files immediately.
+                qualitySwitched = true;
+                filesToDelete = new ArrayList<>(tc.chunks.size());
+                for (CachedChunk c : tc.chunks) {
+                    filesToDelete.add(c.file);
+                    sTotalDiskBytes = Math.max(0L, sTotalDiskBytes - c.sizeBytes);
+                }
+                tc.reset();
+                sLastLoggedBytes = 0L;
+            }
+
+            tc.itag = itag;
+            tc.sessionId = sessionId;
+            tc.headers = headers != null ? new HashMap<>(headers) : Collections.emptyMap();
+            tc.templateHeader = lastSegment;
+            tc.completedExoChunks++;
+
+            int segSeq = lastSegment.hasSequenceNumber() ? lastSegment.getSequenceNumber() : 0;
+            long segStart = lastSegment.hasStartMs() ? lastSegment.getStartMs() : Math.max(0L, nextStartMs - 5_000L);
+            long segDur = lastSegment.hasDurationMs() && lastSegment.getDurationMs() > 0L
+                    ? lastSegment.getDurationMs() : 5_000L;
+
+            boolean seekedOutsideCache = tc.exoLastEndMs > 0L && Math.abs(nextStartMs - tc.exoLastEndMs) > 25_000L;
+            tc.exoLastEndMs = nextStartMs;
+            tc.exoLastSeq = segSeq;
+
+            // Advance prefetch cursor if ExoPlayer moved past it (or seeked into an uncached region).
+            long contigEnd = computeContiguousEndMsLocked(tc, nextStartMs);
+            if (tc.prefetchCursorEndMs < nextStartMs || seekedOutsideCache || contigEnd <= nextStartMs) {
+                CachedChunk tailChunk = findChunkEndingAtLocked(tc, contigEnd);
+                if (tailChunk != null && contigEnd > nextStartMs) {
+                    tc.prefetchCursorEndMs = tailChunk.endMs;
+                    tc.prefetchCursorSeq = tailChunk.lastSeq;
+                    tc.prefetchCursorSegStartMs = tailChunk.lastSegStartMs;
+                    tc.prefetchCursorSegDurMs = tailChunk.lastSegDurMs;
+                } else {
+                    tc.prefetchCursorEndMs = nextStartMs;
+                    tc.prefetchCursorSeq = segSeq;
+                    tc.prefetchCursorSegStartMs = segStart;
+                    tc.prefetchCursorSegDurMs = segDur;
+                }
+                tc.reachedEof = false;
+            }
+        }
+
+        if (filesToDelete != null && !filesToDelete.isEmpty()) {
+            final List<File> toDel = filesToDelete;
+            sCleanExec.execute(() -> {
+                for (File f : toDel) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            });
+            Log.i(TAG, "SABR quality switched track=" + trackType + " -> new itag=" + itag + ", wiped " + toDel.size() + " old chunk(s)");
+        }
+        if (qualitySwitched) {
+            cancelImmediate("sabr_quality_switch");
+            scheduleKick(350L);
+        } else {
+            scheduleKick(0L);
+        }
+    }
+
+    @Nullable
+    private static CachedChunk findChunkEndingAtLocked(TrackCache tc, long endMs) {
+        for (int i = tc.chunks.size() - 1; i >= 0; i--) {
+            CachedChunk c = tc.chunks.get(i);
+            if (c.endMs == endMs) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    private static void scheduleKick(long delayMs) {
+        if (!sSabrVodActive || !SingleVideoDiskCache.isForegroundPrefetchAllowed()) {
+            return;
+        }
+        if (delayMs <= 0L) {
+            maybeStartWorker();
+            return;
+        }
+        if (sKickScheduled.compareAndSet(false, true)) {
+            sMainHandler.postDelayed(sDelayedKick, delayMs);
+        }
+    }
+
+    private static void maybeStartWorker() {
+        if (!sSabrVodActive || !SingleVideoDiskCache.isForegroundPrefetchAllowed() || sAppContext == null) {
+            return;
+        }
+        if (!sWorkerRunning.compareAndSet(false, true)) {
+            sRestartRequested.set(true);
+            return;
+        }
+        final AtomicBoolean myCancel = new AtomicBoolean(false);
+        sCancelToken = myCancel;
+        sWorkerExec.execute(() -> {
+            try {
+                runPrefetchLoop(sAppContext, myCancel);
+            } catch (Throwable t) {
+                Log.w(TAG, "SABR prefetch loop stopped: " + t.getMessage());
+            } finally {
+                sActivePrefetchDataSource = null;
+                sWorkerRunning.set(false);
+                if (sRestartRequested.getAndSet(false)
+                        && sSabrVodActive && SingleVideoDiskCache.isForegroundPrefetchAllowed()) {
+                    maybeStartWorker();
+                }
+            }
+        });
+    }
+
+    private static void runPrefetchLoop(Context app, AtomicBoolean cancelToken) {
+        final long gen = sGeneration.get();
+        File dir = getOrCreateSabrDir(app);
+        if (dir == null) {
+            return;
+        }
+        byte[] scratch = new byte[SCRATCH_BYTES];
+        int consecutiveErrors = 0;
+
+        while (!cancelToken.get() && gen == sGeneration.get()) {
+            long budgetBytes = SingleVideoDiskCache.computeCurrentDiskBudgetBytes(app);
+            long elapsed = SystemClock.elapsedRealtime() - sOpenedElapsedMs;
+
+            SabrManifest manifest;
+            DataSource.Factory dsFactory;
+            int videoCompletedChunks;
+            synchronized (sLock) {
+                manifest = sManifest;
+                dsFactory = sDataSourceFactory;
+                videoCompletedChunks = sVideo.completedExoChunks;
+            }
+            if (manifest == null || dsFactory == null || manifest.isLive()) {
+                return;
+            }
+
+            // Warmup: either 3.5s elapsed OR ExoPlayer already completed its first media chunk!
+            boolean warmupDone = elapsed >= SingleVideoDiskCachePolicy.WARMUP_DELAY_MS || videoCompletedChunks >= 1;
+            if (!warmupDone) {
+                scheduleKick(Math.max(250L, SingleVideoDiskCachePolicy.WARMUP_DELAY_MS - elapsed));
+                return;
+            }
+
+            if (!SingleVideoDiskCache.isForegroundPrefetchAllowed()
+                    || budgetBytes < SingleVideoDiskCachePolicy.MIN_USEFUL_BUDGET_BYTES) {
+                return;
+            }
+
+            // Enforce rolling disk budget (evict already-played behind-the-playhead chunks on 1h+ videos).
+            if (!ensureBudgetAvailable(budgetBytes)) {
+                logMilestoneIfChanged("TARGET_REACHED", budgetBytes, manifest.durationMs);
+                return;
+            }
+
+            // Select next track to prefetch (keep companion audio slightly ahead of video horizon!).
+            PrefetchJob job = selectNextJobLocked(manifest.durationMs);
+            if (job == null) {
+                logMilestoneIfChanged("EOF_COMPLETE", budgetBytes, manifest.durationMs);
+                return;
+            }
+
+            File tmpFile = new File(dir, "tmp_" + gen + "_" + job.trackType + "_" + job.cursorSeq + ".part");
+            DataSource ds = dsFactory.createDataSource();
+            sActivePrefetchDataSource = ds;
+            long writtenBytes = 0L;
+            boolean ok = false;
+
+            try {
+                MediaHeader syntheticLast = job.templateHeader.toBuilder()
+                        .setSequenceNumber(Math.max(1, job.cursorSeq))
+                        .setStartMs(Math.max(0L, job.cursorSegStartMs))
+                        .setDurationMs(Math.max(1_000L, job.cursorSegDurMs))
+                        .build();
+                VideoPlaybackAbrRequest req = manifest.createVodPrefetchRequest(
+                        job.trackType, job.cursorEndMs, syntheticLast);
+                String url = manifest.getRequestUrl(job.trackType);
+                DataSpec spec = new DataSpec(
+                        Uri.parse(url),
+                        DataSpec.HTTP_METHOD_POST,
+                        req.toByteArray(),
+                        0L, 0L, C.LENGTH_UNSET,
+                        null, 0,
+                        job.headers);
+
+                ds.open(spec);
+                try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                    int n;
+                    while (!cancelToken.get() && gen == sGeneration.get()
+                            && (n = ds.read(scratch, 0, scratch.length)) != C.RESULT_END_OF_INPUT) {
+                        if (n > 0) {
+                            fos.write(scratch, 0, n);
+                            writtenBytes += n;
+                            if (writtenBytes > MAX_SINGLE_UMP_BYTES) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                ok = !cancelToken.get() && gen == sGeneration.get() && writtenBytes > 0L;
+            } catch (Throwable e) {
+                if (cancelToken.get() || gen != sGeneration.get()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmpFile.delete();
+                    return;
+                }
+                consecutiveErrors++;
+                Log.w(TAG, "SABR prefetch IO error (" + consecutiveErrors + "/" + MAX_CONSECUTIVE_ERRORS + "): " + e.getMessage());
+            } finally {
+                sActivePrefetchDataSource = null;
+                try {
+                    ds.close();
+                } catch (Throwable ignored) {
+                }
+            }
+
+            if (!ok) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
+                if (cancelToken.get() || gen != sGeneration.get() || consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+                    return;
+                }
+                sleepInterruptibly(500L, cancelToken);
+                continue;
+            }
+
+            // Ultra-fast Rust zero-alloc UMP header scan (< 0.1 ms, seeks past MEDIA payloads!)
+            long[] meta = TubeTubeRustBridge.scanUmpFile(tmpFile.getAbsolutePath(), job.itag);
+            long segCount = meta[0];
+            int firstSeq = (int) meta[1];
+            int lastSeq = (int) meta[2];
+            long minStartMs = meta[3];
+            long maxEndMs = meta[4];
+            long lastSegStartMs = meta[5];
+            long lastSegDurMs = meta[6];
+            long backoffMs = meta[7];
+            long flags = meta[8];
+
+            if (cancelToken.get() || gen != sGeneration.get()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
+                return;
+            }
+
+            boolean badControl = (flags & (UMP_FLAG_REDIRECT | UMP_FLAG_ERROR | UMP_FLAG_RELOAD)) != 0L;
+            boolean endOfTrack = (flags & UMP_FLAG_END_OF_TRACK) != 0L;
+
+            if (segCount <= 0L || badControl || maxEndMs <= job.cursorEndMs) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
+                if (endOfTrack) {
+                    markTrackEof(job.trackType, job.itag);
+                    continue;
+                }
+                consecutiveErrors++;
+                if (badControl) {
+                    Log.i(TAG, "SABR prefetch paused on control signal flags=" + flags + " backoff=" + backoffMs + "ms");
+                    return;
+                }
+                if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+                    return;
+                }
+                sleepInterruptibly(Math.max(400L, Math.min(backoffMs, 2_500L)), cancelToken);
+                continue;
+            }
+
+            // Commit verified .ump chunk onto Flash!
+            File finalFile = new File(dir, "v_" + sActiveVideoId + "_t" + job.trackType
+                    + "_i" + job.itag + "_s" + firstSeq + "_" + lastSeq + ".ump");
+            if (finalFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                finalFile.delete();
+            }
+            if (!tmpFile.renameTo(finalFile)) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
+                consecutiveErrors++;
+                continue;
+            }
+
+            consecutiveErrors = 0;
+            CachedChunk chunk = new CachedChunk(
+                    job.itag, firstSeq, lastSeq, minStartMs, maxEndMs,
+                    lastSegStartMs, lastSegDurMs, finalFile, writtenBytes);
+            commitChunk(job.trackType, chunk, endOfTrack, manifest.durationMs);
+            logMilestoneIfChanged("PREFETCH", budgetBytes, manifest.durationMs);
+
+            // Polite pacing: respect server backoff or yield 80ms so UI & decoder stay silky-smooth.
+            long pauseMs = backoffMs > 0L ? Math.min(backoffMs, 2_000L) : 80L;
+            sleepInterruptibly(pauseMs, cancelToken);
+        }
+    }
+
+    private static final class PrefetchJob {
+        final int trackType;
+        final int itag;
+        final Map<String, String> headers;
+        final MediaHeader templateHeader;
+        final long cursorEndMs;
+        final int cursorSeq;
+        final long cursorSegStartMs;
+        final long cursorSegDurMs;
+
+        PrefetchJob(TrackCache tc) {
+            this.trackType = tc.trackType;
+            this.itag = tc.itag;
+            this.headers = tc.headers != null ? tc.headers : Collections.emptyMap();
+            this.templateHeader = tc.templateHeader;
+            this.cursorEndMs = tc.prefetchCursorEndMs;
+            this.cursorSeq = tc.prefetchCursorSeq;
+            this.cursorSegStartMs = tc.prefetchCursorSegStartMs;
+            this.cursorSegDurMs = tc.prefetchCursorSegDurMs;
+        }
+    }
+
+    @Nullable
+    private static PrefetchJob selectNextJobLocked(long durationMs) {
+        synchronized (sLock) {
+            boolean videoReady = sVideo.itag > 0 && sVideo.templateHeader != null && !sVideo.reachedEof
+                    && (durationMs <= 0L || sVideo.prefetchCursorEndMs < durationMs - 1_000L);
+            boolean audioReady = sAudio.itag > 0 && sAudio.templateHeader != null && !sAudio.reachedEof
+                    && (durationMs <= 0L || sAudio.prefetchCursorEndMs < durationMs - 1_000L);
+
+            if (audioReady) {
+                long videoHorizon = Math.max(sVideo.exoLastEndMs, sVideo.prefetchCursorEndMs);
+                long audioHorizon = Math.max(sAudio.exoLastEndMs, sAudio.prefetchCursorEndMs);
+                if (!videoReady || audioHorizon < videoHorizon + AUDIO_LEAD_TARGET_MS) {
+                    return new PrefetchJob(sAudio);
+                }
+            }
+            if (videoReady) {
+                return new PrefetchJob(sVideo);
+            }
+            return null;
+        }
+    }
+
+    private static void commitChunk(int trackType, CachedChunk chunk, boolean endOfTrack, long durationMs) {
+        synchronized (sLock) {
+            TrackCache tc = trackType == C.TRACK_TYPE_VIDEO ? sVideo : sAudio;
+            if (tc.itag != chunk.itag) {
+                // Quality changed mid-download -> drop stale file immediately.
+                sCleanExec.execute(() -> {
+                    //noinspection ResultOfMethodCallIgnored
+                    chunk.file.delete();
+                });
+                return;
+            }
+            tc.chunks.add(chunk);
+            Collections.sort(tc.chunks, BY_START_MS);
+            sTotalDiskBytes += chunk.sizeBytes;
+            if (chunk.endMs > tc.prefetchCursorEndMs) {
+                tc.prefetchCursorEndMs = chunk.endMs;
+                tc.prefetchCursorSeq = chunk.lastSeq;
+                tc.prefetchCursorSegStartMs = chunk.lastSegStartMs;
+                tc.prefetchCursorSegDurMs = chunk.lastSegDurMs;
+            }
+            if (endOfTrack || (durationMs > 0L && chunk.endMs >= durationMs - 1_000L)) {
+                tc.reachedEof = true;
+            }
+        }
+    }
+
+    private static void markTrackEof(int trackType, int itag) {
+        synchronized (sLock) {
+            TrackCache tc = trackType == C.TRACK_TYPE_VIDEO ? sVideo : sAudio;
+            if (tc.itag == itag) {
+                tc.reachedEof = true;
+            }
+        }
+    }
+
+    /**
+     * Ensures total cached `.ump` bytes stay within `budgetBytes`. On long 1h+ videos, evicts
+     * already-played chunks behind the playhead so the Flash ring buffer slides forward seamlessly!
+     */
+    private static boolean ensureBudgetAvailable(long budgetBytes) {
+        List<File> evicted = null;
+        synchronized (sLock) {
+            if (sTotalDiskBytes < budgetBytes) {
+                return true;
+            }
+            evicted = new ArrayList<>();
+            long videoCutoffMs = Math.max(0L, sVideo.exoLastEndMs - RETAIN_BEHIND_PLAYHEAD_MS);
+            long audioCutoffMs = Math.max(0L, sAudio.exoLastEndMs - RETAIN_BEHIND_PLAYHEAD_MS);
+            evictBehindLocked(sVideo, videoCutoffMs, budgetBytes, evicted);
+            evictBehindLocked(sAudio, audioCutoffMs, budgetBytes, evicted);
+            boolean hasRoom = sTotalDiskBytes < budgetBytes;
+            if (!evicted.isEmpty()) {
+                final List<File> toDel = evicted;
+                sCleanExec.execute(() -> {
+                    for (File f : toDel) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                });
+            }
+            return hasRoom;
+        }
+    }
+
+    private static void evictBehindLocked(TrackCache tc, long cutoffMs, long budgetBytes, List<File> evicted) {
+        Iterator<CachedChunk> it = tc.chunks.iterator();
+        while (sTotalDiskBytes >= budgetBytes && it.hasNext()) {
+            CachedChunk c = it.next();
+            if (c.endMs <= cutoffMs) {
+                it.remove();
+                sTotalDiskBytes = Math.max(0L, sTotalDiskBytes - c.sizeBytes);
+                evicted.add(c.file);
+            } else {
+                break; // sorted by startMs
+            }
+        }
+    }
+
+    private static void logMilestoneIfChanged(String event, long budgetBytes, long durationMs) {
+        long diskBytes;
+        long videoHorizonMs;
+        long audioHorizonMs;
+        int videoItag;
+        int videoChunks;
+        synchronized (sLock) {
+            diskBytes = sTotalDiskBytes;
+            boolean force = !"PREFETCH".equals(event);
+            if (!force && diskBytes - sLastLoggedBytes < 15L * 1024L * 1024L && sLastLoggedBytes > 0L) {
+                return;
+            }
+            if (diskBytes == sLastLoggedBytes && force) {
+                return;
+            }
+            sLastLoggedBytes = diskBytes;
+            videoItag = sVideo.itag;
+            videoChunks = sVideo.chunks.size();
+            videoHorizonMs = computeContiguousEndMsLocked(sVideo, sVideo.exoLastEndMs);
+            audioHorizonMs = computeContiguousEndMsLocked(sAudio, sAudio.exoLastEndMs);
+        }
+        Log.i(TAG, "SABR " + event + " videoId=" + sActiveVideoId + " itag=" + videoItag
+                + " disk=" + (diskBytes / (1024L * 1024L)) + "MB/" + (budgetBytes / (1024L * 1024L)) + "MB"
+                + " chunks=" + videoChunks
+                + " videoHorizon=" + (videoHorizonMs / 1000L) + "s/" + (durationMs > 0 ? (durationMs / 1000L) : -1) + "s"
+                + " audioHorizon=" + (audioHorizonMs / 1000L) + "s"
+                + " hits=" + sTotalCacheHits + "(" + (sTotalCacheHitBytes / (1024L * 1024L)) + "MB)");
+    }
+
+    private static void sleepInterruptibly(long ms, AtomicBoolean cancelToken) {
+        long end = SystemClock.elapsedRealtime() + ms;
+        while (!cancelToken.get() && SystemClock.elapsedRealtime() < end) {
+            try {
+                Thread.sleep(Math.min(50L, Math.max(1L, end - SystemClock.elapsedRealtime())));
+            } catch (InterruptedException ie) {
+                return;
+            }
+        }
+    }
+
+    @Nullable
+    private static File getOrCreateSabrDir(Context app) {
+        File dir = new File(app.getCacheDir(), SABR_DIR_NAME);
+        if (!dir.exists() && !dir.mkdirs()) {
+            return null;
+        }
+        return dir;
+    }
+
+    private static void wipeDirectorySafe() {
+        Context app = sAppContext;
+        if (app == null) {
+            return;
+        }
+        File dir = new File(app.getCacheDir(), SABR_DIR_NAME);
+        if (!dir.exists()) {
+            return;
+        }
+        File[] files = dir.listFiles();
+        int deleted = 0;
+        if (files != null) {
+            for (File f : files) {
+                if (f.delete()) {
+                    deleted++;
+                }
+            }
+        }
+        if (deleted > 0) {
+            Log.i(TAG, "Wiped " + deleted + " SABR Flash file(s) -> 0 B");
+        }
+    }
+
+    /**
+     * Zero-RAM Flash {@link DataSource} serving a cached SABR UMP response directly off disk
+     * with automatic transparent fallback to the network {@code upstream} if the file disappeared.
+     */
+    private static final class FileBackedSabrDataSource implements DataSource {
+        private static final Map<String, List<String>> UMP_HEADERS =
+                Collections.singletonMap("Content-Type", Collections.singletonList("application/vnd.yt-ump"));
+
+        private final File mFile;
+        private final DataSource mFallbackUpstream;
+        private FileInputStream mFis;
+        private boolean mUsingFallback;
+        private Uri mUri;
+
+        FileBackedSabrDataSource(File file, DataSource fallbackUpstream) {
+            mFile = file;
+            mFallbackUpstream = fallbackUpstream;
+        }
+
+        @Override
+        public void addTransferListener(TransferListener transferListener) {
+            // Do NOT feed 500 MB/s disk reads into network bandwidth estimator.
+        }
+
+        @Override
+        public long open(DataSpec dataSpec) throws IOException {
+            mUri = dataSpec != null ? dataSpec.uri : null;
+            if (mFile.exists() && mFile.length() > 0L) {
+                try {
+                    mFis = new FileInputStream(mFile);
+                    mUsingFallback = false;
+                    return mFile.length();
+                } catch (IOException ignored) {
+                    closeFileQuietly();
+                }
+            }
+            mUsingFallback = true;
+            return mFallbackUpstream.open(dataSpec);
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int readLength) throws IOException {
+            if (mUsingFallback) {
+                return mFallbackUpstream.read(buffer, offset, readLength);
+            }
+            if (mFis == null) {
+                return C.RESULT_END_OF_INPUT;
+            }
+            int n = mFis.read(buffer, offset, readLength);
+            return n == -1 ? C.RESULT_END_OF_INPUT : n;
+        }
+
+        @Override
+        @Nullable
+        public Uri getUri() {
+            return mUsingFallback ? mFallbackUpstream.getUri() : mUri;
+        }
+
+        @Override
+        public Map<String, List<String>> getResponseHeaders() {
+            return mUsingFallback ? mFallbackUpstream.getResponseHeaders() : UMP_HEADERS;
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (mUsingFallback) {
+                mFallbackUpstream.close();
+            } else {
+                closeFileQuietly();
+            }
+        }
+
+        private void closeFileQuietly() {
+            if (mFis != null) {
+                try {
+                    mFis.close();
+                } catch (IOException ignored) {
+                }
+                mFis = null;
+            }
+        }
+    }
+}

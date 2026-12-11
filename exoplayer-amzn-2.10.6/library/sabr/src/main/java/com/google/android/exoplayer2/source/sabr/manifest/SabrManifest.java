@@ -551,12 +551,21 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
      *
      * @param lastSegment the format's segment taken as the newest one buffered: its sequence number, start and duration
      */
+    public String getVideoId() {
+        return videoId;
+    }
+
+    public synchronized VideoPlaybackAbrRequest createVodPrefetchRequest(
+            int trackType, long startTimeMs, @Nullable MediaHeader lastSegment) {
+        return createVideoPlaybackAbrRequest(trackType, false, startTimeMs * 1_000L, lastSegment);
+    }
+
     public VideoPlaybackAbrRequest createLiveRequestAfter(int trackType, MediaHeader lastSegment) {
         return createVideoPlaybackAbrRequest(trackType, false,
                 (lastSegment.getStartMs() + lastSegment.getDurationMs()) * 1_000L, lastSegment);
     }
 
-    private VideoPlaybackAbrRequest createVideoPlaybackAbrRequest(int trackType, boolean isInit, long seekTimeUs,
+    private synchronized VideoPlaybackAbrRequest createVideoPlaybackAbrRequest(int trackType, boolean isInit, long seekTimeUs,
                                                                   @Nullable MediaHeader lastSegment) {
         SabrStream activeStream = sabrStreams.get(trackType);
 

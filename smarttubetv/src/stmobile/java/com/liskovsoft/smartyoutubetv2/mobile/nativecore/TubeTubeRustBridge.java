@@ -1583,6 +1583,23 @@ public final class TubeTubeRustBridge {
         return JavaStreamSpanFallback.stats(generation, exoVideoByteEnd);
     }
 
+    /**
+     * Scans a SABR UMP response file on Flash (seeking past multi-MB MEDIA payloads in native Rust).
+     * Returns {@code [segCount, firstSeq, lastSeq, minStartMs, maxEndMs, lastSegStartMs, lastSegDurMs, backoffMs, controlFlags]}.
+     */
+    public static long[] scanUmpFile(String filePath, int expectedItag) {
+        if (filePath == null || filePath.isEmpty()) {
+            return new long[9];
+        }
+        if (sNativeLoaded) {
+            long[] res = nativeScanUmpFile(filePath, expectedItag);
+            if (res != null && res.length >= 9) {
+                return res;
+            }
+        }
+        return new long[9];
+    }
+
     static long[] parseStreamUrlJava(String uri) {
         if (uri == null || !uri.contains("/videoplayback")
                 || uri.contains("/api/timedtext")
@@ -1902,4 +1919,5 @@ public final class TubeTubeRustBridge {
     private static native long[] nativeStreamCachePlanPrefetch(long generation, boolean isAudio, int itag, long cursorByte, long maxAheadBytes, long chunkBytes, long totalBudgetBytes);
     private static native long nativeStreamCacheDiskBufferedMs(long generation, long exoPosMs, long exoBufferedMs, long durationMs, long exoVideoByteEnd);
     private static native long[] nativeStreamCacheStats(long generation, long exoVideoByteEnd);
+    private static native long[] nativeScanUmpFile(String path, int expectedItag);
 }

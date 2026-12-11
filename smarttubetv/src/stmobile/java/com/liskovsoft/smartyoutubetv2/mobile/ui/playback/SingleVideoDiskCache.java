@@ -186,7 +186,7 @@ public final class SingleVideoDiskCache {
 
             @Override
             public void onSabrOpened(@Nullable MediaItemFormatInfo formatInfo) {
-                handleNonDashOpened("sabr", formatInfo != null ? formatInfo.getVideoId() : null);
+                handleSabrOpened(formatInfo);
             }
 
             @Override
@@ -200,22 +200,35 @@ public final class SingleVideoDiskCache {
             }
         };
 
+        // Install SABR VOD Flash disk ring cache hook alongside DASH SimpleCache.
+        SabrVodDiskCache.install(sAppContext);
         // Clean any leftover disk cache files from a previous crash/kill so cold start begins at 0 B.
         sCleanupExecutor.execute(SingleVideoDiskCache::purgeAllDiskKeysSafe);
-        Log.i(TAG, "Installed 2-tier RAM+Disk buffer hooks (ram4g=" + hasAtLeast4GbRam
+        Log.i(TAG, "Installed 2-tier RAM+Disk buffer hooks (DASH + SABR, ram4g=" + hasAtLeast4GbRam
                 + ", wifiCap=" + (SingleVideoDiskCachePolicy.WIFI_BUDGET_BYTES / SingleVideoDiskCachePolicy.MB)
                 + "MB, cellCap=" + (SingleVideoDiskCachePolicy.CELLULAR_BUDGET_BYTES / SingleVideoDiskCachePolicy.MB) + "MB)");
     }
 
-    /** True when the currently open source is a non-live DASH VOD backed by Flash disk cache. */
+    /** True when the currently open source is a non-live VOD (DASH or SABR) backed by Flash disk cache. */
     public static boolean isDiskCacheActiveForCurrentSource() {
-        return sDiskCacheActiveForSource && !sCurrentSourceLive;
+        return (sDiskCacheActiveForSource && !sCurrentSourceLive) || SabrVodDiskCache.isActiveForCurrentSource();
+    }
+
+    /** Shared foreground-only gate used by both DASH and SABR Flash prefetch workers. */
+    static boolean isForegroundPrefetchAllowed() {
+        return sForegroundVisible && !sBackgroundAudioOnly && !sCurrentSourceLive;
+    }
+
+    /** Shared network + free-storage disk budget helper used by both DASH and SABR Flash prefetchers. */
+    static long computeCurrentDiskBudgetBytes(Context app) {
+        return readNetworkAndStorageBudget(app).budgetBytes;
     }
 
     /** Updates player UI foreground visibility; leaving foreground cancels prefetch immediately. */
     public static void onPlayerForegroundChanged(boolean visible, String reason) {
         boolean prev = sForegroundVisible;
         sForegroundVisible = visible;
+        SabrVodDiskCache.onForegroundOrAudioGateChanged(visible && !sBackgroundAudioOnly, reason);
         if (!visible) {
             cancelPrefetchImmediate("fg_false:" + reason);
         } else if (!prev) {
@@ -227,6 +240,7 @@ public final class SingleVideoDiskCache {
     /** Updates background audio-only (MP3) state; entering MP3 cancels video prefetch immediately. */
     public static void onBackgroundAudioOnlyChanged(boolean audioOnly, String reason) {
         sBackgroundAudioOnly = audioOnly;
+        SabrVodDiskCache.onForegroundOrAudioGateChanged(!audioOnly && sForegroundVisible, reason);
         if (audioOnly) {
             cancelPrefetchImmediate("bg_audio:" + reason);
         } else if (sForegroundVisible) {
@@ -237,12 +251,14 @@ public final class SingleVideoDiskCache {
     /** Called by {@code MobileApplication} when every activity has stopped (user left the app). */
     public static void onAppBackgrounded() {
         sForegroundVisible = false;
+        SabrVodDiskCache.cancelImmediate("app_backgrounded");
         cancelPrefetchImmediate("app_backgrounded");
     }
 
     /** Called when player screen is explicitly closed/destroyed (not merely paused for bg MP3). */
     public static void onPlayerDestroyed() {
         sForegroundVisible = false;
+        SabrVodDiskCache.resetAndWipe("player_destroyed");
         cancelPrefetchImmediate("player_destroyed");
         sDiskCacheActiveForSource = false;
         sActiveVideoId = "";
@@ -256,11 +272,17 @@ public final class SingleVideoDiskCache {
 
     /**
      * Returns the combined timeline buffered position (max of ExoPlayer RAM buffer and contiguous
-     * Flash disk buffer) clamped to {@code [0..durationMs]}.
+     * Flash disk buffer across DASH or SABR) clamped to {@code [0..durationMs]}.
      */
     public static long getDiskBufferedPositionMs(long exoPosMs, long exoBufferedMs, long durationMs) {
         long base = Math.max(0L, Math.max(exoBufferedMs, exoPosMs));
-        if (!sDiskCacheActiveForSource || sCurrentSourceLive || sBackgroundAudioOnly) {
+        if (sCurrentSourceLive || sBackgroundAudioOnly) {
+            return durationMs > 0L ? Math.min(base, durationMs) : base;
+        }
+        if (SabrVodDiskCache.isActiveForCurrentSource()) {
+            return SabrVodDiskCache.getDiskBufferedPositionMs(exoPosMs, exoBufferedMs, durationMs);
+        }
+        if (!sDiskCacheActiveForSource) {
             return durationMs > 0L ? Math.min(base, durationMs) : base;
         }
         long gen = sGeneration.get();
@@ -286,6 +308,7 @@ public final class SingleVideoDiskCache {
     // ---- MediaSource lifecycle hooks -------------------------------------------------------
 
     private static void handleDashOpened(@Nullable MediaItemFormatInfo formatInfo) {
+        SabrVodDiskCache.resetAndWipe("switched_to_dash");
         String videoId = formatInfo != null && formatInfo.getVideoId() != null ? formatInfo.getVideoId() : "";
         boolean isLive = formatInfo != null && formatInfo.isLive();
 
@@ -321,7 +344,30 @@ public final class SingleVideoDiskCache {
         schedulePrefetchKick(SingleVideoDiskCachePolicy.WARMUP_DELAY_MS);
     }
 
+    private static void handleSabrOpened(@Nullable MediaItemFormatInfo formatInfo) {
+        String videoId = formatInfo != null && formatInfo.getVideoId() != null ? formatInfo.getVideoId() : "";
+        boolean isLive = formatInfo != null && formatInfo.isLive();
+        // Clear DASH SimpleCache cleanly whenever playing a SABR source.
+        cancelPrefetchImmediate("switched_to_sabr");
+        sDiskCacheActiveForSource = false;
+        sCurrentSourceLive = isLive;
+        sActiveVideoId = videoId;
+        sLastLoggedMilestoneBytes = 0L;
+        sGeneration.set(TubeTubeRustBridge.streamCacheClear());
+        synchronized (sTrackLock) {
+            sVideoTrack.reset();
+            sAudioTrack.reset();
+        }
+        sCleanupExecutor.execute(SingleVideoDiskCache::purgeAllDiskKeysSafe);
+        if (isLive || videoId.isEmpty()) {
+            SabrVodDiskCache.resetAndWipe(isLive ? "sabr_live" : "sabr_no_id");
+        } else {
+            SabrVodDiskCache.onSabrVodOpened(videoId);
+        }
+    }
+
     private static void handleNonDashOpened(String sourceTag, @Nullable String videoId) {
+        SabrVodDiskCache.resetAndWipe("non_sabr:" + sourceTag);
         cancelPrefetchImmediate("non_dash:" + sourceTag);
         sDiskCacheActiveForSource = false;
         sCurrentSourceLive = "dash_live".equals(sourceTag) || "hls".equals(sourceTag);
@@ -338,6 +384,7 @@ public final class SingleVideoDiskCache {
     }
 
     private static void handlePlayerReleased() {
+        SabrVodDiskCache.resetAndWipe("player_released");
         cancelPrefetchImmediate("player_released");
         // Keep cached spans only if background audio-only isn't tearing down the app;
         // on full player release, ExoPlayer itself is gone so wipe disk cache to 0 B.

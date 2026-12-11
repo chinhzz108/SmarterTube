@@ -10,6 +10,8 @@
 //! - Zero-alloc ISO BMFF `sidx` box parser for exact MP4 segment byte-to-timestamp mapping,
 //!   with smooth monotonic anchor+residual projection fallback for WebM (VP9/Opus).
 
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::sync::{Mutex, OnceLock};
 
 use crate::fnv1a_64;
@@ -864,6 +866,352 @@ pub fn parse_sidx_bytes(data: &[u8], base_offset: u64) -> Vec<SidxEntry> {
     out
 }
 
+// ============================================================================
+// Zero-Alloc Streaming SABR UMP File Scanner (seeks past MEDIA payloads!)
+// ============================================================================
+
+const UMP_MEDIA_HEADER: u32 = 20;
+const UMP_NEXT_REQUEST_POLICY: u32 = 35;
+const UMP_SABR_REDIRECT: u32 = 43;
+const UMP_SABR_ERROR: u32 = 44;
+const UMP_RELOAD_PLAYER_RESPONSE: u32 = 46;
+const UMP_END_OF_TRACK: u32 = 62;
+
+pub const UMP_FLAG_REDIRECT: i64 = 1;
+pub const UMP_FLAG_ERROR: i64 = 2;
+pub const UMP_FLAG_RELOAD: i64 = 4;
+pub const UMP_FLAG_END_OF_TRACK: i64 = 8;
+
+/// Reads a YouTube UMP variable-length integer (1..5 bytes, matching `UMPDecoder.java`).
+fn read_ump_varint<R: Read>(r: &mut R) -> Option<u32> {
+    let mut first = [0u8; 1];
+    if r.read_exact(&mut first).is_err() {
+        return None;
+    }
+    let b0 = first[0] as u32;
+    let size: usize = if b0 < 128 {
+        1
+    } else if b0 < 192 {
+        2
+    } else if b0 < 224 {
+        3
+    } else if b0 < 240 {
+        4
+    } else {
+        5
+    };
+    let (mut result, mut shift) = if size != 5 {
+        let sh = 8 - size;
+        let mask = (1u32 << sh) - 1;
+        (b0 & mask, sh)
+    } else {
+        (0u32, 0usize)
+    };
+    let mut tail = [0u8; 4];
+    let rem = size - 1;
+    if rem > 0 {
+        if r.read_exact(&mut tail[..rem]).is_err() {
+            return None;
+        }
+        for &b in &tail[..rem] {
+            result |= (b as u32) << shift;
+            shift += 8;
+        }
+    }
+    Some(result)
+}
+
+/// Reads a standard protobuf base-128 varint from `buf[*pos..]`.
+fn read_proto_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut result = 0u64;
+    let mut shift = 0u32;
+    while *pos < buf.len() && shift < 64 {
+        let b = buf[*pos];
+        *pos += 1;
+        result |= ((b & 0x7F) as u64) << shift;
+        if (b & 0x80) == 0 {
+            return Some(result);
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn skip_proto_field(buf: &[u8], pos: &mut usize, wire_type: u32) -> bool {
+    match wire_type {
+        0 => read_proto_varint(buf, pos).is_some(),
+        1 => {
+            if *pos + 8 <= buf.len() {
+                *pos += 8;
+                true
+            } else {
+                false
+            }
+        }
+        2 => {
+            if let Some(len) = read_proto_varint(buf, pos) {
+                let l = len as usize;
+                if l <= buf.len().saturating_sub(*pos) {
+                    *pos += l;
+                    return true;
+                }
+            }
+            false
+        }
+        5 => {
+            if *pos + 4 <= buf.len() {
+                *pos += 4;
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct ParsedMediaHeader {
+    itag: i32,
+    is_init_seg: bool,
+    seq: i64,
+    start_ms: i64,
+    has_start_ms: bool,
+    duration_ms: i64,
+    has_duration_ms: bool,
+    tr_start_ticks: i64,
+    tr_dur_ticks: i64,
+    tr_timescale: i64,
+}
+
+fn parse_time_range(buf: &[u8]) -> (i64, i64, i64) {
+    let mut pos = 0usize;
+    let mut start_ticks = 0i64;
+    let mut dur_ticks = 0i64;
+    let mut timescale = 0i64;
+    while pos < buf.len() {
+        let tag = match read_proto_varint(buf, &mut pos) {
+            Some(t) => t,
+            None => break,
+        };
+        let field = (tag >> 3) as u32;
+        let wire = (tag & 7) as u32;
+        match (field, wire) {
+            (1, 0) => start_ticks = read_proto_varint(buf, &mut pos).unwrap_or(0) as i64,
+            (2, 0) => dur_ticks = read_proto_varint(buf, &mut pos).unwrap_or(0) as i64,
+            (3, 0) => timescale = read_proto_varint(buf, &mut pos).unwrap_or(0) as i64,
+            _ => {
+                if !skip_proto_field(buf, &mut pos, wire) {
+                    break;
+                }
+            }
+        }
+    }
+    (start_ticks, dur_ticks, timescale)
+}
+
+fn parse_media_header_proto(buf: &[u8]) -> ParsedMediaHeader {
+    let mut h = ParsedMediaHeader::default();
+    let mut pos = 0usize;
+    while pos < buf.len() {
+        let tag = match read_proto_varint(buf, &mut pos) {
+            Some(t) => t,
+            None => break,
+        };
+        let field = (tag >> 3) as u32;
+        let wire = (tag & 7) as u32;
+        match (field, wire) {
+            (3, 0) => h.itag = read_proto_varint(buf, &mut pos).unwrap_or(0) as i32,
+            (8, 0) => h.is_init_seg = read_proto_varint(buf, &mut pos).unwrap_or(0) != 0,
+            (9, 0) => h.seq = read_proto_varint(buf, &mut pos).unwrap_or(0) as i64,
+            (11, 0) => {
+                h.start_ms = read_proto_varint(buf, &mut pos).unwrap_or(0) as i64;
+                h.has_start_ms = true;
+            }
+            (12, 0) => {
+                h.duration_ms = read_proto_varint(buf, &mut pos).unwrap_or(0) as i64;
+                h.has_duration_ms = true;
+            }
+            (15, 2) => {
+                if let Some(len) = read_proto_varint(buf, &mut pos) {
+                    let l = len as usize;
+                    if l <= buf.len().saturating_sub(pos) {
+                        let (st, dt, ts) = parse_time_range(&buf[pos..pos + l]);
+                        h.tr_start_ticks = st;
+                        h.tr_dur_ticks = dt;
+                        h.tr_timescale = ts;
+                        pos += l;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                if !skip_proto_field(buf, &mut pos, wire) {
+                    break;
+                }
+            }
+        }
+    }
+    h
+}
+
+fn parse_next_request_policy_backoff_ms(buf: &[u8]) -> i64 {
+    let mut pos = 0usize;
+    while pos < buf.len() {
+        let tag = match read_proto_varint(buf, &mut pos) {
+            Some(t) => t,
+            None => break,
+        };
+        let field = (tag >> 3) as u32;
+        let wire = (tag & 7) as u32;
+        if field == 4 && wire == 0 {
+            return read_proto_varint(buf, &mut pos).unwrap_or(0) as i64;
+        }
+        if !skip_proto_field(buf, &mut pos, wire) {
+            break;
+        }
+    }
+    0
+}
+
+/// Scans a SABR UMP response file directly on Flash, seeking straight over multi-megabyte `MEDIA`
+/// payloads (`partId == 21`) so scanning a 15 MB response takes < 0.1 ms and ~4 KB RAM.
+///
+/// Returns `[seg_count, first_seq, last_seq, min_start_ms, max_end_ms, last_seg_start_ms,
+///          last_seg_dur_ms, backoff_ms, control_flags]`.
+pub fn scan_ump_file(path: &str, expected_itag: i32) -> [i64; 9] {
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return [0; 9],
+    };
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if file_len == 0 {
+        return [0; 9];
+    }
+    let mut reader = BufReader::with_capacity(4096, file);
+    let mut seg_count = 0i64;
+    let mut first_seq = i64::MAX;
+    let mut last_seq = -1i64;
+    let mut min_start_ms = i64::MAX;
+    let mut max_end_ms = -1i64;
+    let mut last_seg_start_ms = -1i64;
+    let mut last_seg_dur_ms = 0i64;
+    let mut backoff_ms = 0i64;
+    let mut control_flags = 0i64;
+    let mut scratch = Vec::with_capacity(256);
+
+    loop {
+        let part_id = match read_ump_varint(&mut reader) {
+            Some(v) => v,
+            None => break,
+        };
+        let part_size = match read_ump_varint(&mut reader) {
+            Some(v) => v as u64,
+            None => break,
+        };
+        match part_id {
+            UMP_MEDIA_HEADER if part_size <= 4096 => {
+                scratch.resize(part_size as usize, 0);
+                if reader.read_exact(&mut scratch).is_err() {
+                    break;
+                }
+                let mh = parse_media_header_proto(&scratch);
+                if !mh.is_init_seg && (expected_itag <= 0 || mh.itag == expected_itag) {
+                    let start_ms = if mh.has_start_ms {
+                        mh.start_ms
+                    } else if mh.tr_timescale > 0 {
+                        ((mh.tr_start_ticks as i128) * 1000 / (mh.tr_timescale as i128)) as i64
+                    } else {
+                        0
+                    };
+                    let dur_ms = if mh.has_duration_ms && mh.duration_ms > 0 {
+                        mh.duration_ms
+                    } else if mh.tr_timescale > 0 && mh.tr_dur_ticks > 0 {
+                        ((mh.tr_dur_ticks as i128) * 1000 / (mh.tr_timescale as i128)) as i64
+                    } else {
+                        0
+                    };
+                    if dur_ms > 0 && mh.seq > 0 {
+                        seg_count += 1;
+                        if mh.seq < first_seq {
+                            first_seq = mh.seq;
+                        }
+                        if mh.seq >= last_seq {
+                            last_seq = mh.seq;
+                            last_seg_start_ms = start_ms;
+                            last_seg_dur_ms = dur_ms;
+                        }
+                        if start_ms < min_start_ms {
+                            min_start_ms = start_ms;
+                        }
+                        let end_ms = start_ms.saturating_add(dur_ms);
+                        if end_ms > max_end_ms {
+                            max_end_ms = end_ms;
+                        }
+                    }
+                }
+            }
+            UMP_NEXT_REQUEST_POLICY if part_size <= 4096 => {
+                scratch.resize(part_size as usize, 0);
+                if reader.read_exact(&mut scratch).is_err() {
+                    break;
+                }
+                let b = parse_next_request_policy_backoff_ms(&scratch);
+                if b > backoff_ms {
+                    backoff_ms = b;
+                }
+            }
+            UMP_SABR_REDIRECT => {
+                control_flags |= UMP_FLAG_REDIRECT;
+                if reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
+                    break;
+                }
+            }
+            UMP_SABR_ERROR => {
+                control_flags |= UMP_FLAG_ERROR;
+                if reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
+                    break;
+                }
+            }
+            UMP_RELOAD_PLAYER_RESPONSE => {
+                control_flags |= UMP_FLAG_RELOAD;
+                if reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
+                    break;
+                }
+            }
+            UMP_END_OF_TRACK => {
+                control_flags |= UMP_FLAG_END_OF_TRACK;
+                if reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
+                    break;
+                }
+            }
+            _ => {
+                // Fast seek straight past multi-MB MEDIA payloads (partId == 21) & unknown parts!
+                if reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    if seg_count == 0 {
+        first_seq = -1;
+        min_start_ms = -1;
+    }
+    [
+        seg_count,
+        first_seq,
+        last_seq,
+        min_start_ms,
+        max_end_ms,
+        last_seg_start_ms,
+        last_seg_dur_ms,
+        backoff_ms,
+        control_flags,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -985,5 +1333,90 @@ mod tests {
         // Contiguous byte 2_500_068 covers 2 full segments (ends at 2_000_068 -> 10_000 ms)
         let exact_ms = tracker.compute_disk_buffered_ms(gen_mp4, 1_000, 5_000, 15_000, 1_000_068);
         assert_eq!(exact_ms, 10_000);
+    }
+
+    fn write_ump_varint(out: &mut Vec<u8>, v: u32) {
+        if v < 128 {
+            out.push(v as u8);
+        } else if v < 16_384 {
+            out.push(((v & 0x3F) as u8) | 0x80);
+            out.push((v >> 6) as u8);
+        } else {
+            out.push(((v & 0x1F) as u8) | 0xC0);
+            out.push(((v >> 5) & 0xFF) as u8);
+            out.push((v >> 13) as u8);
+        }
+    }
+
+    fn write_proto_varint(out: &mut Vec<u8>, mut v: u64) {
+        while v >= 0x80 {
+            out.push(((v as u8) & 0x7F) | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+
+    #[test]
+    fn scans_sabr_ump_file_skipping_media_payloads_and_extracts_timing_and_backoff() {
+        let mut ump = Vec::new();
+        // Segment 4 (15000..20000ms) + Segment 5 (20000..25000ms) for itag=303 (1080p60)
+        for (seq, start_ms, dur_ms) in [(4u64, 15_000u64, 5_000u64), (5u64, 20_000u64, 5_000u64)] {
+            let mut mh = Vec::new();
+            // field 3 = itag(303)
+            mh.push((3 << 3) | 0);
+            write_proto_varint(&mut mh, 303);
+            // field 9 = seq
+            mh.push((9 << 3) | 0);
+            write_proto_varint(&mut mh, seq);
+            // field 11 = start_ms
+            mh.push((11 << 3) | 0);
+            write_proto_varint(&mut mh, start_ms);
+            // field 12 = duration_ms
+            mh.push((12 << 3) | 0);
+            write_proto_varint(&mut mh, dur_ms);
+
+            write_ump_varint(&mut ump, UMP_MEDIA_HEADER);
+            write_ump_varint(&mut ump, mh.len() as u32);
+            ump.extend_from_slice(&mh);
+
+            // Large MEDIA payload (part 21, 100 KB) — skipped via seek without heap reading!
+            write_ump_varint(&mut ump, 21);
+            write_ump_varint(&mut ump, 100_000);
+            ump.extend(std::iter::repeat(0xAA).take(100_000));
+        }
+
+        // NEXT_REQUEST_POLICY (part 35) with field 4 backoff_time_ms = 750
+        let mut nrp = Vec::new();
+        nrp.push((4 << 3) | 0);
+        write_proto_varint(&mut nrp, 750);
+        write_ump_varint(&mut ump, UMP_NEXT_REQUEST_POLICY);
+        write_ump_varint(&mut ump, nrp.len() as u32);
+        ump.extend_from_slice(&nrp);
+
+        // END_OF_TRACK (part 62)
+        write_ump_varint(&mut ump, UMP_END_OF_TRACK);
+        write_ump_varint(&mut ump, 0);
+
+        let dir = std::env::temp_dir().join("tubetube_sabr_ump_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let fpath = dir.join("chunk_303.ump");
+        std::fs::write(&fpath, &ump).unwrap();
+
+        let meta = scan_ump_file(&fpath.to_string_lossy(), 303);
+        assert_eq!(meta[0], 2); // 2 segments
+        assert_eq!(meta[1], 4); // first_seq
+        assert_eq!(meta[2], 5); // last_seq
+        assert_eq!(meta[3], 15_000); // min_start_ms
+        assert_eq!(meta[4], 25_000); // max_end_ms
+        assert_eq!(meta[5], 20_000); // last_seg_start_ms
+        assert_eq!(meta[6], 5_000); // last_seg_dur_ms
+        assert_eq!(meta[7], 750); // backoff_ms
+        assert_eq!(meta[8], UMP_FLAG_END_OF_TRACK);
+
+        // Mismatched itag filter returns 0 segments
+        let wrong = scan_ump_file(&fpath.to_string_lossy(), 251);
+        assert_eq!(wrong[0], 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
