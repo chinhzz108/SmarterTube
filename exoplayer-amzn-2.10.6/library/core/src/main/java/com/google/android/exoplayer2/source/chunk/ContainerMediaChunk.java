@@ -21,6 +21,7 @@ import com.google.android.exoplayer2.extractor.DefaultExtractorInput;
 import com.google.android.exoplayer2.extractor.Extractor;
 import com.google.android.exoplayer2.extractor.ExtractorInput;
 import com.google.android.exoplayer2.extractor.PositionHolder;
+import com.google.android.exoplayer2.upstream.CancelableDataSource;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSpec;
 import com.google.android.exoplayer2.util.Assertions;
@@ -106,6 +107,9 @@ public class ContainerMediaChunk extends BaseMediaChunk {
   @Override
   public final void cancelLoad() {
     loadCanceled = true;
+    if (dataSource instanceof CancelableDataSource) {
+      ((CancelableDataSource) dataSource).cancel();
+    }
   }
 
   @SuppressWarnings("NonAtomicVolatileUpdate")

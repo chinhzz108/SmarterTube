@@ -18,6 +18,7 @@ import androidx.annotation.Nullable;
 
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.database.ExoDatabaseProvider;
+import com.google.android.exoplayer2.upstream.CancelableDataSource;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSpec;
 import com.google.android.exoplayer2.upstream.DefaultHttpDataSourceFactory;
@@ -72,6 +73,7 @@ public final class SingleVideoDiskCache {
     private static final int PREFETCH_SCRATCH_BYTES = 64 * 1024;
     private static final int MAX_CONSECUTIVE_PREFETCH_ERRORS = 3;
     private static final long SEEK_JUMP_THRESHOLD_BYTES = 2L * 1024L * 1024L;
+    private static final long SEEK_QUIET_WINDOW_MS = 1_500L;
     private static final long LOG_MILESTONE_STEP_BYTES = 20L * 1024L * 1024L;
 
     private static final Object sCacheLock = new Object();
@@ -111,6 +113,7 @@ public final class SingleVideoDiskCache {
     private static volatile boolean sForegroundVisible;
     private static volatile boolean sBackgroundAudioOnly;
     private static volatile long sVideoOpenedElapsedMs;
+    private static volatile long sSeekQuietUntilElapsedMs;
     @Nullable
     private static volatile DataSource.Factory sUpstreamFactory;
 
@@ -333,6 +336,17 @@ public final class SingleVideoDiskCache {
         sForegroundVisible = false;
         SabrVodDiskCache.cancelImmediate("app_backgrounded");
         cancelPrefetchImmediate("app_backgrounded");
+    }
+
+    /**
+     * Called immediately before ExoPlayer executes a user seek (SeekBar, horizontal swipe,
+     * double-tap ±10s, chapters) so any in-flight Flash prefetch yields 100% network + Flash I/O
+     * to the seek request instantaneously.
+     */
+    public static void onUserSeek(long positionMs) {
+        sSeekQuietUntilElapsedMs = SystemClock.elapsedRealtime() + SEEK_QUIET_WINDOW_MS;
+        SabrVodDiskCache.onUserSeek(positionMs);
+        cancelPrefetchImmediate("user_seek");
     }
 
     /** Called when player screen is explicitly closed/destroyed (not merely paused for bg MP3). */
@@ -659,7 +673,7 @@ public final class SingleVideoDiskCache {
         }
     }
 
-    private static final class ObservingCacheDataSource implements DataSource {
+    private static final class ObservingCacheDataSource implements DataSource, CancelableDataSource {
         private final Context mContext;
         private final DataSource mUpstream;
         private final String mBoundVideoId;
@@ -667,7 +681,7 @@ public final class SingleVideoDiskCache {
         private final CacheKeyFactory mBoundKeyFactory;
         private final List<TransferListener> mListeners = new ArrayList<>(2);
         private CacheDataSource mCacheDataSource;
-        private DataSource mActiveDelegate;
+        private volatile DataSource mActiveDelegate;
 
         private boolean mTracking;
         private long mOpenGen;
@@ -816,6 +830,16 @@ public final class SingleVideoDiskCache {
         @Override
         public Map<String, List<String>> getResponseHeaders() {
             return mActiveDelegate != null ? mActiveDelegate.getResponseHeaders() : mUpstream.getResponseHeaders();
+        }
+
+        @Override
+        public void cancel() {
+            DataSource delegate = mActiveDelegate;
+            if (delegate instanceof CancelableDataSource) {
+                ((CancelableDataSource) delegate).cancel();
+            } else if (mUpstream instanceof CancelableDataSource) {
+                ((CancelableDataSource) mUpstream).cancel();
+            }
         }
 
         @Override
@@ -987,6 +1011,11 @@ public final class SingleVideoDiskCache {
         int consecutiveErrors = 0;
 
         while (!cancelToken.get() && gen == sGeneration.get()) {
+            long seekQuietRem = sSeekQuietUntilElapsedMs - SystemClock.elapsedRealtime();
+            if (seekQuietRem > 0L) {
+                schedulePrefetchKick(seekQuietRem);
+                return;
+            }
             NetBudget net = readNetworkAndStorageBudget(app);
             long elapsed = SystemClock.elapsedRealtime() - sVideoOpenedElapsedMs;
             long exoReadBytes;

@@ -33,9 +33,10 @@ public final class MobileLowRamLoadControl extends DefaultLoadControl {
     static final int VOD_MIN_BUFFER_AUDIO_MS = 18_000;
     static final int VOD_MIN_BUFFER_VIDEO_MS = 16_000;
     static final int VOD_MAX_BUFFER_MS = 28_000;
-    static final int VOD_BUFFER_FOR_PLAYBACK_MS = 1_000;
+    static final int VOD_BUFFER_FOR_PLAYBACK_MS = 500;
     static final int VOD_BUFFER_AFTER_REBUFFER_MS = 1_500;
-    static final int VOD_BACK_BUFFER_MS = 2_000;
+    static final int VOD_BACK_BUFFER_HIGH_MEM_MS = 15_000;
+    static final int VOD_BACK_BUFFER_LOW_MEM_MS = 8_000;
 
     /**
      * Minimum playable RAM runway (in playout time, scaled by playback speed up to 14s media)
@@ -87,7 +88,7 @@ public final class MobileLowRamLoadControl extends DefaultLoadControl {
                 VOD_MAX_BUFFER_MS,
                 VOD_BUFFER_FOR_PLAYBACK_MS,
                 VOD_BUFFER_AFTER_REBUFFER_MS,
-                VOD_BACK_BUFFER_MS,
+                hasAtLeast4GbRam ? VOD_BACK_BUFFER_HIGH_MEM_MS : VOD_BACK_BUFFER_LOW_MEM_MS,
                 true,
                 hasAtLeast4GbRam,
                 false);

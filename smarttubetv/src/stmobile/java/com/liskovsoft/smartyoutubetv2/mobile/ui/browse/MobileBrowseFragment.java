@@ -130,6 +130,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     private int mShelfCardWidth;
     private int mCurrentSectionId = -1;
     private int mPendingPlayerSectionId = -1;
+    private String mLastSeenPlayedVideoId;
     /** Guards automatic signed-out Home fallback to a public feed so we never loop. */
     private boolean mGuestFallbackTried;
 
@@ -264,11 +265,26 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     @Override
     public void onResume() {
         super.onResume();
-        // Returning from the video player adds a new watch entry: let History re-fetch cleanly
-        // (L2 Rust cache still renders it instantaneously while live network updates the top row).
-        mMemoryCache.invalidate(accountTag(), MediaGroup.TYPE_HISTORY);
+        // Only invalidate History L1 cache when a video was actually played since our last visit
+        // (reopening from Recents without watching a new video keeps History instant at 0ms).
+        Video played = getContext() != null
+                ? com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter
+                        .instance(getContext()).getVideo()
+                : null;
+        String playedId = played != null ? played.videoId : null;
+        if (playedId != null && !playedId.equals(mLastSeenPlayedVideoId)) {
+            mLastSeenPlayedVideoId = playedId;
+            mMemoryCache.invalidate(accountTag(), MediaGroup.TYPE_HISTORY);
+        }
         updateNotificationsBadge();
-        if (mPresenter != null) {
+        // Defer presenter resume work by 1 frame so returning from long Recents paints Frame 1 smoothly.
+        if (mContentList != null) {
+            mContentList.post(() -> {
+                if (isAdded() && isResumed() && mPresenter != null) {
+                    mPresenter.onViewResumed();
+                }
+            });
+        } else if (mPresenter != null) {
             mPresenter.onViewResumed();
         }
     }
@@ -284,14 +300,12 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     @Override
     public void onStop() {
         super.onStop();
-        // Flush offscreen RecyclerView caches & recycled pools when hidden behind the player or
-        // launcher so offscreen ImageView holders trigger onViewRecycled -> Glide.clear().
+        // Flush offscreen ViewCache so hidden ImageViews release Glide bitmaps via onViewRecycled,
+        // while keeping the bitmap-free RecycledViewPools warm so reopening from long Recents never
+        // stalls Frame 1 re-inflating 10+ XML card layouts from scratch.
         if (mContentList != null) {
             mContentList.setItemViewCacheSize(0);
         }
-        mShelfCardPool.clear();
-        mShelfOuterPool.clear();
-        mGridCardPool.clear();
         mSettingsPool.clear();
     }
 

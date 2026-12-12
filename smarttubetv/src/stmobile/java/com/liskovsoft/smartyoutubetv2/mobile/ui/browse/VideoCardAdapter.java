@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.os.Build;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -210,12 +211,63 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         return true;
     }
 
+    static boolean sameVideoIdentity(@Nullable Video a, @Nullable Video b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null) {
+            return false;
+        }
+        if (a.videoId != null || b.videoId != null) {
+            return a.videoId != null && a.videoId.equals(b.videoId);
+        }
+        if (a.playlistId != null || b.playlistId != null) {
+            return a.playlistId != null && a.playlistId.equals(b.playlistId);
+        }
+        if (a.channelId != null || b.channelId != null) {
+            return a.channelId != null && a.channelId.equals(b.channelId);
+        }
+        return a.equals(b);
+    }
+
+    /**
+     * Resolves which {@link Video} should open on tap. Protects against background SWR live feed
+     * refreshes swapping slot {@code pos} underneath the user's finger between ACTION_DOWN and
+     * ACTION_UP: if the adapter slot was replaced by a different video mid-tap, returns the exact
+     * video the user visually touched ({@code pressedVideo}/{@code boundVideo}); if the slot still
+     * holds the same video (possibly freshly hydrated with live {@code mediaItem}), returns the
+     * hydrated {@code adapterVideo}.
+     */
+    static Video resolveClickedVideo(@Nullable Video pressedVideo,
+                                     @Nullable Video boundVideo,
+                                     @Nullable Video adapterVideo) {
+        Video visual = pressedVideo != null ? pressedVideo : boundVideo;
+        if (adapterVideo != null) {
+            if (visual == null || sameVideoIdentity(visual, adapterVideo)) {
+                return adapterVideo;
+            }
+            return visual;
+        }
+        return visual;
+    }
+
+    /** True when {@code full} starts with the exact same video IDs currently held in this adapter. */
+    public boolean matchesPrefix(@Nullable List<Video> full) {
+        if (full == null || full.size() < mVideos.size()) {
+            return false;
+        }
+        for (int i = 0; i < mVideos.size(); i++) {
+            if (!sameVideoIdentity(mVideos.get(i), full.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private Video currentVideoFor(ViewHolder holder) {
         int pos = holder.getAdapterPosition();
-        if (pos >= 0 && pos < mVideos.size()) {
-            return mVideos.get(pos);
-        }
-        return holder.boundVideo;
+        Video atPos = (pos >= 0 && pos < mVideos.size()) ? mVideos.get(pos) : null;
+        return resolveClickedVideo(holder.pressedVideo, holder.boundVideo, atPos);
     }
 
     /**
@@ -315,14 +367,27 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         ViewHolder holder = new ViewHolder(view, viewType);
         holder.thumbFrame.getLayoutParams().height = thumbHeight(viewType, mCardWidth);
         KakashiMotion.clipRounded(holder.thumbFrame, viewType == STYLE_SHORT ? 16f : 14f);
+        holder.itemView.setOnTouchListener((v, event) -> {
+            if (event != null) {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    holder.pressedVideo = holder.boundVideo;
+                } else if (action == MotionEvent.ACTION_CANCEL) {
+                    holder.pressedVideo = null;
+                }
+            }
+            return false;
+        });
         holder.itemView.setOnClickListener(v -> {
             Video current = currentVideoFor(holder);
+            holder.pressedVideo = null;
             if (mClick != null && current != null) {
                 mClick.onVideo(current);
             }
         });
         holder.itemView.setOnLongClickListener(v -> {
             Video current = currentVideoFor(holder);
+            holder.pressedVideo = null;
             if (mLongClick != null && current != null) {
                 mLongClick.onVideo(current);
             }
@@ -489,6 +554,7 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         }
         holder.avatarChannelId = null;
         holder.boundVideo = null;
+        holder.pressedVideo = null;
     }
 
     @Override
@@ -543,6 +609,7 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         final ImageView avatar; // null on Shorts/playlist cards
         final ImageView more;   // 3-dot overflow button on standard cards
         Video boundVideo;
+        Video pressedVideo;
         String avatarChannelId;
         ChannelAvatarLoader.Callback avatarCallback;
 

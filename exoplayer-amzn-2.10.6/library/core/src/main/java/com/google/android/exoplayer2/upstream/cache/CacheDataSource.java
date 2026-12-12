@@ -19,6 +19,7 @@ import android.net.Uri;
 import androidx.annotation.IntDef;
 import androidx.annotation.Nullable;
 import com.google.android.exoplayer2.C;
+import com.google.android.exoplayer2.upstream.CancelableDataSource;
 import com.google.android.exoplayer2.upstream.DataSink;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSourceException;
@@ -43,7 +44,7 @@ import java.util.Map;
  * when possible. When data is not cached it is requested from an upstream {@link DataSource} and
  * written into the cache.
  */
-public final class CacheDataSource implements DataSource {
+public final class CacheDataSource implements DataSource, CancelableDataSource {
 
   /**
    * Flags controlling the CacheDataSource's behavior. Possible flag values are {@link
@@ -342,6 +343,13 @@ public final class CacheDataSource implements DataSource {
     return isReadingFromUpstream()
         ? upstreamDataSource.getResponseHeaders()
         : Collections.emptyMap();
+  }
+
+  @Override
+  public void cancel() {
+    if (upstreamDataSource instanceof CancelableDataSource) {
+      ((CancelableDataSource) upstreamDataSource).cancel();
+    }
   }
 
   @Override

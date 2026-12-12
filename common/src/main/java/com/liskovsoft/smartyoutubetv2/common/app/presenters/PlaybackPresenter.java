@@ -46,7 +46,7 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
             return super.add(listener);
         }
     };
-    private WeakReference<Video> mVideo;
+    private Video mVideo;
     // Fix for using destroyed view
     private WeakReference<PlaybackView> mPlayer = new WeakReference<>(null);
     private boolean mIsEmbedPlayerStarted;
@@ -134,7 +134,7 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
     }
 
     public Video getVideo() {
-        return mVideo != null ? mVideo.get() : null;
+        return mVideo;
     }
 
     public boolean isRunningInBackground() {
@@ -205,9 +205,10 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
 
         // Fix playing the previous video when switching between embed and fullscreen players.
         // E.g. when the user pressed back on the Channel content screen
-        if (view != null && view.getVideo() != null && mIsEmbedPlayerStarted) {
-            mVideo = new WeakReference<>(view.getVideo());
+        if (view != null && view.getVideo() != null && mIsEmbedPlayerStarted && !view.isEmbed()) {
+            mVideo = view.getVideo();
             Playlist.instance().add(view.getVideo()); // don't show queue
+            mIsEmbedPlayerStarted = false;
         }
     }
 
@@ -235,8 +236,8 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
     @Override
     public void onNewVideo(Video video) {
         process(listener -> listener.onNewVideo(video));
-        mVideo = new WeakReference<>(video);
-        mIsEmbedPlayerStarted = true;
+        mVideo = video;
+        mIsEmbedPlayerStarted = getView() != null && getView().isEmbed();
     }
 
     @Override

@@ -133,7 +133,8 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         mSortChips = view.findViewById(R.id.channel_sort_chips);
         setupSearch(view);
 
-        int span = getResources().getInteger(R.integer.mobile_grid_span);
+        // Full-width feed span (1 video per row on portrait phones so channel titles display clearly).
+        int span = getResources().getInteger(R.integer.mobile_feed_span);
         mTabsAdapter = new ChannelTabsAdapter(getResources().getDisplayMetrics().widthPixels, span,
                 mVideoClick, mVideoLongClick,
                 last -> {
@@ -757,7 +758,7 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         super.onConfigurationChanged(newConfig);
         if (mTabsAdapter != null) {
             mTabsAdapter.setSize(getResources().getDisplayMetrics().widthPixels,
-                    getResources().getInteger(R.integer.mobile_grid_span));
+                    getResources().getInteger(R.integer.mobile_feed_span));
         }
         // The re-flow repopulates the tab strip, which scrolls back to the start; bring the
         // selected tab back into view.

@@ -1612,6 +1612,24 @@ public final class TubeTubeRustBridge {
         return new long[9];
     }
 
+    /**
+     * Plans zero-copy contiguous {@code [offset, length]} byte ranges inside a cached multi-segment
+     * SABR {@code .ump} file so seeking directly into the middle of a cached chunk skips earlier
+     * segments via {@code FileChannel.position()} instead of parsing/decoding obsolete frames.
+     */
+    public static long[] planUmpSeekRanges(String filePath, int expectedItag, long targetTimeMs) {
+        if (filePath == null || filePath.isEmpty() || targetTimeMs <= 0L) {
+            return new long[0];
+        }
+        if (sNativeLoaded) {
+            long[] res = nativePlanUmpSeekRanges(filePath, expectedItag, targetTimeMs);
+            if (res != null) {
+                return res;
+            }
+        }
+        return new long[0];
+    }
+
     static long[] parseStreamUrlJava(String uri) {
         if (uri == null || !uri.contains("/videoplayback")
                 || uri.contains("/api/timedtext")
@@ -1971,4 +1989,5 @@ public final class TubeTubeRustBridge {
     private static native long nativeStreamCacheDiskBufferedMs(long generation, long exoPosMs, long exoBufferedMs, long durationMs, long exoVideoByteEnd);
     private static native long[] nativeStreamCacheStats(long generation, long exoVideoByteEnd);
     private static native long[] nativeScanUmpFile(String path, int expectedItag);
+    private static native long[] nativePlanUmpSeekRanges(String path, int expectedItag, long targetTimeMs);
 }

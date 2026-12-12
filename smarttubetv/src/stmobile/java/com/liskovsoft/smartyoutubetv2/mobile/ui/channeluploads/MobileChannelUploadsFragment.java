@@ -62,7 +62,8 @@ public class MobileChannelUploadsFragment extends Fragment implements ChannelUpl
             }
         });
 
-        int span = getResources().getInteger(R.integer.mobile_grid_span);
+        // Full-width feed span (1 video per row on portrait phones so video titles are fully readable).
+        int span = getResources().getInteger(R.integer.mobile_feed_span);
         int cardWidth = getResources().getDisplayMetrics().widthPixels / span;
         mAdapter = new VideoCardAdapter(cardWidth, mVideoClick, mVideoLongClick);
         mGrid.setLayoutManager(new GridLayoutManager(getContext(), span));
@@ -183,7 +184,7 @@ public class MobileChannelUploadsFragment extends Fragment implements ChannelUpl
     @Override
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        int span = getResources().getInteger(R.integer.mobile_grid_span);
+        int span = getResources().getInteger(R.integer.mobile_feed_span);
         if (mGrid != null && mGrid.getLayoutManager() instanceof GridLayoutManager) {
             ((GridLayoutManager) mGrid.getLayoutManager()).setSpanCount(span);
         }

@@ -48,7 +48,7 @@ public class ChannelTabsAdapter extends RecyclerView.Adapter<ChannelTabsAdapter.
 
     /**
      * @param widthPx the grid's width; each tab's card width is {@code widthPx / spanFor(tab)}
-     * @param span the base column count ({@code R.integer.mobile_grid_span})
+     * @param span the base column count ({@code R.integer.mobile_feed_span}: 1 col on phone portrait)
      */
     public ChannelTabsAdapter(int widthPx, int span, VideoCardAdapter.OnVideoAction click,
                               VideoCardAdapter.OnVideoAction longClick, OnTabScrollEnd scrollEnd) {
@@ -162,9 +162,14 @@ public class ChannelTabsAdapter extends RecyclerView.Adapter<ChannelTabsAdapter.
         notifyItemRangeChanged(0, mAdapters.size());
     }
 
-    /** Shorts tabs get half again as many (narrower, 9:16) columns, like the YouTube app. */
+    /** Shorts tabs use a compact 3+ column 9:16 grid; regular channel tabs keep full-width feed span (1 col on portrait phone). */
+    static int resolveSpanForTab(int baseSpan, boolean isShorts) {
+        int safeBase = Math.max(1, baseSpan);
+        return isShorts ? Math.max(3, safeBase * 3 / 2) : safeBase;
+    }
+
     private int spanFor(VideoGroup group) {
-        return group != null && group.isShorts() ? Math.max(3, mSpan * 3 / 2) : mSpan;
+        return resolveSpanForTab(mSpan, group != null && group.isShorts());
     }
 
     private int cardWidthFor(VideoGroup group) {

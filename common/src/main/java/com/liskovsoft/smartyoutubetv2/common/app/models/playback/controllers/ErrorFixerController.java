@@ -28,10 +28,15 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
     private static final long STREAM_END_THRESHOLD_MS = 180_000;
     private static final long VIDEO_END_THRESHOLD_MS = 3_000;
     private static final int MAX_SABR_ERROR_FIX_ATTEMPTS = 1;
+    static final int LONG_BUFFERING_RELOAD_ONLY = 0;
+    static final int LONG_BUFFERING_DNS_FIX = 1;
+    static final int LONG_BUFFERING_SWITCH_CLIENT_SILENT = 2;
+    static final int LONG_BUFFERING_SWITCH_CLIENT_TOAST = 3;
     private final BufferingDetector mBufferingDetector = new BufferingDetector(this);
     private VideoLoaderController mVideoLoaderController;
     private String mSabrErrorFixVideoId;
     private int mSabrErrorFixAttempts;
+    private int mStallRecoverAttempts;
     /** An error/stall fix was skipped because the device was offline; the player may be dead (ERROR state). */
     private static volatile boolean sErrorSkippedOffline;
 
@@ -99,7 +104,13 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
             boolean isCustomEngineEnabled = getPlayerTweaksData().getPlayerDataSource() == requiredEngine;
             boolean isCustomDnsEnabled = getPlayerTweaksData().getPreferredDnsType() == customDns;
             boolean isCustomDnsActive = isCustomEngineEnabled && isCustomDnsEnabled;
-            if (getPlayer().getPositionMs() == 0 && !isCustomDnsActive && !getPlayerTweaksData().isNetworkErrorFixingDisabled()) {
+            int action = decideLongBufferingAction(
+                    getPlayer().getPositionMs(),
+                    isCustomDnsActive,
+                    getPlayerTweaksData().isNetworkErrorFixingDisabled(),
+                    mStallRecoverAttempts);
+            mStallRecoverAttempts++;
+            if (action == LONG_BUFFERING_DNS_FIX) {
                 // Exclude possible PoToken errors. Upon resume there's no 60 sec PoToken attestation window, so a resumed video fails instantly.
                 // Wrong DNS resolving could cause hanging at start
                 // Do switch to only engine that respects custom DNS settings
@@ -112,21 +123,49 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
                 } else {
                     mVideoLoaderController.restartEngine();
                 }
-            } else {
+            } else if (action == LONG_BUFFERING_SWITCH_CLIENT_TOAST) {
                 // Also, some clients like ANDROID_REEL may just hang at start
                 MessageHelpers.showLongMessage(getContext(), "Fixing stalled client...");
                 YouTubeServiceManager.instance().switchNextClientNow();
                 mVideoLoaderController.reloadVideo();
+            } else if (action == LONG_BUFFERING_SWITCH_CLIENT_SILENT) {
+                Log.w(TAG, "Silent client fallback after repeated start stall at position 0");
+                YouTubeServiceManager.instance().invalidateFormatCache();
+                YouTubeServiceManager.instance().switchNextClientNow();
+                mVideoLoaderController.reloadVideo();
+            } else {
+                Log.w(TAG, "Silent format reload on long buffering (attempt=" + mStallRecoverAttempts + ")");
+                YouTubeServiceManager.instance().invalidateFormatCache();
+                mVideoLoaderController.reloadVideo();
             }
         } else {
-            // NOTE: The bug. Avoid calling reloadVideo() after lowering the quality.
-            // This will change current format to 'Disabled'. Do restartEngine() instead.
-            //lowerVideoQuality();
-            //mVideoLoaderController.restartEngine();
-
             YouTubeServiceManager.instance().invalidateFormatCache();
             mVideoLoaderController.reloadVideo();
         }
+    }
+
+    /**
+     * Decides recovery strategy when an offline/VOD video hits long buffering before playback begins.
+     * When network-error auto-fixing is disabled (TubeTube phone default), never shows the scary
+     * "Fixing stalled client..." toast or immediately thrashes YouTube clients on slow seeks/resumes:
+     * first tries a clean format reload, and only silently switches client once if start at 0 ms
+     * genuinely stalls twice in a row.
+     */
+    static int decideLongBufferingAction(
+            long positionMs,
+            boolean isCustomDnsActive,
+            boolean isNetworkErrorFixingDisabled,
+            int stallRecoverAttempts) {
+        if (isNetworkErrorFixingDisabled) {
+            if (positionMs == 0 && stallRecoverAttempts == 1) {
+                return LONG_BUFFERING_SWITCH_CLIENT_SILENT;
+            }
+            return LONG_BUFFERING_RELOAD_ONLY;
+        }
+        if (positionMs == 0 && !isCustomDnsActive) {
+            return LONG_BUFFERING_DNS_FIX;
+        }
+        return LONG_BUFFERING_SWITCH_CLIENT_TOAST;
     }
 
     @Override
@@ -137,15 +176,18 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
     @Override
     public void onSeekEnd() {
         mBufferingDetector.reset();
-        // Needed to detect additional buffering (e.g. hanged clients).
-        // Don't worry this event will be canceled by subsequent onPlay() or onPause() if everything is ok.
-        mBufferingDetector.onStartBuffering();
+        // Only arm the long-buffering detector if playback is actually trying to play and isn't ready yet.
+        // Never arm it while paused or after an instant in-buffer seek.
+        if (getPlayer() != null && getPlayer().getPlayWhenReady() && !getPlayer().isPlaying()) {
+            mBufferingDetector.onStartBuffering();
+        }
     }
 
     @Override
     public void onPlay() {
         mBufferingDetector.onStopBuffering();
         mSabrErrorFixAttempts = 0;
+        mStallRecoverAttempts = 0;
     }
 
     @Override
@@ -156,17 +198,20 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
     @Override
     public void onNewVideo(Video item) {
         sErrorSkippedOffline = false;
+        mStallRecoverAttempts = 0;
         mBufferingDetector.start();
     }
 
     @Override
     public void onFinish() {
+        mStallRecoverAttempts = 0;
         mBufferingDetector.reset();
     }
 
     @Override
     public void onEngineReleased() {
         sErrorSkippedOffline = false;
+        mStallRecoverAttempts = 0;
         mBufferingDetector.reset();
     }
 

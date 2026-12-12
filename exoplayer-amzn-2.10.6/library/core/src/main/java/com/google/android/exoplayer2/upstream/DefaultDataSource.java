@@ -49,7 +49,7 @@ import java.util.Map;
  *       #DefaultDataSource(Context, TransferListener, DataSource)}.
  * </ul>
  */
-public final class DefaultDataSource implements DataSource {
+public final class DefaultDataSource implements DataSource, CancelableDataSource {
 
   private static final String TAG = "DefaultDataSource";
 
@@ -72,7 +72,7 @@ public final class DefaultDataSource implements DataSource {
   @Nullable private DataSource dataSchemeDataSource;
   @Nullable private DataSource rawResourceDataSource;
 
-  private @Nullable DataSource dataSource;
+  private volatile @Nullable DataSource dataSource;
 
   /**
    * Constructs a new instance, optionally configured to follow cross-protocol redirects.
@@ -270,6 +270,16 @@ public final class DefaultDataSource implements DataSource {
   @Override
   public Map<String, List<String>> getResponseHeaders() {
     return dataSource == null ? Collections.emptyMap() : dataSource.getResponseHeaders();
+  }
+
+  @Override
+  public void cancel() {
+    DataSource current = dataSource;
+    if (current instanceof CancelableDataSource) {
+      ((CancelableDataSource) current).cancel();
+    } else if (baseDataSource instanceof CancelableDataSource) {
+      ((CancelableDataSource) baseDataSource).cancel();
+    }
   }
 
   @Override

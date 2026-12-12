@@ -48,7 +48,7 @@ public class ExoPlayerController implements Player.EventListener, LiveStateProvi
     private final TrackSelectorManager mTrackSelectorManager;
     private final TrackInfoFormatter2 mTrackFormatter;
     private boolean mOnSourceChanged;
-    private WeakReference<Video> mVideo;
+    private Video mVideo;
     private final PlayerEventListener mEventListener;
     private SimpleExoPlayer mPlayer;
     private PlayerView mPlayerView;
@@ -234,6 +234,7 @@ public class ExoPlayerController implements Player.EventListener, LiveStateProvi
         mTrackSelectorManager.release();
         mMediaSourceFactory.release();
         mPlayerView = null;
+        mVideo = null;
         // Don't destroy it (needed inside the bridge)!
         //mEventListener = null;
     }
@@ -264,11 +265,11 @@ public class ExoPlayerController implements Player.EventListener, LiveStateProvi
     }
     
     public void setVideo(Video video) {
-        mVideo = new WeakReference<>(video);
+        mVideo = video;
     }
     
     public Video getVideo() {
-        return mVideo != null ? mVideo.get() : null;
+        return mVideo;
     }
     
     public List<FormatItem> getVideoFormats() {
@@ -438,11 +439,13 @@ public class ExoPlayerController implements Player.EventListener, LiveStateProvi
 
     public void setSpeed(float speed) {
         if (mPlayer != null && speed > 0) {
-            if (PlayerTweaksData.instance(mContext).isAudioTimeStretchingEnabled()) {
-                mPlayer.setPlaybackParameters(new PlaybackParameters(speed, mPlayer.getPlaybackParameters().pitch));
-            } else {
-                mPlayer.setPlaybackParameters(new PlaybackParameters(speed, speed));
+            PlaybackParameters current = mPlayer.getPlaybackParameters();
+            float targetPitch = PlayerTweaksData.instance(mContext).isAudioTimeStretchingEnabled()
+                    ? current.pitch : speed;
+            if (Math.abs(current.speed - speed) < 0.001f && Math.abs(current.pitch - targetPitch) < 0.001f) {
+                return;
             }
+            mPlayer.setPlaybackParameters(new PlaybackParameters(speed, targetPitch));
 
             mTrackFormatter.setSpeed(speed);
             setQualityInfo(mTrackFormatter.getQualityLabel());

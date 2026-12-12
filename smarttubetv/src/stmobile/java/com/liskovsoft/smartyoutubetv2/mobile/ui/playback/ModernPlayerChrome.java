@@ -242,21 +242,33 @@ final class ModernPlayerChrome {
 
         mSeek.setMax(SEEK_MAX);
         mSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private long mLastDragTickleMs;
+            private String mLastPreviewChapter;
+
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (fromUser) {
                     long duration = mHost.getDurationMs();
-                    mTime.setText(timeWithChapter(duration * progress / SEEK_MAX, duration));
-                    updatePreview(progress);
-                    mHost.tickle(); // keep the controls up while dragging
+                    long pos = duration * progress / SEEK_MAX;
+                    mTime.setText(timeWithChapter(pos, duration));
+                    updatePreview(progress, pos, duration);
+                    long now = android.os.SystemClock.uptimeMillis();
+                    if (now - mLastDragTickleMs >= 300L) {
+                        mLastDragTickleMs = now;
+                        mHost.tickle(); // keep the controls up while dragging without 120Hz View thrash
+                    }
                 }
             }
 
             @Override
             public void onStartTrackingTouch(SeekBar seekBar) {
                 mUserSeeking = true;
+                mLastDragTickleMs = android.os.SystemClock.uptimeMillis();
+                mLastPreviewChapter = null;
                 showPreview(true);
-                updatePreview(seekBar.getProgress());
+                long duration = mHost.getDurationMs();
+                int progress = seekBar.getProgress();
+                updatePreview(progress, duration * progress / SEEK_MAX, duration);
             }
 
             @Override
@@ -266,8 +278,46 @@ final class ModernPlayerChrome {
                     mHost.setPositionMs(duration * seekBar.getProgress() / SEEK_MAX);
                 }
                 mUserSeeking = false;
+                mLastPreviewChapter = null;
                 showPreview(false);
                 mHost.tickle();
+            }
+
+            private void updatePreview(int progress, long position, long duration) {
+                mPreviewTime.setText(format(position));
+
+                String chapter = chapterTitleAt(position);
+                if (!android.text.TextUtils.equals(chapter, mLastPreviewChapter)) {
+                    mLastPreviewChapter = chapter;
+                    mPreviewChapter.setText(chapter != null ? chapter : "");
+                    mPreviewChapter.setVisibility(chapter != null ? View.VISIBLE : View.GONE);
+                }
+
+                // Keep the bubble centred over the thumb, inside the bottom bar's symmetric safe bounds.
+                int width = dp(mLandscape ? PREVIEW_WIDTH_LANDSCAPE_DP : PREVIEW_WIDTH_DP);
+                int padL = mBottom.getPaddingLeft();
+                int padR = mBottom.getPaddingRight();
+                int trackWidth = mSeek.getWidth() - mSeek.getPaddingLeft() - mSeek.getPaddingRight();
+                float thumbX = mBottom.getLeft() + mSeek.getLeft() + mSeek.getPaddingLeft() + trackWidth * (float) progress / SEEK_MAX;
+                float left = Math.max(padL, Math.min(thumbX - width / 2f, mRoot.getWidth() - padR - width));
+                mPreview.setTranslationX(left);
+
+                long[] positions = mStoryboard.getSeekPositions();
+                if (positions == null || duration <= 0) {
+                    return;
+                }
+                mPreviewImage.setVisibility(View.VISIBLE); // the storyboard may have arrived mid-drag
+                int index = (int) Math.min(positions.length - 1, position * positions.length / duration);
+                if (index == mPreviewIndex) {
+                    return;
+                }
+                mPreviewIndex = index;
+                mStoryboard.getBitmap(index, bitmap -> {
+                    // Frames arrive async: drop ones for a position the finger has already left.
+                    if (mUserSeeking && index == mPreviewIndex) {
+                        mPreviewImage.setImageBitmap(bitmap);
+                    }
+                });
             }
         });
     }
@@ -306,42 +356,6 @@ final class ModernPlayerChrome {
             mPreview.setVisibility(View.GONE);
             mPreviewIndex = -1;
         }
-    }
-
-    private void updatePreview(int progress) {
-        long duration = mHost.getDurationMs();
-        long position = duration * progress / SEEK_MAX;
-        mPreviewTime.setText(format(position));
-
-        String chapter = chapterTitleAt(position);
-        mPreviewChapter.setText(chapter != null ? chapter : "");
-        mPreviewChapter.setVisibility(chapter != null ? View.VISIBLE : View.GONE);
-
-        // Keep the bubble centred over the thumb, inside the bottom bar's symmetric safe bounds.
-        int width = dp(mLandscape ? PREVIEW_WIDTH_LANDSCAPE_DP : PREVIEW_WIDTH_DP);
-        int padL = mBottom.getPaddingLeft();
-        int padR = mBottom.getPaddingRight();
-        int trackWidth = mSeek.getWidth() - mSeek.getPaddingLeft() - mSeek.getPaddingRight();
-        float thumbX = mBottom.getLeft() + mSeek.getLeft() + mSeek.getPaddingLeft() + trackWidth * (float) progress / SEEK_MAX;
-        float left = Math.max(padL, Math.min(thumbX - width / 2f, mRoot.getWidth() - padR - width));
-        mPreview.setTranslationX(left);
-
-        long[] positions = mStoryboard.getSeekPositions();
-        if (positions == null || duration <= 0) {
-            return;
-        }
-        mPreviewImage.setVisibility(View.VISIBLE); // the storyboard may have arrived mid-drag
-        int index = (int) Math.min(positions.length - 1, position * positions.length / duration);
-        if (index == mPreviewIndex) {
-            return;
-        }
-        mPreviewIndex = index;
-        mStoryboard.getBitmap(index, bitmap -> {
-            // Frames arrive async: drop ones for a position the finger has already left.
-            if (mUserSeeking && index == mPreviewIndex) {
-                mPreviewImage.setImageBitmap(bitmap);
-            }
-        });
     }
 
     /** "1:17 / 19:06 • Chapter title" (YouTube-style), or just the times without chapters. */

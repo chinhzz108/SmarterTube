@@ -28,7 +28,7 @@ import java.util.Map;
  * {@link DataSource} wrapper which keeps track of bytes transferred, redirected uris, and response
  * headers.
  */
-public final class StatsDataSource implements DataSource {
+public final class StatsDataSource implements DataSource, CancelableDataSource {
 
   private final DataSource dataSource;
 
@@ -103,6 +103,13 @@ public final class StatsDataSource implements DataSource {
   @Override
   public Map<String, List<String>> getResponseHeaders() {
     return dataSource.getResponseHeaders();
+  }
+
+  @Override
+  public void cancel() {
+    if (dataSource instanceof CancelableDataSource) {
+      ((CancelableDataSource) dataSource).cancel();
+    }
   }
 
   @Override

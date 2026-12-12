@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.GlideBuilder;
@@ -101,10 +102,15 @@ public class MobileApplication extends MainApplication {
         NotificationPollWorker.schedule(this);
         healCorruptedVideoFormat();
         defaultBackgroundPlaybackOnce();
+        ensurePhoneNetworkDefaultsForActiveProfile();
     };
 
     private static final long BACKGROUND_TRIM_DELAY_MS = 1_500L;
     private static final long BACKGROUND_GC_DELAY_MS = 2_500L;
+    /** Idle background threshold after which NAT/firewall may have dropped keep-alive TCP sockets. */
+    static final long LONG_BACKGROUND_SOCKET_EVICT_MS = 90_000L;
+    /** Long idle threshold after which cached YouTube format URLs / tokens may have expired. */
+    static final long STALE_FORMAT_CACHE_IDLE_MS = 20L * 60L * 1000L;
     private static final int GLIDE_MAX_MEM_CACHE_BYTES = 10 * 1024 * 1024;
     private static final int GLIDE_MAX_BITMAP_POOL_BYTES = 6 * 1024 * 1024;
     private static final int GLIDE_ARRAY_POOL_BYTES = 1 * 1024 * 1024;
@@ -120,11 +126,29 @@ public class MobileApplication extends MainApplication {
     private int mHomeTaskId = -1;
     private int mStartedActivityCount;
     private boolean mBackgroundTrimmed;
+    private long mBackgroundedAtElapsedMs;
+    private volatile long mLastBackgroundDurationMs;
 
     /** True while at least one TubeTube activity is started (e.g. Home, Description, Comments, Player). */
     public static boolean isAppInForeground() {
         MobileApplication app = sInstance;
         return app != null && app.mStartedActivityCount > 0;
+    }
+
+    /** Duration (ms) of the most recent background stay before returning to foreground. */
+    public static long getLastBackgroundDurationMs() {
+        MobileApplication app = sInstance;
+        return app != null ? app.mLastBackgroundDurationMs : 0L;
+    }
+
+    /** Pure helper: whether returning after {@code bgDurationMs} should evict stale idle sockets. */
+    static boolean shouldEvictIdleSocketsOnResume(long bgDurationMs) {
+        return bgDurationMs >= LONG_BACKGROUND_SOCKET_EVICT_MS;
+    }
+
+    /** Pure helper: whether returning after {@code bgDurationMs} should drop stale format cache. */
+    static boolean shouldInvalidateFormatCacheOnResume(long bgDurationMs) {
+        return bgDurationMs >= STALE_FORMAT_CACHE_IDLE_MS;
     }
 
     /** Registers a weak callback invoked the instant the entire TubeTube app enters background. */
@@ -197,10 +221,17 @@ public class MobileApplication extends MainApplication {
         registerActivityLifecycleCallbacks(new ActivityStartedCallback() {
             @Override
             public void onActivityStarted(Activity activity) {
+                boolean returningFromBackground = mStartedActivityCount == 0 && mBackgroundedAtElapsedMs > 0L;
                 mStartedActivityCount++;
                 mBackgroundTrimmed = false;
                 mMainHandler.removeCallbacks(mBackgroundTrimRunnable);
                 mMainHandler.removeCallbacks(mBackgroundGcRunnable);
+                if (returningFromBackground) {
+                    long bgMs = Math.max(0L, SystemClock.elapsedRealtime() - mBackgroundedAtElapsedMs);
+                    mBackgroundedAtElapsedMs = 0L;
+                    mLastBackgroundDurationMs = bgMs;
+                    onAppReturnedFromBackground(bgMs);
+                }
             }
 
             @Override
@@ -232,6 +263,7 @@ public class MobileApplication extends MainApplication {
                 }
                 mStartedActivityCount = Math.max(0, mStartedActivityCount - 1);
                 if (mStartedActivityCount == 0 && !activity.isChangingConfigurations()) {
+                    mBackgroundedAtElapsedMs = SystemClock.elapsedRealtime();
                     // Stop foreground single-video Flash prefetching immediately on leaving the app.
                     SingleVideoDiskCache.onAppBackgrounded();
                     // Notify active player that the entire app has now left foreground so it can
@@ -365,6 +397,59 @@ public class MobileApplication extends MainApplication {
 
             prefs.edit().putBoolean("phone_playback_net_opt_v1", true).apply();
         }
+        ensurePhoneNetworkDefaultsForActiveProfile();
+    }
+
+    /** Ensures every signed-in/guest profile keeps network error auto-fixing off so stalled-client loops never trigger. */
+    private void ensurePhoneNetworkDefaultsForActiveProfile() {
+        try {
+            PlayerTweaksData tweaks = PlayerTweaksData.instance(this);
+            boolean changed = false;
+            if (!tweaks.isNetworkErrorFixingDisabled()) {
+                tweaks.setNetworkErrorFixingDisabled(true);
+                changed = true;
+            }
+            if (tweaks.getPreferredDnsType() != PlayerTweaksData.DNS_TYPE_SYSTEM) {
+                tweaks.setPreferredDnsType(PlayerTweaksData.DNS_TYPE_SYSTEM);
+                changed = true;
+            }
+            if (changed) {
+                tweaks.persistNow();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Smooth long-multitasking recovery: after sitting in Android's Cached Apps Freezer / Recents,
+     * NAT & ISP firewalls silently drop idle keep-alive sockets (causing 10-20s stalls on first
+     * requests) and YouTube format URLs expire. Evict dead idle sockets off-main-thread immediately
+     * (never disrupting live background audio) and refresh stale format cache gently after Frame 1.
+     */
+    private void onAppReturnedFromBackground(long bgDurationMs) {
+        if (shouldEvictIdleSocketsOnResume(bgDurationMs)) {
+            evictIdleSocketsAsync("resume_" + (bgDurationMs / 1000L) + "s");
+        }
+        if (shouldInvalidateFormatCacheOnResume(bgDurationMs)) {
+            mMainHandler.postDelayed(() -> {
+                try {
+                    com.liskovsoft.youtubeapi.service.YouTubeServiceManager.instance().invalidateFormatCache();
+                } catch (Throwable ignored) {
+                }
+            }, 300L);
+        }
+    }
+
+    private void evictIdleSocketsAsync(String reason) {
+        new Thread(() -> {
+            try {
+                // OkHttp ConnectionPool.evictAll() closes ONLY idle sockets, leaving any active
+                // background audio/video stream untouched while clearing frozen dead sockets.
+                OkHttpManager.instance().getClient().connectionPool().evictAll();
+                android.util.Log.i("TubeTubeNet", "Evicted idle OkHttp sockets (" + reason + ")");
+            } catch (Throwable ignored) {
+            }
+        }, "TubeTube-NetTrim").start();
     }
 
     /**
@@ -485,25 +570,20 @@ public class MobileApplication extends MainApplication {
             TubeTubeRustBridge.settingsIndexClear();
         }
         try {
-            // Release decoded thumbnail bitmaps from RAM immediately (Glide disk cache stays warm
-            // so returning to TubeTube restores visible thumbnails in milliseconds).
-            Glide.get(this).clearMemory();
+            // On normal backgrounding, halve Glide's already-capped (10 MB) memory cache so the
+            // currently visible screen's thumbnails stay warm for instant 0ms resume from Recents;
+            // under real memory pressure, drop all decoded bitmaps immediately.
+            if (severePressure) {
+                Glide.get(this).clearMemory();
+            } else {
+                Glide.get(this).trimMemory(ComponentCallbacks2.TRIM_MEMORY_MODERATE);
+            }
         } catch (Throwable ignored) {
         }
         if (appBackgrounded) {
             boolean bgAudioPlaying = isBackgroundPlaybackActive();
             if (!bgAudioPlaying) {
-                // Drop idle TLS 1.3 sockets & Conscrypt SSL buffers off the main thread ONLY when
-                // background audio is NOT actively streaming (evicting live connections while audio
-                // is playing stalls the next audio chunk).
-                new Thread(() -> {
-                    try {
-                        if (mStartedActivityCount <= 0 && !isBackgroundPlaybackActive()) {
-                            OkHttpManager.instance().getClient().connectionPool().evictAll();
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                }, "TubeTube-NetTrim").start();
+                evictIdleSocketsAsync("bg_trim");
             }
             // Release hidden WebPoToken Chromium WebView while preserving cached streamingPot/visitorData.
             releaseIdlePoTokenWebView();

@@ -95,7 +95,7 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
         if (idx >= 0) {
             VideoCardAdapter adapter = mAdapters.get(idx);
             int oldCount = adapter.getItemCount();
-            if (all.size() > oldCount) {
+            if (all.size() > oldCount && adapter.matchesPrefix(all)) {
                 adapter.appendVideos(all.subList(oldCount, all.size()));
             } else if (all.size() != oldCount || mFingerprints.get(idx) != fp) {
                 adapter.setVideos(all);
@@ -158,7 +158,7 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
         mGroups.set(index, group);
         mFingerprints.set(index, fp);
         if (videosChanged) {
-            if (allowAppend && all.size() > oldCount) {
+            if (allowAppend && all.size() > oldCount && adapter.matchesPrefix(all)) {
                 adapter.appendVideos(all.subList(oldCount, all.size()));
             } else {
                 adapter.setVideos(all);

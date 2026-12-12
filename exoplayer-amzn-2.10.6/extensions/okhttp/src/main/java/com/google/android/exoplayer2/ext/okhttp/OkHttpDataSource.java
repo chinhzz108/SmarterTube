@@ -23,6 +23,7 @@ import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.ExoPlayerLibraryInfo;
 import com.google.android.exoplayer2.metadata.icy.IcyHeaders;
 import com.google.android.exoplayer2.upstream.BaseDataSource;
+import com.google.android.exoplayer2.upstream.CancelableDataSource;
 import com.google.android.exoplayer2.upstream.DataSourceException;
 import com.google.android.exoplayer2.upstream.DataSpec;
 import com.google.android.exoplayer2.upstream.HttpDataSource;
@@ -46,7 +47,7 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 /** An {@link HttpDataSource} that delegates to Square's {@link Call.Factory}. */
-public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
+public class OkHttpDataSource extends BaseDataSource implements HttpDataSource, CancelableDataSource {
 
   static {
     ExoPlayerLibraryInfo.registerModule("goog.exo.okhttp");
@@ -63,6 +64,7 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
   private final @Nullable RequestProperties defaultRequestProperties;
 
   private @Nullable DataSpec dataSpec;
+  private volatile @Nullable Call activeCall;
   private @Nullable Response response;
   private @Nullable InputStream responseByteStream;
   private boolean opened;
@@ -169,14 +171,19 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     transferInitializing(dataSpec);
 
     Request request = makeRequest(dataSpec);
+    Call call = callFactory.newCall(request);
+    activeCall = call;
     Response response;
     ResponseBody responseBody;
     try {
-      this.response = callFactory.newCall(request).execute();
+      this.response = call.execute();
       response = this.response;
       responseBody = Assertions.checkNotNull(response.body());
       responseByteStream = responseBody.byteStream();
     } catch (IOException e) {
+      if (activeCall == call) {
+        activeCall = null;
+      }
       throw new HttpDataSourceException(
           "Unable to connect to " + dataSpec.uri, e, dataSpec, HttpDataSourceException.TYPE_OPEN);
     }
@@ -234,11 +241,21 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
   }
 
   @Override
+  public void cancel() {
+    Call call = activeCall;
+    if (call != null) {
+      call.cancel();
+    }
+  }
+
+  @Override
   public void close() throws HttpDataSourceException {
     if (opened) {
       opened = false;
       transferEnded();
       closeConnectionQuietly();
+    } else {
+      activeCall = null;
     }
   }
 
@@ -403,6 +420,7 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
    * Closes the current connection quietly, if there is one.
    */
   private void closeConnectionQuietly() {
+    activeCall = null;
     if (response != null) {
       Assertions.checkNotNull(response.body()).close();
       response = null;

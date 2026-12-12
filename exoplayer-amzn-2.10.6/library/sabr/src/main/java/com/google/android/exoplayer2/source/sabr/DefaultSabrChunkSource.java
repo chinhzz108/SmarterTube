@@ -1131,11 +1131,16 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         long presentationTimeOffsetUs = representation.presentationTimeOffsetUs;
         long startTimeUs = isSabrTimeSet ? startTimeMs * 1_000L - presentationTimeOffsetUs : C.TIME_UNSET;
 
-        // FIX: of a live stream, with no segment of the format received since the seek (see SabrStream#reset): the time asked for,
-        // not the media's 0, which is far before the timeline's start (a negative buffered duration)
-        if (presentationTimeOffsetUs != 0 && !sabrStream.hasSegmentStartTime(iTag)) {
+        // FIX: with no segment of the format received since a seek (see SabrStream#reset), use the
+        // requested seek time rather than 0 so both VOD and live seeks align ChunkSampleStream's
+        // chunk start/end accounting with the actual seek target immediately.
+        if (!sabrStream.hasSegmentStartTime(iTag)) {
             long requestedTimeUs = seekTimeUs != C.TIME_UNSET ? seekTimeUs : pendingSeekTimeUs;
-            startTimeUs = requestedTimeUs != C.TIME_UNSET ? requestedTimeUs : 0;
+            if (requestedTimeUs != C.TIME_UNSET) {
+                startTimeUs = requestedTimeUs;
+            } else if (presentationTimeOffsetUs != 0) {
+                startTimeUs = 0;
+            }
         }
 
         long endTimeUs = isSabrTimeSet ? startTimeUs + (durationMs * 1_000L) : C.TIME_UNSET;

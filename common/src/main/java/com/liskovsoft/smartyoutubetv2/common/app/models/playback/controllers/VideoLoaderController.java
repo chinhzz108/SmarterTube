@@ -33,6 +33,7 @@ public class VideoLoaderController extends BasePlayerController {
     private static final int MIN_SHUFFLE_SIZE = 30;
     private final Playlist mPlaylist;
     private Video mPendingVideo;
+    private long mLoadGeneration;
     private SuggestionsController mSuggestionsController;
     private ErrorFixerController mErrorFixerController;
     private Disposable mFormatInfoAction;
@@ -85,8 +86,11 @@ public class VideoLoaderController extends BasePlayerController {
             item.fromQueue = false;
         }
 
+        disposeActions();
+
         if (getPlayer() != null && getPlayer().isEngineInitialized()) { // player is initialized
             // Fix improperly resized video after exit from PIP (Device Formuler Z8 Pro)
+            mPendingVideo = null;
             loadVideo(item); // force play immediately even the same video
         } else {
             mPendingVideo = item;
@@ -99,9 +103,10 @@ public class VideoLoaderController extends BasePlayerController {
             return;
         }
         
-        loadVideo(Helpers.firstNonNull(mPendingVideo, getVideo()));
-        getPlayer().setButtonState(R.id.action_repeat, getPlayerData().getPlaybackMode());
+        Video target = Helpers.firstNonNull(mPendingVideo, getVideo());
         mPendingVideo = null;
+        loadVideo(target);
+        getPlayer().setButtonState(R.id.action_repeat, getPlayerData().getPlaybackMode());
     }
 
     @Override
@@ -246,7 +251,7 @@ public class VideoLoaderController extends BasePlayerController {
     }
 
     private void loadFormatInfo(Video video) {
-        if (getPlayer() == null) {
+        if (getPlayer() == null || video == null) {
             return;
         }
 
@@ -255,27 +260,61 @@ public class VideoLoaderController extends BasePlayerController {
         Utils.post(mShowProgressBar);
         disposeActions();
 
+        final long loadGen = ++mLoadGeneration;
+        final Video targetVideo = video;
         ServiceManager service = YouTubeServiceManager.instance();
         service.allowRestrictedVideos(!getGeneralData().isChildModeEnabled());
         MediaItemService mediaItemManager = service.getMediaItemService();
         mFormatInfoAction = mediaItemManager.getFormatInfoObserve(video.videoId)
-                .subscribe(this::processFormatInfo,
+                .subscribe(formatInfo -> processFormatInfo(formatInfo, targetVideo, loadGen),
                            error -> {
-                               getPlayer().showProgressBar(false);
+                               if (loadGen != mLoadGeneration) {
+                                   return;
+                               }
+                               if (getPlayer() != null) {
+                                   getPlayer().showProgressBar(false);
+                               }
                                mErrorFixerController.runFormatErrorAction(error);
                            });
     }
 
-    private void processFormatInfo(MediaItemFormatInfo formatInfo) {
+    /** Pure integrity check ensuring a late or mismatched format payload never opens the wrong video. */
+    static boolean isFormatInfoMatchingRequest(long requestGen, long activeGen, String expectedVideoId, String responseVideoId) {
+        if (requestGen != activeGen) {
+            return false;
+        }
+        if (expectedVideoId != null && !expectedVideoId.isEmpty()
+                && responseVideoId != null && !responseVideoId.isEmpty()
+                && !expectedVideoId.equals(responseVideoId)) {
+            return false;
+        }
+        return true;
+    }
+
+    private void processFormatInfo(MediaItemFormatInfo formatInfo, Video targetVideo, long loadGen) {
         PlaybackView player = getPlayer();
 
-        if (player == null || getVideo() == null) {
+        if (player == null || targetVideo == null || formatInfo == null) {
+            return;
+        }
+
+        if (!isFormatInfoMatchingRequest(loadGen, mLoadGeneration, targetVideo.videoId, formatInfo.getVideoId())) {
+            Log.w(TAG, "Dropping stale/mismatched formatInfo: expected=" + targetVideo.videoId
+                    + " got=" + formatInfo.getVideoId() + " gen=" + loadGen + "/" + mLoadGeneration);
+            if (loadGen == mLoadGeneration && targetVideo.videoId != null
+                    && formatInfo.getVideoId() != null && !targetVideo.videoId.equals(formatInfo.getVideoId())) {
+                YouTubeServiceManager.instance().invalidateFormatCache();
+                reloadVideo(300);
+            }
             return;
         }
 
         String bgImageUrl = null;
 
-        getVideo().sync(formatInfo);
+        targetVideo.sync(formatInfo);
+        if (player.getVideo() != targetVideo) {
+            player.setVideo(targetVideo);
+        }
 
         // Fix stretched video for a couple milliseconds (before the onVideoSizeChanged gets called)
         applyAspectRatio(formatInfo);
@@ -292,8 +331,8 @@ public class VideoLoaderController extends BasePlayerController {
 
             player.setTitle(formatInfo.getPlayabilityReason());
             player.showProgressBar(false);
-            mSuggestionsController.loadSuggestions(getVideo());
-            bgImageUrl = getVideo().getBackgroundUrl();
+            mSuggestionsController.loadSuggestions(targetVideo);
+            bgImageUrl = targetVideo.getBackgroundUrl();
 
             // 18+ video or the video is hidden/removed
             player.showOverlay(true);
@@ -322,8 +361,8 @@ public class VideoLoaderController extends BasePlayerController {
             Log.d(TAG, "Empty format info received. Seems future live translation. No video data to pass to the player.");
             player.setTitle(formatInfo.getPlayabilityReason());
             player.showProgressBar(false);
-            mSuggestionsController.loadSuggestions(getVideo());
-            bgImageUrl = getVideo().getBackgroundUrl();
+            mSuggestionsController.loadSuggestions(targetVideo);
+            bgImageUrl = targetVideo.getBackgroundUrl();
             player.showOverlay(true);
             reloadVideo(30 * 1_000);
         }
@@ -382,6 +421,7 @@ public class VideoLoaderController extends BasePlayerController {
     }
 
     private void disposeActions() {
+        mLoadGeneration++;
         MediaServiceManager.instance().disposeActions();
         RxHelper.disposeActions(mFormatInfoAction);
         Utils.removeCallbacks(mReloadVideo, mLoadNext, mRestartEngine, mMetadataSync);

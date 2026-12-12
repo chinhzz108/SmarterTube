@@ -198,8 +198,10 @@ public class VideoStateController extends BasePlayerController {
 
     @Override
     public void onSeekPositionChanged(long positionMs) {
-        // Need a delay while player internal state changed
-        Utils.post(mUpdateHistory);
+        // Debounce history/state writes across rapid double-taps and scrubbing so seeks never
+        // contend with main-thread state serialization or redundant history network pings.
+        Utils.removeCallbacks(mUpdateHistory);
+        Utils.postDelayed(mUpdateHistory, 2_000);
         mRestoreLiveEdge = false;
     }
 

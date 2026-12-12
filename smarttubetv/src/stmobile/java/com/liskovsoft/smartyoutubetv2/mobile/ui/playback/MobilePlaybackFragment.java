@@ -749,15 +749,25 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (isInPIPMode()) {
             blockEngine(true);
         }
+        boolean wasBgAudio = mBackgroundAudioOnly;
         exitBackgroundAudioOnlyIfVisible("onResume");
-        // Returning from another screen (e.g. the channel page opened from a Short) can leave the
-        // Leanback overlay re-shown and the chrome stale. Invalidate the cached layout state so
-        // applyMobileLayout does a full re-apply (ratio + control/decor visibility + chrome)
-        // instead of early-returning because the state looks unchanged.
-        mLayoutState = -1;
-        mOrientation = getResources().getConfiguration().orientation;
+        int newOrientation = getResources().getConfiguration().orientation;
+        MobilePlayerStylePrefs.Style newStyle = MobilePlayerStylePrefs.getStyle(requireContext());
+        boolean needsFullLayoutReapply = mLayoutState == 2
+                || mLayoutState <= 0
+                || mOrientation != newOrientation
+                || mStyle != newStyle
+                || mLastGlue != getPlayerGlue()
+                || mDetachedTextureView != null
+                || wasBgAudio;
+        if (needsFullLayoutReapply) {
+            // Returning from another screen (e.g. channel opened from a Short), rotation, style
+            // change, or background MP3: force a clean layout/chrome re-apply.
+            mLayoutState = -1;
+        }
+        mOrientation = newOrientation;
         // The player style may have changed in Settings while we were away (#46).
-        mStyle = MobilePlayerStylePrefs.getStyle(requireContext());
+        mStyle = newStyle;
         mSwipeEnabled = MobilePlayerStylePrefs.isSwipeGesturesEnabled(requireContext());
         mHoldSpeedEnabled = MobilePlayerStylePrefs.isHoldSpeedEnabled(requireContext());
         ensureSurfaceLayoutSyncAttached();
@@ -767,9 +777,11 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 mUpNextList.setItemViewCacheSize(2);
             }
         }
-        applyMobileLayout();
-        syncSurfaceLayout();
-        ensureVideoSurfaceVisible();
+        if (needsFullLayoutReapply) {
+            applyMobileLayout();
+            syncSurfaceLayout();
+            ensureVideoSurfaceVisible();
+        }
         if (mModernChrome != null) mModernChrome.start();
         if (!mBackgroundAudioOnly && !MiniPlayerState.isMinimised()) {
             mAdaptiveQuality.start();
@@ -3810,6 +3822,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     // the surface. We intercept setPositionMs, show a poster, and remove it once rendering resumes.
     @Override
     public void setPositionMs(long positionMs) {
+        // Yield background Flash prefetchers immediately on every seek (SeekBar, horizontal swipe,
+        // double-tap ±10s, chapters, timestamps) so ExoPlayer gets 100% network + Flash priority.
+        SingleVideoDiskCache.onUserSeek(positionMs);
         if (mLayoutState == 2 && positionMs < 500L
                 && isResumed() && getView() != null
                 && !mAwaitingShortsFrame && !mAwaitingShortsLoop) {
