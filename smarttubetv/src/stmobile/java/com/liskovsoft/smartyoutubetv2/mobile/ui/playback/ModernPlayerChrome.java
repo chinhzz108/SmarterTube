@@ -391,7 +391,6 @@ final class ModernPlayerChrome {
     private void cancelSeeking() {
         if (mUserSeeking || (mPreview != null && mPreview.getVisibility() == View.VISIBLE)) {
             mUserSeeking = false;
-            mLastPreviewChapter = null;
             showPreview(false);
         }
     }
