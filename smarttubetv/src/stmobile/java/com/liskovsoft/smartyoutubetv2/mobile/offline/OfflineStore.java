@@ -131,6 +131,26 @@ public final class OfflineStore {
     }
 
     /**
+     * Atomically updates {@code meta.json} ONLY if the entry still exists, is not paused, and
+     * still belongs to the same download generation ({@code expectedCreatedAt} & {@code expectedMaxHeight}).
+     * Prevents a cancelled older worker returning late from network I/O from clobbering a
+     * replacement worker started for a different quality or fresh retry.
+     */
+    public boolean putIfExistsAndMatches(SavedVideo v, long expectedCreatedAt, int expectedMaxHeight) throws IOException {
+        synchronized (IO_LOCK) {
+            SavedVideo current = get(v.videoId);
+            if (current == null
+                    || SavedVideo.PAUSED.equals(current.state)
+                    || current.createdAt != expectedCreatedAt
+                    || current.maxHeight != expectedMaxHeight) {
+                return false;
+            }
+            writeMetaLocked(v);
+            return true;
+        }
+    }
+
+    /**
      * Atomically updates only state & reason while preserving any resolved stream metadata
      * written concurrently by {@link OfflineDownloadWorker}, and never overwriting {@code DONE}.
      */

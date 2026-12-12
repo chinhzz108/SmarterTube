@@ -36,6 +36,7 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
     private VideoLoaderController mVideoLoaderController;
     private String mSabrErrorFixVideoId;
     private int mSabrErrorFixAttempts;
+    private String mStallRecoverVideoId;
     private int mStallRecoverAttempts;
     /** An error/stall fix was skipped because the device was offline; the player may be dead (ERROR state). */
     private static volatile boolean sErrorSkippedOffline;
@@ -109,6 +110,7 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
                     isCustomDnsActive,
                     getPlayerTweaksData().isNetworkErrorFixingDisabled(),
                     mStallRecoverAttempts);
+            mStallRecoverVideoId = getVideo() != null ? getVideo().videoId : null;
             mStallRecoverAttempts++;
             if (action == LONG_BUFFERING_DNS_FIX) {
                 // Exclude possible PoToken errors. Upon resume there's no 60 sec PoToken attestation window, so a resumed video fails instantly.
@@ -185,9 +187,11 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
 
     @Override
     public void onPlay() {
+        sErrorSkippedOffline = false;
         mBufferingDetector.onStopBuffering();
         mSabrErrorFixAttempts = 0;
         mStallRecoverAttempts = 0;
+        mStallRecoverVideoId = null;
     }
 
     @Override
@@ -198,13 +202,20 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
     @Override
     public void onNewVideo(Video item) {
         sErrorSkippedOffline = false;
-        mStallRecoverAttempts = 0;
+        // Preserve stall recovery counter across reloadVideo() of the same video so the
+        // 2nd stall attempt can escalate cleanly to LONG_BUFFERING_SWITCH_CLIENT_SILENT.
+        if (item == null || !Helpers.equals(item.videoId, mStallRecoverVideoId)) {
+            mStallRecoverAttempts = 0;
+            mStallRecoverVideoId = null;
+        }
         mBufferingDetector.start();
     }
 
     @Override
     public void onFinish() {
+        sErrorSkippedOffline = false;
         mStallRecoverAttempts = 0;
+        mStallRecoverVideoId = null;
         mBufferingDetector.reset();
     }
 
@@ -212,6 +223,7 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
     public void onEngineReleased() {
         sErrorSkippedOffline = false;
         mStallRecoverAttempts = 0;
+        mStallRecoverVideoId = null;
         mBufferingDetector.reset();
     }
 
@@ -360,9 +372,8 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
             getPlayerData().setTempVideoFormat(FormatItem.VIDEO_FHD_AVC_30);
             if (getPlayerTweaksData().isSWDecoderForced()) {
                 getPlayerTweaksData().setSWDecoderForced(false);
-            } else {
-                restartEngine = false;
             }
+            // Keep restartEngine = true so VideoStateController.onNewVideo() does not wipe tempVideoFormat.
         } else if (type == PlayerEventListener.ERROR_TYPE_RENDERER && rendererIndex == PlayerEventListener.RENDERER_INDEX_AUDIO) {
             getPlayerData().setFormat(FormatItem.AUDIO_HQ_MP4A);
             restartEngine = false;
@@ -474,7 +485,8 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
             }
         }
 
-        if (Utils.fixRetrofitErrors(getContext(), error)) {
+        if (!getPlayerTweaksData().isNetworkErrorFixingDisabled()
+                && Utils.fixRetrofitErrors(getContext(), error)) {
             return;
         }
 
@@ -573,6 +585,9 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
         }
 
         FormatItem videoFormat = getPlayer().getVideoFormat();
+        if (videoFormat == null) {
+            return;
+        }
 
         // Limit by 720p
         if (Math.max(videoFormat.getWidth(), videoFormat.getHeight()) <= 1280) {

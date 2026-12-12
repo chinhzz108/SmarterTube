@@ -299,6 +299,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     /** In-memory audio-only ("MP3") state while player UI is hidden (background / screen off / Mini-Player). */
     private boolean mBackgroundAudioOnly;
+    private boolean mExitedBgAudioSincePause;
     private FormatItem mDeferredVideoFormat;
     private FormatItem mPendingVideoRestoreFormat;
     private long mLastRestoreRetryMs;
@@ -382,6 +383,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (BackgroundAudioPolicy.shouldEnterAudioOnlyOnAppBackground(
                 bgSound, engineInit, playWhenReady, inPip, finishing, changingConfig,
                 MiniPlayerState.isMinimised(), screenOff)) {
+            if (MiniPlayerState.isMinimised() && !bgSound && playWhenReady) {
+                // User explicitly disabled Background Playback: pause Mini-Player audio on leaving the app.
+                setPlayWhenReady(false);
+            }
             enterBackgroundAudioOnly(MiniPlayerState.isMinimised()
                     ? "mini_player_bg" : (screenOff ? "screen_off" : "background_home"));
         } else if (!inPip && !MiniPlayerState.isMinimised() && !isEngineBlocked() && engineInit) {
@@ -592,6 +597,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             return;
         }
         mBackgroundAudioOnly = false;
+        mExitedBgAudioSincePause = true;
         SingleVideoDiskCache.onBackgroundAudioOnlyChanged(false, reason);
         SingleVideoDiskCache.onPlayerForegroundChanged(true, "exit_bg_audio:" + reason);
         reattachTextureViewIfNeeded();
@@ -708,13 +714,16 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     @Override
     public void onDestroy() {
         // Not onStop: background audio / mini-player must keep recovering while stopped.
-        MobileApplication.setAppBackgroundListener(null);
+        MobileApplication.clearAppBackgroundListener(mAppBackgroundCallback);
         mAdaptiveQuality.stop();
         Activity act = getActivity();
-        if (act == null || !act.isChangingConfigurations()) {
+        Context ctx = getContext();
+        boolean isActiveView = ctx == null || PlaybackPresenter.instance(ctx).getView() == this;
+        if ((act == null || !act.isChangingConfigurations()) && isActiveView) {
             SingleVideoDiskCache.onPlayerDestroyed();
         }
         mBackgroundAudioOnly = false;
+        mExitedBgAudioSincePause = false;
         mDeferredVideoFormat = null;
         mPendingVideoRestoreFormat = null;
         mNetworkResume.stop();
@@ -749,8 +758,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (isInPIPMode()) {
             blockEngine(true);
         }
-        boolean wasBgAudio = mBackgroundAudioOnly;
+        boolean wasBgAudio = mBackgroundAudioOnly || mExitedBgAudioSincePause;
+        mExitedBgAudioSincePause = false;
         exitBackgroundAudioOnlyIfVisible("onResume");
+        mExitedBgAudioSincePause = false;
         int newOrientation = getResources().getConfiguration().orientation;
         MobilePlayerStylePrefs.Style newStyle = MobilePlayerStylePrefs.getStyle(requireContext());
         boolean needsFullLayoutReapply = mLayoutState == 2
@@ -840,8 +851,12 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             // Tapping the notification (or the lockscreen / carousel player) reopens the player.
             session.setSessionActivity(MediaNotificationService.createActivityIntent(ctx));
             MediaNotificationService.start(ctx, mSessionToken);
-        } else {
-            // Session released: drop the notification rather than leave a dead, control-less card.
+        } else if (isRestartingEngine()) {
+            // Keep MediaNotificationService alive in-place across restartEngine() so Android 12+
+            // background recovery never hits ForegroundServiceStartNotAllowedException.
+            MediaNotificationService.prepareForRebind();
+        } else if (PlaybackPresenter.instance(ctx).getView() == this) {
+            // Session released by active player: drop notification rather than leaving a dead card.
             MediaNotificationService.stop(ctx);
         }
     }
@@ -950,11 +965,22 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private static String sLiveChatVideoId;
     private boolean mLiveChatEntry;
 
+    /** Prefers the player's latest setVideo() over PlaybackPresenter.getVideo() (which updates after onNewVideo dispatch). */
+    @androidx.annotation.Nullable
+    private Video currentVideo() {
+        Video v = getVideo();
+        if (v != null) {
+            return v;
+        }
+        Context ctx = getContext();
+        return ctx != null ? PlaybackPresenter.instance(ctx).getVideo() : null;
+    }
+
     /** ChatController hands us the chat feed; the phone shows it in its own panel, not the TV overlay. */
     @Override
     public void setChatReceiver(ChatReceiver chatReceiver) {
         Context ctx = getContext();
-        Video cur = ctx != null ? PlaybackPresenter.instance(ctx).getVideo() : null;
+        Video cur = currentVideo();
         sLiveChatReceiver = chatReceiver;
         sLiveChatVideoId = (chatReceiver != null && cur != null) ? cur.videoId : null;
         if (!isAdded() || ctx == null) {
@@ -1036,7 +1062,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         // Keep the receiver while the view is merely recreated or minimised: ChatController keeps
         // feeding it and never re-sends it. Drop it only when the player is really being left.
         Activity activity = getActivity();
-        if (!MiniPlayerState.isMinimised() && (activity == null || activity.isFinishing())) {
+        Context ctx = getContext();
+        boolean isActiveView = ctx == null || PlaybackPresenter.instance(ctx).getView() == this;
+        if (isActiveView && !MiniPlayerState.isMinimised() && (activity == null || activity.isFinishing())) {
             sLiveChatReceiver = null;
             sLiveChatVideoId = null;
         }
@@ -1294,7 +1322,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
      */
     @Override
     public void setAspectRatio(float ratio) {
-        Video video = PlaybackPresenter.instance(getContext()).getVideo();
+        Video video = currentVideo();
         super.setAspectRatio(video != null && video.isShorts ? PlayerData.ASPECT_RATIO_DEFAULT : ratio);
     }
 
@@ -1633,7 +1661,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             mPortraitSubscribeBtn.setPadding(l, t, r, b);
             mPortraitSubscribeBtn.setTextColor(subscribed ? 0xFF8F9EB2 : 0xFFFFFFFF);
         }
-        updateBellButton(PlaybackPresenter.instance(getContext()).getVideo());
+        updateBellButton(currentVideo());
     }
 
     private void tintPortraitButton(TextView btn, boolean active) {
@@ -2780,7 +2808,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         }
 
         boolean portrait = isPortraitOrientation();
-        Video video = PlaybackPresenter.instance(getContext()).getVideo();
+        Video video = currentVideo();
         boolean isShorts = video != null && video.isShorts;
         boolean inPip = isInPipMode();
 

@@ -7,6 +7,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import com.google.android.exoplayer2.C;
+import com.google.android.exoplayer2.upstream.CancelableDataSource;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSpec;
 import com.google.android.exoplayer2.upstream.TransferListener;
@@ -259,7 +260,7 @@ final class SabrLivePrefetcher {
      * loading thread, till it says it's done: the extractor has parsed what was read before. Not once the load was canceled.
      */
     @VisibleForTesting
-    static final class FirstSegmentDataSource implements DataSource {
+    static final class FirstSegmentDataSource implements DataSource, CancelableDataSource {
         interface Check {
             /**
              * @return whether it's done: not run again
@@ -274,6 +275,13 @@ final class SabrLivePrefetcher {
         FirstSegmentDataSource(DataSource upstream, Check check) {
             this.upstream = upstream;
             this.check = check;
+        }
+
+        @Override
+        public void cancel() {
+            if (upstream instanceof CancelableDataSource) {
+                ((CancelableDataSource) upstream).cancel();
+            }
         }
 
         @Override
@@ -316,7 +324,7 @@ final class SabrLivePrefetcher {
      * Reads the response asked for ahead, else (it failed, or didn't come in time) asks upstream
      */
     @VisibleForTesting
-    static final class PrefetchedDataSource implements DataSource {
+    static final class PrefetchedDataSource implements DataSource, CancelableDataSource {
         private final Fetch fetch;
         private final DataSource upstream;
         @Nullable private byte[] data;
@@ -327,6 +335,13 @@ final class SabrLivePrefetcher {
         PrefetchedDataSource(Fetch fetch, DataSource upstream) {
             this.fetch = fetch;
             this.upstream = upstream;
+        }
+
+        @Override
+        public void cancel() {
+            if (upstream instanceof CancelableDataSource) {
+                ((CancelableDataSource) upstream).cancel();
+            }
         }
 
         @Override

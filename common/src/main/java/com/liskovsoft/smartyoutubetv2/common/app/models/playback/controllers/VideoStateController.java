@@ -56,6 +56,8 @@ public class VideoStateController extends BasePlayerController {
             return;
         }
 
+        Utils.removeCallbacks(mUpdateHistory);
+
         // Ensure that we aren't running on presenter init stage
         if (getPlayer() != null && getPlayer().containsMedia()) {
             //if (!item.equals(getVideo())) { // a video might be opened twice (when remote connection enabled). Fix for that.
@@ -130,6 +132,7 @@ public class VideoStateController extends BasePlayerController {
 
     @Override
     public void onEngineReleased() {
+        Utils.removeCallbacks(mUpdateHistory);
         if (getPlayer() == null) {
             return;
         }
@@ -365,6 +368,7 @@ public class VideoStateController extends BasePlayerController {
 
     @Override
     public void onFinish() {
+        Utils.removeCallbacks(mUpdateHistory);
         mIncognito = false;
     }
 
@@ -474,8 +478,11 @@ public class VideoStateController extends BasePlayerController {
         FormatItem result = getPlayerData().getFormat(FormatItem.TYPE_SUBTITLE);
 
         if (getPlayerData().isSubtitlesPerChannelEnabled()) {
-            result = getPlayerData().isSubtitlesPerChannelEnabled(getPlayer().getVideo().channelId)
-                    ? getPlayerData().getLastSubtitleFormat() : FormatItem.SUBTITLE_NONE;
+            Video video = getPlayer().getVideo();
+            if (video != null) {
+                result = getPlayerData().isSubtitlesPerChannelEnabled(video.channelId)
+                        ? getPlayerData().getLastSubtitleFormat() : FormatItem.SUBTITLE_NONE;
+            }
         }
 
         getPlayer().setFormat(result);
@@ -530,6 +537,10 @@ public class VideoStateController extends BasePlayerController {
         // 2) Pause on end enabled
         // 3) Watching live stream in real time
         long durationMs = getPlayer().getDurationMs();
+        if (durationMs <= 0) {
+            // Player is still buffering / duration unknown: never overwrite saved resume state as fully viewed.
+            return;
+        }
         long positionMs = getPlayer().getPositionMs();
         long remainsMs = durationMs - positionMs;
         boolean isPositionActual = remainsMs > 1_000;

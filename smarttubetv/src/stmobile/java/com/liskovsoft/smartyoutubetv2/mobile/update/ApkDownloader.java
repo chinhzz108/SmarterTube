@@ -153,8 +153,15 @@ public final class ApkDownloader {
                         .url(url)
                         .header("Accept", "application/octet-stream")
                         .build();
+                if (cancelled.get()) {
+                    throw new IOException("Cancelled");
+                }
                 Call call = client.newCall(request);
                 callRef.set(call);
+                if (cancelled.get()) {
+                    call.cancel();
+                    throw new IOException("Cancelled");
+                }
 
                 try (Response response = call.execute()) {
                     if (!response.isSuccessful() || response.body() == null) {

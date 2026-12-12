@@ -42,6 +42,7 @@ import com.google.android.exoplayer2.source.sabr.parser.models.VideoSelector;
 import com.google.android.exoplayer2.source.sabr.protos.misc.FormatId;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.MediaHeader;
 import com.google.android.exoplayer2.trackselection.TrackSelection;
+import com.google.android.exoplayer2.upstream.CancelableDataSource;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSpec;
 import com.google.android.exoplayer2.upstream.HttpDataSource.InvalidResponseCodeException;
@@ -113,7 +114,9 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
     }
 
     private static final String TAG = DefaultSabrChunkSource.class.getSimpleName();
-    private static final long END_OF_STREAM_SEEK_TOLERANCE_US = 500_000L; // 0.5 seconds
+    // Strictly greater than NEAR_END_TOLERANCE_US (0.7s) so a seek clamped near EOF
+    // never lands inside the near-end dead zone and trips immediate STATE_ENDED.
+    private static final long END_OF_STREAM_SEEK_TOLERANCE_US = 1_000_000L; // 1.0 seconds
     private static final long NEAR_END_TOLERANCE_US = 700_000L; // 0.7 seconds
     /**
      * Of a media segment, about: the first media chunk's length, before any segment of its format is received
@@ -319,9 +322,12 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         // again - an infinite onTracksChanged()/STATE_ENDED loop every time playback reaches the end.
         for (RepresentationHolder representationHolder : representationHolders) {
             long periodDurationUs = representationHolder.periodDurationUs;
-            if (periodDurationUs != C.TIME_UNSET && positionUs >= periodDurationUs) {
-                // The constant is usually smaller than the real value in sabrStream.getEndOfStreamSeekToleranceMs()
-                return Math.max(0, periodDurationUs - END_OF_STREAM_SEEK_TOLERANCE_US);
+            if (periodDurationUs != C.TIME_UNSET) {
+                long maxSeekUs = Math.max(0L, periodDurationUs - END_OF_STREAM_SEEK_TOLERANCE_US);
+                if (positionUs > maxSeekUs) {
+                    // Keep any seek landing at/near EOF outside the NEAR_END_TOLERANCE_US dead zone.
+                    return maxSeekUs;
+                }
             }
         }
         // We don't have a segment index to adjust the seek position with yet.
@@ -440,10 +446,27 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         long periodDurationUs = representationHolder.periodDurationUs;
         boolean periodEnded = periodDurationUs != C.TIME_UNSET;
 
-        // FIX: fire ending event on a video end
+        // FIX: fire ending event on a video end.
+        // After a seek chunk, the estimated chunk.endTimeUs (seekTarget + durationMs) can overshoot
+        // the real returned segment end by almost a full segment (up to 10s for Opus). Use the
+        // actual SABR stream timeline position when chunks are queued, and never trip EOS if the
+        // previous chunk yielded no real media segment yet.
+        long effectiveLoadPositionUs = loadPositionUs;
+        if (!queue.isEmpty() && sabrStream != null) {
+            FormatId fId = formatSelector != null ? formatSelector.getSelectedFormatId() : null;
+            int iTag = fId != null ? fId.getItag() : -1;
+            if (sabrStream.hasSegmentStartTime(iTag)) {
+                effectiveLoadPositionUs = sabrStream.getSegmentStartTimeMs(iTag) * 1_000L
+                        - representationHolder.representation.presentationTimeOffsetUs;
+            } else {
+                effectiveLoadPositionUs = C.TIME_UNSET;
+            }
+        }
+
         // Tolerance needed: on some (usually short/sponsor at end) videos, real segment duration falls a fraction
         // of a second short of periodDurationUs, so a strict ">=" never fires and getNextChunk() loops forever
-        if (periodEnded && (loadPositionUs + NEAR_END_TOLERANCE_US) >= periodDurationUs) {
+        if (periodEnded && effectiveLoadPositionUs != C.TIME_UNSET
+                && (effectiveLoadPositionUs + NEAR_END_TOLERANCE_US) >= periodDurationUs) {
             // No segment index in SABR, so we can't compare per-segment boundaries like stock
             // DASH does — comparing loadPositionUs directly against periodDurationUs is the
             // SABR equivalent. Without this, getNextChunk() keeps firing "next chunk" requests
@@ -651,6 +674,14 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
 
         if (!cancelable) {
             return false;
+        }
+        // If a local Flash SABR cache chunk fails (e.g. interrupted/corrupted local read), discard
+        // it cleanly so ExoPlayer retries from network instead of retrying a closed cache stream.
+        if (chunk.dataSpec != null && chunk.dataSpec.uri != null
+                && "sabr-cache".equals(chunk.dataSpec.uri.getScheme())) {
+            Log.w(TAG, "Cached SABR chunk failed; falling back to network: " + e.getMessage());
+            resetSampleDeduplicator();
+            return true;
         }
         if (!(chunk instanceof SingleSampleMediaChunk) && isEndpointConnectionFailure(chunk, e)) {
             if (!ValidatedNetwork.isAvailable()) {
@@ -1050,6 +1081,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
 
         if (sabrStream != null) {
             sabrStream.setInitRequest(true); // read up to the init segment only (see SabrExtractorInput)
+            sabrStream.pollResponseError();  // discard any prior canceled chunk's error
             sabrStream.setReplayingCache(false);
             initRequestPolicyCount = sabrStream.getNextRequestPolicyCount();
         }
@@ -1131,13 +1163,16 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         long presentationTimeOffsetUs = representation.presentationTimeOffsetUs;
         long startTimeUs = isSabrTimeSet ? startTimeMs * 1_000L - presentationTimeOffsetUs : C.TIME_UNSET;
 
-        // FIX: with no segment of the format received since a seek (see SabrStream#reset), use the
-        // requested seek time rather than 0 so both VOD and live seeks align ChunkSampleStream's
-        // chunk start/end accounting with the actual seek target immediately.
+        // FIX: with no segment of the format received since a seek (see SabrStream#reset), align
+        // ChunkSampleStream's chunk start/end accounting with the seek target. For VOD seeks (>0),
+        // subtract 1us so mediaChunk.startTimeUs != pendingResetPositionUs in ChunkSampleStream,
+        // keeping decodeOnlyUntilPositionUs armed so pre-seek keyframe samples are never played out
+        // loud or allowed to pull the audio clock backward.
         if (!sabrStream.hasSegmentStartTime(iTag)) {
             long requestedTimeUs = seekTimeUs != C.TIME_UNSET ? seekTimeUs : pendingSeekTimeUs;
             if (requestedTimeUs != C.TIME_UNSET) {
-                startTimeUs = requestedTimeUs;
+                startTimeUs = (!manifest.isLive() && requestedTimeUs > 0L)
+                        ? (requestedTimeUs - 1L) : requestedTimeUs;
             } else if (presentationTimeOffsetUs != 0) {
                 startTimeUs = 0;
             }
@@ -1433,13 +1468,20 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
      * maybeWaitForLiveSegment), or an init request the server asked to wait for (see maybeWaitForInit). The wait ends early when the
      * load is canceled (the loader interrupts its thread).
      */
-    /* package */ static final class DelayedOpenDataSource implements DataSource {
+    /* package */ static final class DelayedOpenDataSource implements DataSource, CancelableDataSource {
         private final DataSource upstream;
         private final long openNotBeforeMs;
 
         DelayedOpenDataSource(DataSource upstream, long openNotBeforeMs) {
             this.upstream = upstream;
             this.openNotBeforeMs = openNotBeforeMs;
+        }
+
+        @Override
+        public void cancel() {
+            if (upstream instanceof CancelableDataSource) {
+                ((CancelableDataSource) upstream).cancel();
+            }
         }
 
         @Override

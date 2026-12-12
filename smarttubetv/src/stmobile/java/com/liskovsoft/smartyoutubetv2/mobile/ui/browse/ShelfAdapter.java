@@ -314,11 +314,12 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
      * de-dupes overlapping fetches, so calling on every near-edge scroll is safe.
      */
     private class HorizontalScrollEndListener extends RecyclerView.OnScrollListener {
+        private static final long RETRY_COOLDOWN_MS = 2_000L;
         private final ViewHolder mHolder;
-        // Throttle within the same item-count plateau — fire once per shelf size so we
-        // don't spam the presenter while a continuation is still in flight. The presenter
-        // ultimately de-dupes, but skipping the redundant calls keeps logs sane.
+        // Throttle within the same item-count plateau with a short cooldown so transient drops
+        // can retry on the next scroll instead of permanently wedging pagination.
         private int mLastFiredAt = -1;
+        private long mLastFiredMs;
 
         HorizontalScrollEndListener(ViewHolder holder) {
             mHolder = holder;
@@ -326,6 +327,7 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
 
         void reset() {
             mLastFiredAt = -1;
+            mLastFiredMs = 0L;
         }
 
         @Override
@@ -355,10 +357,12 @@ public class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.ViewHolder> 
                 return;
             }
             Video last = videos.get(videos.size() - 1);
-            if (mLastFiredAt == adapter.getItemCount()) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (mLastFiredAt == adapter.getItemCount() && (now - mLastFiredMs) < RETRY_COOLDOWN_MS) {
                 return;
             }
             mLastFiredAt = adapter.getItemCount();
+            mLastFiredMs = now;
             if (last.getGroup() == null) {
                 // The presenter looks up the source group off the Video itself; reattach
                 // it so continuation lookup works on shelves whose items came in detached.

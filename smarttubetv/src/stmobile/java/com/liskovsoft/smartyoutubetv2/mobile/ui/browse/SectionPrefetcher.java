@@ -152,7 +152,8 @@ final class SectionPrefetcher {
                                 if (mHideShorts && vg.isShorts()) continue;
                                 shelves.add(vg);
                             }
-                            if (!shelves.isEmpty()) {
+                            if (!shelves.isEmpty()
+                                    && mMemoryCache.getFresh(accountTag, sectionId, System.currentTimeMillis()) == null) {
                                 long fp = TubeTubeRustBridge.feedFingerprintGroups(shelves);
                                 // Single-compress unified write straight to Rust off-heap SectionArena + .ttfc
                                 // without polluting Java L1 heap with unvisited prefetched tabs.
@@ -184,7 +185,8 @@ final class SectionPrefetcher {
                             List<Video> raw = vg.getVideos();
                             if (raw != null && !raw.isEmpty()) {
                                 List<Video> clean = TubeTubeRustBridge.filterAndDedupVideos(raw, mHideShorts);
-                                if (!clean.isEmpty()) {
+                                if (!clean.isEmpty()
+                                        && mMemoryCache.getFresh(accountTag, sectionId, System.currentTimeMillis()) == null) {
                                     long fp = TubeTubeRustBridge.feedFingerprintVideos(clean);
                                     mMemoryCache.putGridOffHeapAndDisk(
                                             mAppContext, accountTag, sectionId,

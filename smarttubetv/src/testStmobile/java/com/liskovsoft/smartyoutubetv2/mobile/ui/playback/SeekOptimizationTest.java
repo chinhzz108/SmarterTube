@@ -118,4 +118,42 @@ public class SeekOptimizationTest {
         assertFalse(highMem.shouldStartPlayback(C.msToUs(1_000L), 1.0f, true));
         assertTrue(highMem.shouldStartPlayback(C.msToUs(1_500L), 1.0f, true));
     }
+
+    @Test
+    public void fileBackedSabrDataSourceSupportsRetryReopenAndCancelableClose() throws Exception {
+        File tmp = File.createTempFile("tubetube_ump_retry_", ".ump");
+        tmp.deleteOnExit();
+        byte[] payload = "REOPENABLE_SABR_CHUNK".getBytes(StandardCharsets.US_ASCII);
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            fos.write(payload);
+        }
+
+        SabrVodDiskCache.FileBackedSabrDataSource ds =
+                SabrVodDiskCache.FileBackedSabrDataSource.tryOpenPinned(tmp, null);
+        assertNotNull(ds);
+        // Simulate Loader attempt 1 closing after transient error, then attempt 2 reopening at 0.
+        ds.open(new DataSpec(Uri.parse("sabr-cache://hit/2/303")));
+        ds.close();
+
+        long reopened = ds.open(new DataSpec(Uri.parse("sabr-cache://hit/2/303")));
+        assertEquals(payload.length, reopened);
+        byte[] buf = new byte[payload.length];
+        int read = ds.read(buf, 0, buf.length);
+        assertEquals(payload.length, read);
+        assertArrayEquals(payload, buf);
+        ds.close();
+
+        // CancelableDataSource.cancel() must close immediately and reject subsequent open().
+        SabrVodDiskCache.FileBackedSabrDataSource canceledDs =
+                SabrVodDiskCache.FileBackedSabrDataSource.tryOpenPinned(tmp, null);
+        assertNotNull(canceledDs);
+        canceledDs.cancel();
+        boolean threwInterrupted = false;
+        try {
+            canceledDs.open(new DataSpec(Uri.parse("sabr-cache://hit/2/303")));
+        } catch (java.io.InterruptedIOException expected) {
+            threwInterrupted = true;
+        }
+        assertTrue("Canceled FileBackedSabrDataSource must throw InterruptedIOException", threwInterrupted);
+    }
 }

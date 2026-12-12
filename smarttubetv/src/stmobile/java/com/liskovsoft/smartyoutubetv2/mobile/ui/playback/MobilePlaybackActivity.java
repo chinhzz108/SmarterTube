@@ -698,7 +698,16 @@ public class MobilePlaybackActivity extends PlaybackActivity {
                 + isFinishing() + " bgSound=" + bgSound + " play=" + playWhenReady
                 + " engineBlocked=" + PlaybackPresenter.instance(this).isEngineBlocked()
                 + " engineInit=" + PlaybackPresenter.instance(this).isEngineInitialized());
+        boolean interruptedMinimize = mSlidingDown && mPendingMinimizeEnd != null;
         resetSlide(); // parked / stopped: never leave the player offset
+        if (interruptedMinimize) {
+            // App was backgrounded/locked mid-glide before Home was brought forward: roll back
+            // the minimised flag so reopening from Recents restores the player instead of looping.
+            MiniPlayerState.setMinimised(false);
+            if (!bgSound || !playWhenReady) {
+                getViewManager().addTop(this);
+            }
+        }
         super.onStop();
     }
 
@@ -711,7 +720,7 @@ public class MobilePlaybackActivity extends PlaybackActivity {
             decor.setOnSystemUiVisibilityChangeListener(null);
             ViewCompat.setOnApplyWindowInsetsListener(decor, null);
         }
-        if (isFinishing()) {
+        if (isFinishing() && (sCurrentInstance == null || sCurrentInstance.get() == this)) {
             SleepTimerController.cancel();
         }
         if (sCurrentInstance != null && sCurrentInstance.get() == this) {
@@ -757,6 +766,11 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         SleepTimerController.cancel();
         MiniPlayerState.setMinimised(false);
         getViewManager().blockTop(null);
+        if (mMobileFragment != null) {
+            // Unblock engine so PlaybackFragment.onFinish() actually releases ExoPlayer now instead
+            // of leaving a dying Fragment #1 alive to collide with a newly opened Fragment #2.
+            mMobileFragment.blockEngine(false);
+        }
         mFinishingForReal = hasBrowse;
         super.finishReally();
         MiniPlayerTasks.syncRecentsVisibility(this, false);
@@ -1123,10 +1137,17 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         // or new-video launch (onNewIntent/onCreate clears minimised), stay minimised and lift
         // the live browse screen back immediately (or move task to back if none exists).
         if (MiniPlayerState.isMinimised() && !mFinishingForReal && !isFinishing()) {
-            if (!MiniPlayerTasks.bringBrowseForward(this)) {
-                moveTaskToBack(true);
+            if (MiniPlayerTasks.bringBrowseForward(this)) {
+                // super.onResume() ran PlaybackFragment.onResume() -> blockEngine(false);
+                // re-assert the Mini-Player block immediately so the backgrounded player stays alive.
+                if (mMobileFragment != null) {
+                    mMobileFragment.blockEngine(true);
+                }
+                return;
             }
-            return;
+            // No browse task exists behind us (e.g. cold external link launch): clear the orphaned
+            // minimised state and restore the player cleanly instead of moveTaskToBack() lockout.
+            MiniPlayerState.setMinimised(false);
         }
         getViewManager().blockTop(null);
         mCurrentOrientation = getResources().getConfiguration().orientation;

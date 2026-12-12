@@ -25,6 +25,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Saves one video: its video and audio streams (or one of them) by chunked ranged GETs appended to
@@ -38,6 +40,18 @@ public class OfflineDownloadWorker extends Worker {
     private static final String CHANNEL_ID = "offline_downloads";
     private static final int NOTIFICATION_ID_BASE = 9100;
     private static final int MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024;
+    /** Tracks the sole active worker UUID per videoId so cancelled older workers never clobber replacements. */
+    private static final ConcurrentHashMap<String, UUID> sActiveWorkerIds = new ConcurrentHashMap<>();
+
+    static void invalidateActiveWorker(String videoId) {
+        if (videoId != null) {
+            sActiveWorkerIds.remove(videoId);
+        }
+    }
+
+    private boolean isSuperseded(String videoId) {
+        return isStopped() || !getId().equals(sActiveWorkerIds.get(videoId));
+    }
 
     public OfflineDownloadWorker(@NonNull Context context, @NonNull WorkerParameters params) {
         super(context, params);
@@ -54,47 +68,72 @@ public class OfflineDownloadWorker extends Worker {
         if (meta.isDone()) return Result.success();
         if (SavedVideo.PAUSED.equals(meta.state)) return Result.success(); // user paused before we ran
 
+        final long expectedCreatedAt = meta.createdAt;
+        final int expectedMaxHeight = meta.maxHeight;
+        sActiveWorkerIds.put(videoId, getId());
+
         OkHttpClient client = OfflineResolver.newClient();
         OfflineEngineResolver resolver = new OfflineEngineResolver(context, new OfflineResolver(client));
         // Saves started before there was a quality choice were 360p.
         int maxHeight = meta.maxHeight < 0 ? 360 : meta.maxHeight;
         try {
-            if (!setStateIfActive(store, meta, SavedVideo.DOWNLOADING, null)) return Result.success();
+            if (!setStateIfActive(store, meta, SavedVideo.DOWNLOADING, null, expectedCreatedAt, expectedMaxHeight)) {
+                return Result.success();
+            }
             OfflineSource source = resolver.resolve(videoId, maxHeight);
+            if (isSuperseded(videoId)) {
+                return stopped(store, meta, expectedCreatedAt, expectedMaxHeight);
+            }
             if (source.saveability != OfflinePlayerResponse.Saveability.SAVEABLE) {
-                return fail(store, meta, reasonFor(context, source.saveability));
+                return fail(store, meta, reasonFor(context, source.saveability), expectedCreatedAt, expectedMaxHeight);
+            }
+            // Verify meta still belongs to this worker generation before applyResolved() can delete .part files.
+            SavedVideo current = store.get(videoId);
+            if (current == null || SavedVideo.PAUSED.equals(current.state)
+                    || current.createdAt != expectedCreatedAt || current.maxHeight != expectedMaxHeight) {
+                return Result.success();
             }
             applyResolved(context, store, meta, source);
-            if (!store.putIfExistsAndNotPaused(meta)) return Result.success();
+            if (!store.putIfExistsAndMatches(meta, expectedCreatedAt, expectedMaxHeight)) return Result.success();
             fetchThumbnail(client, store, videoId, source.thumbnailUrl);
 
+            if (isSuperseded(videoId)) {
+                return stopped(store, meta, expectedCreatedAt, expectedMaxHeight);
+            }
             if (!OfflineDownloadPlan.hasEnoughSpace(meta.totalBytes, store.bytesOnDisk(videoId), OfflinePrefs.freeBytes(context))) {
-                return fail(store, meta, context.getString(R.string.mobile_offline_no_space));
+                return fail(store, meta, context.getString(R.string.mobile_offline_no_space), expectedCreatedAt, expectedMaxHeight);
             }
             updateForegroundSafe(context, meta,
                     OfflineDownloadPlan.percent(store.bytesOnDisk(videoId), meta.totalBytes));
 
             Result result = null;
             if (source.video != null) {
-                result = transfer(client, resolver, store, meta, source, false, maxHeight);
+                result = transfer(client, resolver, store, meta, source, false, maxHeight, expectedCreatedAt, expectedMaxHeight);
             }
             if (result == null && source.audio != null) {
-                result = transfer(client, resolver, store, meta, source, true, maxHeight);
+                result = transfer(client, resolver, store, meta, source, true, maxHeight, expectedCreatedAt, expectedMaxHeight);
             }
             if (result != null) return result;
+            if (isSuperseded(videoId)) {
+                return stopped(store, meta, expectedCreatedAt, expectedMaxHeight);
+            }
 
             meta.totalBytes = store.bytesOnDisk(videoId);
-            if (!setStateIfActive(store, meta, SavedVideo.DONE, null)) return Result.success();
+            if (!setStateIfActive(store, meta, SavedVideo.DONE, null, expectedCreatedAt, expectedMaxHeight)) {
+                return Result.success();
+            }
             notifyDone(context, meta);
             return Result.success();
         } catch (IOException e) {
-            if (isStopped()) return stopped(store, meta);
+            if (isSuperseded(videoId)) return stopped(store, meta, expectedCreatedAt, expectedMaxHeight);
             Log.e(TAG, "download %s failed: %s", videoId, e.getMessage());
-            return retryOrFail(store, meta, e.getClass().getSimpleName() + ": " + e.getMessage());
+            return retryOrFail(store, meta, e.getClass().getSimpleName() + ": " + e.getMessage(), expectedCreatedAt, expectedMaxHeight);
         } catch (RuntimeException e) {
-            if (isStopped()) return stopped(store, meta);
+            if (isSuperseded(videoId)) return stopped(store, meta, expectedCreatedAt, expectedMaxHeight);
             Log.e(TAG, "download %s crashed: %s", videoId, e.getMessage());
-            return fail(store, meta, "Unexpected error");
+            return fail(store, meta, "Unexpected error", expectedCreatedAt, expectedMaxHeight);
+        } finally {
+            sActiveWorkerIds.remove(videoId, getId());
         }
     }
 
@@ -102,7 +141,8 @@ public class OfflineDownloadWorker extends Worker {
 
     /** Downloads one stream into its file. Returns null when it is complete, else the work result. */
     private Result transfer(OkHttpClient client, OfflineEngineResolver resolver, OfflineStore store, SavedVideo meta,
-                            OfflineSource source, boolean audio, int maxHeight) throws IOException {
+                            OfflineSource source, boolean audio, int maxHeight,
+                            long expectedCreatedAt, int expectedMaxHeight) throws IOException {
         Context context = getApplicationContext();
         String videoId = meta.videoId;
         OfflineStream stream = audio ? source.audio : source.video;
@@ -117,21 +157,23 @@ public class OfflineDownloadWorker extends Worker {
         long lastNotify = 0;
 
         while (total <= 0 || done < total) {
-            if (isStopped()) return stopped(store, meta);
+            if (isSuperseded(videoId)) return stopped(store, meta, expectedCreatedAt, expectedMaxHeight);
             long[] range = OfflineDownloadPlan.nextRange(done, total);
             Request.Builder req = new Request.Builder().url(url).header("Range", "bytes=" + range[0] + "-" + range[1]);
             if (source.userAgent != null) req.header("User-Agent", source.userAgent);
             Response resp = client.newCall(req.build()).execute();
             try {
+                if (isSuperseded(videoId)) return stopped(store, meta, expectedCreatedAt, expectedMaxHeight);
                 int code = resp.code();
                 if (OfflineDownloadPlan.isExpiredUrl(code)) {
-                    if (reResolved) return retryOrFail(store, meta, "HTTP " + code);
+                    if (reResolved) return retryOrFail(store, meta, "HTTP " + code, expectedCreatedAt, expectedMaxHeight);
                     OfflineSource again = resolver.resolve(videoId, maxHeight);
+                    if (isSuperseded(videoId)) return stopped(store, meta, expectedCreatedAt, expectedMaxHeight);
                     OfflineStream fresh = audio ? again.audio : again.video;
                     if (again.saveability != OfflinePlayerResponse.Saveability.SAVEABLE || fresh == null
                             || !OfflineDownloadPlan.sameStream(stream.itag, total, fresh.itag, fresh.contentLength)) {
                         // The next run starts from a fresh lookup and drops what no longer matches.
-                        return retryOrFail(store, meta, "stream changed");
+                        return retryOrFail(store, meta, "stream changed", expectedCreatedAt, expectedMaxHeight);
                     }
                     url = fresh.url;
                     source.userAgent = again.userAgent;
@@ -139,27 +181,27 @@ public class OfflineDownloadWorker extends Worker {
                     continue;
                 }
                 if (code == 416 && total > 0) break; // already complete
-                if (code != 206 && code != 200) return retryOrFail(store, meta, "HTTP " + code);
-                if (code == 200 && done > 0) return retryOrFail(store, meta, "range ignored");
+                if (code != 206 && code != 200) return retryOrFail(store, meta, "HTTP " + code, expectedCreatedAt, expectedMaxHeight);
+                if (code == 200 && done > 0) return retryOrFail(store, meta, "range ignored", expectedCreatedAt, expectedMaxHeight);
                 long headerTotal = OfflineDownloadPlan.parseContentRangeTotal(resp.header("Content-Range"));
                 if (headerTotal > 0 && total <= 0) {
                     total = headerTotal;
                     if (audio) meta.audioBytes = total; else meta.videoBytes = total;
                     meta.totalBytes = sum(meta);
-                    if (!store.putIfExistsAndNotPaused(meta)) return Result.success();
+                    if (!store.putIfExistsAndMatches(meta, expectedCreatedAt, expectedMaxHeight)) return Result.success();
                     if (!OfflineDownloadPlan.hasEnoughSpace(total, done, OfflinePrefs.freeBytes(context))) {
-                        return fail(store, meta, context.getString(R.string.mobile_offline_no_space));
+                        return fail(store, meta, context.getString(R.string.mobile_offline_no_space), expectedCreatedAt, expectedMaxHeight);
                     }
                 }
                 long written = append(resp, part);
-                if (written <= 0) return retryOrFail(store, meta, "empty chunk");
+                if (written <= 0) return retryOrFail(store, meta, "empty chunk", expectedCreatedAt, expectedMaxHeight);
                 done += written;
                 if (code == 200) {
                     // Server returned the full stream in a single 200 response (no Range chunking).
                     total = done;
                     if (audio) meta.audioBytes = total; else meta.videoBytes = total;
                     meta.totalBytes = sum(meta);
-                    if (!store.putIfExistsAndNotPaused(meta)) return Result.success();
+                    if (!store.putIfExistsAndMatches(meta, expectedCreatedAt, expectedMaxHeight)) return Result.success();
                     break;
                 }
             } finally {
@@ -173,7 +215,8 @@ public class OfflineDownloadWorker extends Worker {
                         OfflineDownloadPlan.percent(store.bytesOnDisk(videoId), meta.totalBytes));
             }
         }
-        if (!part.renameTo(finished)) return retryOrFail(store, meta, "rename failed");
+        if (isSuperseded(videoId)) return stopped(store, meta, expectedCreatedAt, expectedMaxHeight);
+        if (!part.renameTo(finished)) return retryOrFail(store, meta, "rename failed", expectedCreatedAt, expectedMaxHeight);
         return null;
     }
 
@@ -277,37 +320,45 @@ public class OfflineDownloadWorker extends Worker {
         }
     }
 
-    private boolean setStateIfActive(OfflineStore store, SavedVideo meta, String state, String reason) {
+    private boolean setStateIfActive(OfflineStore store, SavedVideo meta, String state, String reason,
+                                     long expectedCreatedAt, int expectedMaxHeight) {
         meta.state = state;
         meta.reason = reason;
         try {
-            return store.putIfExistsAndNotPaused(meta);
+            return store.putIfExistsAndMatches(meta, expectedCreatedAt, expectedMaxHeight);
         } catch (IOException e) {
             Log.e(TAG, "meta write failed: %s", e.getMessage());
             return false;
         }
     }
 
-    private Result fail(OfflineStore store, SavedVideo meta, String reason) {
-        setStateIfActive(store, meta, SavedVideo.FAILED, reason);
+    private Result fail(OfflineStore store, SavedVideo meta, String reason,
+                        long expectedCreatedAt, int expectedMaxHeight) {
+        setStateIfActive(store, meta, SavedVideo.FAILED, reason, expectedCreatedAt, expectedMaxHeight);
         return Result.failure();
     }
 
-    private Result retryOrFail(OfflineStore store, SavedVideo meta, String reason) {
+    private Result retryOrFail(OfflineStore store, SavedVideo meta, String reason,
+                               long expectedCreatedAt, int expectedMaxHeight) {
         if (OfflineDownloadPlan.shouldGiveUp(getRunAttemptCount() + 1)) {
-            return fail(store, meta, reason);
+            return fail(store, meta, reason, expectedCreatedAt, expectedMaxHeight);
         }
-        if (!setStateIfActive(store, meta, SavedVideo.QUEUED, null)) {
+        if (!setStateIfActive(store, meta, SavedVideo.QUEUED, null, expectedCreatedAt, expectedMaxHeight)) {
             return Result.success();
         }
         return Result.retry();
     }
 
-    /** Stopped by constraints (network lost) or cancel: leave the part file, show as waiting. */
-    private Result stopped(OfflineStore store, SavedVideo meta) {
+    /** Stopped by constraints (network lost) or cancel: leave the part file, show as waiting only if still owner. */
+    private Result stopped(OfflineStore store, SavedVideo meta, long expectedCreatedAt, int expectedMaxHeight) {
+        if (!getId().equals(sActiveWorkerIds.get(meta.videoId))) {
+            // Superseded by pause/delete/quality-change or a newer worker: do not overwrite state.
+            return Result.success();
+        }
         SavedVideo current = store.get(meta.videoId);
-        if (current != null && SavedVideo.DOWNLOADING.equals(current.state)) {
-            setStateIfActive(store, current, SavedVideo.QUEUED, null);
+        if (current != null && SavedVideo.DOWNLOADING.equals(current.state)
+                && current.createdAt == expectedCreatedAt && current.maxHeight == expectedMaxHeight) {
+            setStateIfActive(store, current, SavedVideo.QUEUED, null, expectedCreatedAt, expectedMaxHeight);
         }
         return Result.retry();
     }
@@ -342,7 +393,7 @@ public class OfflineDownloadWorker extends Worker {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .addAction(0, context.getString(R.string.mobile_offline_cancel),
-                        androidx.work.WorkManager.getInstance(context).createCancelPendingIntent(getId()))
+                        OfflineCancelReceiver.createPendingIntent(context, meta.videoId))
                 .build();
         int notificationId = NOTIFICATION_ID_BASE + Math.abs(meta.videoId.hashCode() % 1000);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

@@ -175,6 +175,9 @@ public class MobileChannelUploadsFragment extends Fragment implements ChannelUpl
         if (mAdapter != null) {
             mAdapter.clear();
         }
+        if (mTitleView != null) {
+            mTitleView.setText("");
+        }
     }
 
     // ----- callbacks -----

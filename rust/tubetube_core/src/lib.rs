@@ -2872,6 +2872,7 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     path: JString,
     expected_itag: jint,
     target_time_ms: jlong,
+    min_seq: jlong,
 ) -> jlongArray {
     if path.is_null() {
         return std::ptr::null_mut();
@@ -2884,7 +2885,7 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
                 return std::ptr::null_mut();
             }
         };
-        let ranges = stream_cache::plan_ump_seek_ranges(&p, expected_itag, target_time_ms);
+        let ranges = stream_cache::plan_ump_slice_ranges(&p, expected_itag, target_time_ms, min_seq);
         to_jlong_array(&mut env, &ranges)
     }));
     res.unwrap_or(std::ptr::null_mut())

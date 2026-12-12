@@ -367,17 +367,32 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         ViewHolder holder = new ViewHolder(view, viewType);
         holder.thumbFrame.getLayoutParams().height = thumbHeight(viewType, mCardWidth);
         KakashiMotion.clipRounded(holder.thumbFrame, viewType == STYLE_SHORT ? 16f : 14f);
-        holder.itemView.setOnTouchListener((v, event) -> {
+        View.OnTouchListener capturePressed = (v, event) -> {
             if (event != null) {
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_DOWN) {
+                    holder.touchDown = true;
+                    holder.touchSeq++;
                     holder.pressedVideo = holder.boundVideo;
                 } else if (action == MotionEvent.ACTION_CANCEL) {
+                    holder.touchDown = false;
+                    holder.touchSeq++;
                     holder.pressedVideo = null;
+                } else if (action == MotionEvent.ACTION_UP) {
+                    holder.touchDown = false;
+                    final int seq = holder.touchSeq;
+                    // Double-post runs strictly after Android's single-posted PerformClick so
+                    // fast taps retain mid-tap SWR protection while horizontal drags self-clear.
+                    v.post(() -> v.post(() -> {
+                        if (holder.touchSeq == seq) {
+                            holder.pressedVideo = null;
+                        }
+                    }));
                 }
             }
             return false;
-        });
+        };
+        holder.itemView.setOnTouchListener(capturePressed);
         holder.itemView.setOnClickListener(v -> {
             Video current = currentVideoFor(holder);
             holder.pressedVideo = null;
@@ -394,9 +409,11 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
             return true;
         });
         if (holder.more != null) {
+            holder.more.setOnTouchListener(capturePressed);
             holder.more.setOnClickListener(v -> {
                 KakashiMotion.hapticTick(v);
                 Video current = currentVideoFor(holder);
+                holder.pressedVideo = null;
                 if (mLongClick != null && current != null) {
                     mLongClick.onVideo(current);
                 }
@@ -409,7 +426,11 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
                 Context ctx = v.getContext();
                 String id = ChannelAvatarLoader.instance().channelIdFor(ctx, key);
                 if (id != null) {
-                    ChannelPresenter.instance(ctx).openChannel(id);
+                    ChannelPresenter presenter = ChannelPresenter.instance(ctx);
+                    // Clear any previous ChannelPresenter.mChannel so openChannel(String) never
+                    // reads a stale channelId / title from an earlier Channel A visit.
+                    presenter.setChannel(null);
+                    presenter.openChannel(id);
                 }
             });
         }
@@ -433,6 +454,9 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
 
         Video video = mVideos.get(position);
         holder.boundVideo = video;
+        if (!holder.touchDown) {
+            holder.pressedVideo = null;
+        }
         holder.title.setText(video.getTitle());
         String rawAuthor = video.getAuthor();
         String author = rawAuthor;
@@ -610,6 +634,8 @@ public class VideoCardAdapter extends RecyclerView.Adapter<VideoCardAdapter.View
         final ImageView more;   // 3-dot overflow button on standard cards
         Video boundVideo;
         Video pressedVideo;
+        boolean touchDown;
+        int touchSeq;
         String avatarChannelId;
         ChannelAvatarLoader.Callback avatarCallback;
 

@@ -292,7 +292,15 @@ impl StreamSpanTracker {
         if track.itag != itag {
             return (self.video.total_bytes + self.audio.total_bytes) as i64;
         }
-        track.remove_span(start, end);
+        if start == 0 && end == i64::MAX as u64 {
+            track.spans.clear();
+            track.total_bytes = 0;
+            track.sidx.clear();
+            track.clen = 0;
+            track.dur_ms = 0;
+        } else {
+            track.remove_span(start, end);
+        }
         (self.video.total_bytes + self.audio.total_bytes) as i64
     }
 
@@ -1062,7 +1070,6 @@ fn skip_proto_field(buf: &[u8], pos: &mut usize, wire_type: u32) -> bool {
 #[derive(Default)]
 struct ParsedMediaHeader {
     header_id: u32,
-    has_header_id: bool,
     itag: i32,
     is_init_seg: bool,
     seq: i64,
@@ -1075,83 +1082,71 @@ struct ParsedMediaHeader {
     tr_timescale: i64,
 }
 
-fn parse_time_range(buf: &[u8]) -> (i64, i64, i64) {
+fn parse_time_range(buf: &[u8]) -> Option<(i64, i64, i64)> {
     let mut pos = 0usize;
     let mut start_ticks = 0i64;
     let mut dur_ticks = 0i64;
     let mut timescale = 0i64;
     while pos < buf.len() {
-        let tag = match read_proto_varint(buf, &mut pos) {
-            Some(t) => t,
-            None => break,
-        };
+        let tag = read_proto_varint(buf, &mut pos)?;
         let field = (tag >> 3) as u32;
         let wire = (tag & 7) as u32;
         match (field, wire) {
-            (1, 0) => start_ticks = read_proto_varint(buf, &mut pos).unwrap_or(0) as i64,
-            (2, 0) => dur_ticks = read_proto_varint(buf, &mut pos).unwrap_or(0) as i64,
-            (3, 0) => timescale = read_proto_varint(buf, &mut pos).unwrap_or(0) as i64,
+            (1, 0) => start_ticks = read_proto_varint(buf, &mut pos)? as i64,
+            (2, 0) => dur_ticks = read_proto_varint(buf, &mut pos)? as i64,
+            (3, 0) => timescale = read_proto_varint(buf, &mut pos)? as i64,
             _ => {
                 if !skip_proto_field(buf, &mut pos, wire) {
-                    break;
+                    return None;
                 }
             }
         }
     }
-    (start_ticks, dur_ticks, timescale)
+    Some((start_ticks, dur_ticks, timescale))
 }
 
-fn parse_media_header_proto(buf: &[u8]) -> ParsedMediaHeader {
+fn parse_media_header_proto(buf: &[u8]) -> Option<ParsedMediaHeader> {
     let mut h = ParsedMediaHeader::default();
     let mut pos = 0usize;
     while pos < buf.len() {
-        let tag = match read_proto_varint(buf, &mut pos) {
-            Some(t) => t,
-            None => break,
-        };
+        let tag = read_proto_varint(buf, &mut pos)?;
         let field = (tag >> 3) as u32;
         let wire = (tag & 7) as u32;
         match (field, wire) {
             (1, 0) => {
-                h.header_id = read_proto_varint(buf, &mut pos).unwrap_or(0) as u32;
-                h.has_header_id = true;
+                h.header_id = read_proto_varint(buf, &mut pos)? as u32;
             }
-            (3, 0) => h.itag = read_proto_varint(buf, &mut pos).unwrap_or(0) as i32,
-            (8, 0) => h.is_init_seg = read_proto_varint(buf, &mut pos).unwrap_or(0) != 0,
-            (9, 0) => h.seq = read_proto_varint(buf, &mut pos).unwrap_or(0) as i64,
+            (3, 0) => h.itag = read_proto_varint(buf, &mut pos)? as i32,
+            (8, 0) => h.is_init_seg = read_proto_varint(buf, &mut pos)? != 0,
+            (9, 0) => h.seq = read_proto_varint(buf, &mut pos)? as i64,
             (11, 0) => {
-                h.start_ms = read_proto_varint(buf, &mut pos).unwrap_or(0) as i64;
+                h.start_ms = read_proto_varint(buf, &mut pos)? as i64;
                 h.has_start_ms = true;
             }
             (12, 0) => {
-                h.duration_ms = read_proto_varint(buf, &mut pos).unwrap_or(0) as i64;
+                h.duration_ms = read_proto_varint(buf, &mut pos)? as i64;
                 h.has_duration_ms = true;
             }
             (15, 2) => {
-                if let Some(len) = read_proto_varint(buf, &mut pos) {
-                    if let Ok(l) = usize::try_from(len) {
-                        if l <= buf.len().saturating_sub(pos) {
-                            let (st, dt, ts) = parse_time_range(&buf[pos..pos + l]);
-                            h.tr_start_ticks = st;
-                            h.tr_dur_ticks = dt;
-                            h.tr_timescale = ts;
-                            pos += l;
-                        } else {
-                            break;
-                        }
-                    } else {
-                        break;
-                    }
+                let len = read_proto_varint(buf, &mut pos)?;
+                let l = usize::try_from(len).ok()?;
+                if l > buf.len().saturating_sub(pos) {
+                    return None;
                 }
+                let (st, dt, ts) = parse_time_range(&buf[pos..pos + l])?;
+                h.tr_start_ticks = st;
+                h.tr_dur_ticks = dt;
+                h.tr_timescale = ts;
+                pos += l;
             }
             _ => {
                 if !skip_proto_field(buf, &mut pos, wire) {
-                    break;
+                    return None;
                 }
             }
         }
     }
-    h
+    Some(h)
 }
 
 fn parse_next_request_policy_backoff_ms(buf: &[u8]) -> i64 {
@@ -1231,14 +1226,24 @@ pub fn scan_ump_file(path: &str, expected_itag: i32) -> [i64; 9] {
             }
         };
         match part_id {
-            UMP_MEDIA_HEADER if part_size <= 4096 => {
+            UMP_MEDIA_HEADER => {
+                if part_size > 4096 {
+                    control_flags |= UMP_FLAG_ERROR;
+                    break;
+                }
                 scratch.resize(part_size as usize, 0);
                 if reader.read_exact(&mut scratch).is_err() {
                     control_flags |= UMP_FLAG_ERROR;
                     break;
                 }
                 pos = part_end;
-                let mh = parse_media_header_proto(&scratch);
+                let mh = match parse_media_header_proto(&scratch) {
+                    Some(m) => m,
+                    None => {
+                        control_flags |= UMP_FLAG_ERROR;
+                        break;
+                    }
+                };
                 if !mh.is_init_seg && (expected_itag <= 0 || mh.itag == expected_itag) {
                     let start_ms = if mh.has_start_ms {
                         mh.start_ms
@@ -1353,7 +1358,27 @@ pub fn scan_ump_file(path: &str, expected_itag: i32) -> [i64; 9] {
 /// Returns an empty vector if no segments can be skipped, if no matching segments would remain,
 /// or if the file is malformed (signaling the caller to safely read the entire file sequentially).
 pub fn plan_ump_seek_ranges(path: &str, expected_itag: i32, target_time_ms: i64) -> Vec<i64> {
-    if target_time_ms <= 0 {
+    plan_ump_slice_ranges(path, expected_itag, target_time_ms, 0)
+}
+
+/// Plans zero-copy contiguous `[offset, length]` file byte ranges skipping a contiguous prefix
+/// of obsolete segments inside a multi-segment cached SABR `.ump` file:
+/// - When `min_seq > 0` (sequential Flash cache hit overlapping already-queued segments): skips
+///   leading segments with `seq < min_seq` so `SampleQueue` never receives duplicate/regressed
+///   segments.
+/// - When `min_seq <= 0` (user seek): skips leading segments whose `end_ms <= target_time_ms - 250`.
+///
+/// Strictly enforces prefix-only skipping (never creates mid-stream gaps), treats proto3-omitted
+/// `header_id` as `0` (matching `SabrProcessor.processMediaHeader()`), clears `skipped_header_ids`
+/// on every kept header (including init / other-itag headers) and on skipped `UMP_MEDIA_END`,
+/// and returns empty on any malformed/oversized header or empty `MEDIA`/`MEDIA_END` part.
+pub fn plan_ump_slice_ranges(
+    path: &str,
+    expected_itag: i32,
+    target_time_ms: i64,
+    min_seq: i64,
+) -> Vec<i64> {
+    if min_seq <= 0 && target_time_ms <= 0 {
         return Vec::new();
     }
     let file = match File::open(path) {
@@ -1395,48 +1420,75 @@ pub fn plan_ump_seek_ranges(path: &str, expected_itag: i32, target_time_ms: i64)
         };
 
         let keep_part = match part_id {
-            UMP_MEDIA_HEADER if part_size <= 4096 => {
+            UMP_MEDIA_HEADER => {
+                if part_size > 4096 {
+                    return Vec::new();
+                }
                 scratch.resize(part_size as usize, 0);
                 if reader.read_exact(&mut scratch).is_err() {
                     return Vec::new();
                 }
                 pos = part_end;
-                let mh = parse_media_header_proto(&scratch);
+                let mh = match parse_media_header_proto(&scratch) {
+                    Some(m) => m,
+                    None => return Vec::new(),
+                };
                 if !mh.is_init_seg && (expected_itag <= 0 || mh.itag == expected_itag) {
-                    let start_ms = if mh.has_start_ms {
-                        mh.start_ms
-                    } else if mh.tr_timescale > 0 {
-                        ((mh.tr_start_ticks as i128) * 1000 / (mh.tr_timescale as i128)) as i64
+                    let should_skip = if kept_segments > 0 {
+                        // Prefix-only skipping: once we keep a matching segment, never create a
+                        // mid-stream hole by dropping a later segment.
+                        false
+                    } else if min_seq > 0 {
+                        if mh.seq <= 0 {
+                            return Vec::new();
+                        }
+                        mh.seq < min_seq
                     } else {
-                        0
+                        let start_ms = if mh.has_start_ms {
+                            mh.start_ms
+                        } else if mh.tr_timescale > 0 {
+                            ((mh.tr_start_ticks as i128) * 1000 / (mh.tr_timescale as i128)) as i64
+                        } else {
+                            0
+                        };
+                        let dur_ms = if mh.has_duration_ms && mh.duration_ms > 0 {
+                            mh.duration_ms
+                        } else if mh.tr_timescale > 0 && mh.tr_dur_ticks > 0 {
+                            ((mh.tr_dur_ticks as i128) * 1000 / (mh.tr_timescale as i128)) as i64
+                        } else {
+                            0
+                        };
+                        if dur_ms <= 0 {
+                            // Cannot verify prefix continuity without segment duration.
+                            return Vec::new();
+                        }
+                        let end_ms = start_ms.saturating_add(dur_ms);
+                        end_ms <= cutoff_ms
                     };
-                    let dur_ms = if mh.has_duration_ms && mh.duration_ms > 0 {
-                        mh.duration_ms
-                    } else if mh.tr_timescale > 0 && mh.tr_dur_ticks > 0 {
-                        ((mh.tr_dur_ticks as i128) * 1000 / (mh.tr_timescale as i128)) as i64
-                    } else {
-                        0
-                    };
-                    let end_ms = start_ms.saturating_add(dur_ms);
-                    if dur_ms > 0 && mh.has_header_id && end_ms <= cutoff_ms {
+                    if should_skip {
                         if !skipped_header_ids.contains(&mh.header_id) {
                             skipped_header_ids.push(mh.header_id);
                         }
                         skipped_segments += 1;
                         false
                     } else {
-                        // Guard against header_id reuse in subsequent kept segments.
-                        if mh.has_header_id {
-                            skipped_header_ids.retain(|&id| id != mh.header_id);
-                        }
+                        // Unconditionally clear reused header_id (including proto3 default 0).
+                        skipped_header_ids.retain(|&id| id != mh.header_id);
                         kept_segments += 1;
                         true
                     }
                 } else {
+                    // Init segments and non-matching companion tracks are always kept; clear
+                    // any previously skipped header_id that this kept header reuses so its
+                    // MEDIA/MEDIA_END parts are not silently dropped.
+                    skipped_header_ids.retain(|&id| id != mh.header_id);
                     true
                 }
             }
-            UMP_MEDIA | UMP_MEDIA_END if part_size > 0 => {
+            UMP_MEDIA | UMP_MEDIA_END => {
+                if part_size == 0 {
+                    return Vec::new();
+                }
                 let (hdr_id, hdr_bytes) = match read_ump_varint_counted(&mut reader) {
                     Some(v) => v,
                     None => return Vec::new(),
@@ -1449,7 +1501,11 @@ pub fn plan_ump_seek_ranges(path: &str, expected_itag: i32, target_time_ms: i64)
                     return Vec::new();
                 }
                 pos = part_end;
-                !skipped_header_ids.contains(&hdr_id)
+                let was_skipped = skipped_header_ids.contains(&hdr_id);
+                if was_skipped && part_id == UMP_MEDIA_END {
+                    skipped_header_ids.retain(|&id| id != hdr_id);
+                }
+                !was_skipped
             }
             _ => {
                 if part_size > 0 && reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
@@ -1801,6 +1857,162 @@ mod tests {
 
         // Seeking past all segments (35_000ms) leaves 0 kept segments -> returns empty safe fallback.
         assert!(plan_ump_seek_ranges(&fpath.to_string_lossy(), 303, 35_000).is_empty());
+
+        // Sequential Flash cache hit overlapping seq 3..4 (wantedSeq = 5) slices to meta + seq 5..6!
+        let seq_ranges = plan_ump_slice_ranges(&fpath.to_string_lossy(), 303, 20_000, 5);
+        assert_eq!(seq_ranges.len(), 4);
+        assert_eq!(seq_ranges[0], 0);
+        assert_eq!(seq_ranges[1], after_meta_pos as i64);
+        assert_eq!(seq_ranges[2], seg_starts[2] as i64);
+        assert_eq!(seq_ranges[3], (ump.len() - seg_starts[2]) as i64);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_ump_slice_handles_omitted_header_id_zero_and_reused_init_header_id() {
+        let mut ump = Vec::new();
+        let mut seg_starts = Vec::new();
+
+        // Seg 0 [10..15s]: proto3 default header_id = 0 OMITTED on wire!
+        seg_starts.push(ump.len());
+        {
+            let mut mh = Vec::new();
+            mh.push((3 << 3) | 0);
+            write_proto_varint(&mut mh, 303);
+            mh.push((9 << 3) | 0);
+            write_proto_varint(&mut mh, 1);
+            mh.push((11 << 3) | 0);
+            write_proto_varint(&mut mh, 10_000);
+            mh.push((12 << 3) | 0);
+            write_proto_varint(&mut mh, 5_000);
+            write_ump_varint(&mut ump, UMP_MEDIA_HEADER);
+            write_ump_varint(&mut ump, mh.len() as u32);
+            ump.extend_from_slice(&mh);
+
+            let mut media = Vec::new();
+            write_ump_varint(&mut media, 0);
+            media.extend_from_slice(&[0xAA; 128]);
+            write_ump_varint(&mut ump, UMP_MEDIA);
+            write_ump_varint(&mut ump, media.len() as u32);
+            ump.extend_from_slice(&media);
+
+            let mut mend = Vec::new();
+            write_ump_varint(&mut mend, 0);
+            write_ump_varint(&mut ump, UMP_MEDIA_END);
+            write_ump_varint(&mut ump, mend.len() as u32);
+            ump.extend_from_slice(&mend);
+        }
+
+        // Later mid-stream init segment reusing header_id = 0 (omitted) MUST keep its MEDIA & MEDIA_END!
+        let init_start = ump.len();
+        {
+            let mut mh = Vec::new();
+            mh.push((3 << 3) | 0);
+            write_proto_varint(&mut mh, 303);
+            mh.push((8 << 3) | 0);
+            write_proto_varint(&mut mh, 1); // is_init_seg = true
+            write_ump_varint(&mut ump, UMP_MEDIA_HEADER);
+            write_ump_varint(&mut ump, mh.len() as u32);
+            ump.extend_from_slice(&mh);
+
+            let mut media = Vec::new();
+            write_ump_varint(&mut media, 0);
+            media.extend_from_slice(&[0xBB; 64]);
+            write_ump_varint(&mut ump, UMP_MEDIA);
+            write_ump_varint(&mut ump, media.len() as u32);
+            ump.extend_from_slice(&media);
+
+            let mut mend = Vec::new();
+            write_ump_varint(&mut mend, 0);
+            write_ump_varint(&mut ump, UMP_MEDIA_END);
+            write_ump_varint(&mut ump, mend.len() as u32);
+            ump.extend_from_slice(&mend);
+        }
+
+        // Kept media segment [15..20s] reusing header_id = 0 (omitted)
+        {
+            let mut mh = Vec::new();
+            mh.push((3 << 3) | 0);
+            write_proto_varint(&mut mh, 303);
+            mh.push((9 << 3) | 0);
+            write_proto_varint(&mut mh, 2);
+            mh.push((11 << 3) | 0);
+            write_proto_varint(&mut mh, 15_000);
+            mh.push((12 << 3) | 0);
+            write_proto_varint(&mut mh, 5_000);
+            write_ump_varint(&mut ump, UMP_MEDIA_HEADER);
+            write_ump_varint(&mut ump, mh.len() as u32);
+            ump.extend_from_slice(&mh);
+
+            let mut media = Vec::new();
+            write_ump_varint(&mut media, 0);
+            media.extend_from_slice(&[0xCC; 128]);
+            write_ump_varint(&mut ump, UMP_MEDIA);
+            write_ump_varint(&mut ump, media.len() as u32);
+            ump.extend_from_slice(&media);
+
+            let mut mend = Vec::new();
+            write_ump_varint(&mut mend, 0);
+            write_ump_varint(&mut ump, UMP_MEDIA_END);
+            write_ump_varint(&mut ump, mend.len() as u32);
+            ump.extend_from_slice(&mend);
+        }
+
+        let dir = std::env::temp_dir().join("tubetube_sabr_hdr0_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let fpath = dir.join("hdr0.ump");
+        std::fs::write(&fpath, &ump).unwrap();
+
+        // Seeking to 17_000ms skips Seg 0 cleanly and keeps ONE contiguous range [init_start..end]
+        // including ALL parts of the reused header_id=0 init & kept media segments!
+        let ranges = plan_ump_seek_ranges(&fpath.to_string_lossy(), 303, 17_000);
+        assert_eq!(ranges, vec![init_start as i64, (ump.len() - init_start) as i64]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_truncated_proto_varints_oversized_header_and_empty_media_parts() {
+        // Truncated varint inside start_ms field (tag 11, wire 0, incomplete continuation byte 0x80)
+        assert!(parse_media_header_proto(&[(11 << 3) | 0, 0x80]).is_none());
+
+        let dir = std::env::temp_dir().join("tubetube_sabr_malformed_test");
+        let _ = std::fs::create_dir_all(&dir);
+
+        // Oversized MEDIA_HEADER (> 4096 B) must set UMP_FLAG_ERROR in scan_ump_file
+        let mut oversized = Vec::new();
+        write_ump_varint(&mut oversized, UMP_MEDIA_HEADER);
+        write_ump_varint(&mut oversized, 4097);
+        oversized.extend(std::iter::repeat(0u8).take(4097));
+        let p_over = dir.join("oversized.ump");
+        std::fs::write(&p_over, &oversized).unwrap();
+        let meta = scan_ump_file(&p_over.to_string_lossy(), 303);
+        assert_ne!(meta[8] & UMP_FLAG_ERROR, 0);
+        assert!(plan_ump_seek_ranges(&p_over.to_string_lossy(), 303, 10_000).is_empty());
+
+        // 0-byte UMP_MEDIA part must safely bail out in plan_ump_slice_ranges
+        let mut empty_media = Vec::new();
+        write_ump_varint(&mut empty_media, UMP_MEDIA);
+        write_ump_varint(&mut empty_media, 0);
+        let p_empty = dir.join("empty_media.ump");
+        std::fs::write(&p_empty, &empty_media).unwrap();
+        assert!(plan_ump_seek_ranges(&p_empty.to_string_lossy(), 303, 10_000).is_empty());
+
+        // Full-track wipe via remove_span(0, i64::MAX) clears spans & sidx for same-itag xtags switch
+        let mut tracker = StreamSpanTracker::new();
+        let gen = tracker.begin_video("vidXtags");
+        tracker.record_span(gen, true, 251, 0, 8_000_000, 12_000_000, 60_000);
+        tracker.ingest_sidx_entries(
+            gen,
+            true,
+            251,
+            vec![SidxEntry { byte_end: 1000, time_end_ms: 5000 }],
+        );
+        assert_eq!(tracker.remove_span(gen, true, 251, 0, i64::MAX as u64), 0);
+        assert!(tracker.audio.spans.is_empty());
+        assert!(tracker.audio.sidx.is_empty());
+        assert_eq!(tracker.audio.clen, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -227,6 +227,9 @@ public class ViewManager {
         }
 
         Intent intent = new Intent(mContext, activityClass);
+        if (mIntentModifier != null) {
+            mIntentModifier.modify(null, intent);
+        }
 
         // Fix: Calling startActivity() from outside of an Activity  context requires the FLAG_ACTIVITY_NEW_TASK flag
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -426,7 +429,13 @@ public class ViewManager {
     private void safeStartActivity(Context context, Intent intent) {
         mIsFinished = false;
 
-        if (PlaybackPresenter.instance(mContext).isEngineBlocked()) { // Android 14 no-pip fix???
+        // Never defer past SplashActivity.finish() (which runs synchronously right after onSuccess)
+        // or when an Activity context is already finishing: Android 12+ BAL/windowing requires the
+        // startActivity() call to happen while the launching Activity is still alive.
+        boolean isSplashOrFinishing = context instanceof Activity
+                && (((Activity) context).isFinishing()
+                    || "SplashActivity".equals(context.getClass().getSimpleName()));
+        if (!isSplashOrFinishing && PlaybackPresenter.instance(mContext).isEngineBlocked()) { // Android 14 no-pip fix???
             Utils.postDelayed(() -> safeStartActivityInt(context, intent), 0); // 50 ms old val
         } else {
             safeStartActivityInt(context, intent);

@@ -201,6 +201,9 @@ public class SuggestionsController extends BasePlayerController {
         Disposable continueAction = mContentService.continueGroupObserve(mediaGroup)
                 .subscribe(
                         continueMediaGroup -> {
+                            if (getPlayer() == null) {
+                                return;
+                            }
                             getPlayer().showProgressBar(false);
 
                             VideoGroup videoGroup = VideoGroup.from(group, continueMediaGroup);
@@ -563,8 +566,10 @@ public class SuggestionsController extends BasePlayerController {
 
         ChapterItem chapter = getNextChapter();
 
-        if (chapter != null) {
-            Utils.postDelayed(mChapterHandler, (long) ((chapter.getStartTimeMs() - positionMs) * getPlayer().getSpeed()));
+        if (chapter != null && getPlayer() != null && getPlayer().isPlaying()) {
+            float speed = Math.max(getPlayer().getSpeed(), 0.25f);
+            long delayMs = (long) (Math.max(0L, chapter.getStartTimeMs() - positionMs) / speed);
+            Utils.postDelayed(mChapterHandler, delayMs);
         }
     }
 
@@ -638,12 +643,13 @@ public class SuggestionsController extends BasePlayerController {
     }
 
     private List<SeekBarSegment> toSeekBarSegments(List<ChapterItem> chapters) {
-        if (chapters == null) {
+        long durationMs = getPlayer() != null ? getPlayer().getDurationMs() : -1;
+        if (chapters == null || durationMs <= 0) {
             return null;
         }
 
         List<SeekBarSegment> result = new ArrayList<>();
-        long markLengthMs = getPlayer().getDurationMs() / 10000;
+        long markLengthMs = durationMs / 10000;
 
         for (ChapterItem chapter : chapters) {
             if (chapter.getStartTimeMs() == 0) {
@@ -651,8 +657,8 @@ public class SuggestionsController extends BasePlayerController {
             }
 
             SeekBarSegment seekBarSegment = new SeekBarSegment();
-            float startRatio = (float) chapter.getStartTimeMs() / getPlayer().getDurationMs(); // Range: [0, 1]
-            float endRatio = (float) (chapter.getStartTimeMs() + markLengthMs) / getPlayer().getDurationMs(); // Range: [0, 1]
+            float startRatio = (float) chapter.getStartTimeMs() / durationMs; // Range: [0, 1]
+            float endRatio = (float) (chapter.getStartTimeMs() + markLengthMs) / durationMs; // Range: [0, 1]
             seekBarSegment.startProgress = startRatio;
             seekBarSegment.endProgress = endRatio;
             seekBarSegment.color = ContextCompat.getColor(getContext(), R.color.black);
@@ -869,6 +875,7 @@ public class SuggestionsController extends BasePlayerController {
     }
 
     private void disposeActions() {
+        Utils.removeCallbacks(mChapterHandler);
         RxHelper.disposeActions(mActions);
         mChapters = null;
         mNextSectionVideo = null;
@@ -885,7 +892,9 @@ public class SuggestionsController extends BasePlayerController {
         if (!getPlayerTweaksData().isLikesCounterEnabled()) {
             video.likeCount = null;
             video.dislikeCount = null;
-            getPlayer().setVideo(video);
+            if (getPlayer() != null && video.equals(getVideo())) {
+                getPlayer().setVideo(video);
+            }
             return;
         }
 
@@ -894,7 +903,9 @@ public class SuggestionsController extends BasePlayerController {
         Disposable dislikeAction = dislikeDataObserve.subscribe(
                 dislikeData -> {
                     video.sync(dislikeData);
-                    getPlayer().setVideo(video);
+                    if (getPlayer() != null && video.equals(getVideo())) {
+                        getPlayer().setVideo(video);
+                    }
                 },
                 error -> Log.e(TAG, "Dislike not working...")
         );

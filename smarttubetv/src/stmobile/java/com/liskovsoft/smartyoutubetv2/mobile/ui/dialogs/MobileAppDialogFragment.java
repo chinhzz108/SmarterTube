@@ -86,6 +86,7 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
     private ImageButton mComposerSend;
     private ProgressBar mComposerProgress;
     private CommentItem mReplyTarget;
+    private String mCommentsVideoId;
     private boolean mPostingComment;
     private MobileAppDialogAdapter mAdapter;
     private MobileCommentsAdapter mCommentsAdapter;
@@ -299,6 +300,7 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
             mCommentsReceiver = null;
         }
         mPendingReplyParent = null;
+        mCommentsVideoId = null;
         mCurrentGroup = null;
         mLoadingMore = false;
         showStatus(null);
@@ -469,6 +471,12 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
         PlaybackView player = PlaybackPresenter.instance(getContext()).getPlayer();
         if (player != null) {
             player.blockEngine(true);
+            // Freeze target videoId when top-level comments open so autoplay advancing underneath
+            // never posts a comment/reply onto the next video.
+            if (mParentComments == null) {
+                Video v = player.getVideo();
+                mCommentsVideoId = v != null ? v.videoId : null;
+            }
         }
 
         mCommentsAdapter = createCommentsAdapter();
@@ -561,9 +569,12 @@ public class MobileAppDialogFragment extends Fragment implements AppDialogView {
         if (TextUtils.isEmpty(text)) {
             return;
         }
-        PlaybackView player = PlaybackPresenter.instance(getContext()).getPlayer();
-        Video currentVideo = player != null ? player.getVideo() : null;
-        String videoId = currentVideo != null ? currentVideo.videoId : null;
+        String videoId = mCommentsVideoId;
+        if (TextUtils.isEmpty(videoId)) {
+            PlaybackView player = PlaybackPresenter.instance(getContext()).getPlayer();
+            Video currentVideo = player != null ? player.getVideo() : null;
+            videoId = currentVideo != null ? currentVideo.videoId : null;
+        }
         if (TextUtils.isEmpty(videoId)) {
             Toast.makeText(getContext(), R.string.mobile_comment_no_video, Toast.LENGTH_SHORT).show();
             return;

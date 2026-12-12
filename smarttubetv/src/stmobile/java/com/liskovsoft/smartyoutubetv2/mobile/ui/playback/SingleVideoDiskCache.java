@@ -73,6 +73,7 @@ public final class SingleVideoDiskCache {
     private static final int PREFETCH_SCRATCH_BYTES = 64 * 1024;
     private static final int MAX_CONSECUTIVE_PREFETCH_ERRORS = 3;
     private static final long SEEK_JUMP_THRESHOLD_BYTES = 2L * 1024L * 1024L;
+    private static final long AUDIO_SEEK_JUMP_THRESHOLD_BYTES = 256L * 1024L;
     private static final long SEEK_QUIET_WINDOW_MS = 1_500L;
     private static final long LOG_MILESTONE_STEP_BYTES = 20L * 1024L * 1024L;
 
@@ -103,6 +104,8 @@ public final class SingleVideoDiskCache {
 
     private static final AtomicLong sGeneration = new AtomicLong(0L);
     private static volatile AtomicBoolean sActiveCancelToken = new AtomicBoolean(true);
+    @Nullable
+    private static volatile CancelableDataSource sActivePrefetchDataSource;
     private static final AtomicBoolean sWorkerRunning = new AtomicBoolean(false);
     private static final AtomicBoolean sRestartRequested = new AtomicBoolean(false);
     private static final AtomicBoolean sKickScheduled = new AtomicBoolean(false);
@@ -347,6 +350,9 @@ public final class SingleVideoDiskCache {
         sSeekQuietUntilElapsedMs = SystemClock.elapsedRealtime() + SEEK_QUIET_WINDOW_MS;
         SabrVodDiskCache.onUserSeek(positionMs);
         cancelPrefetchImmediate("user_seek");
+        // Ensure DASH Flash prefetch resumes automatically after the quiet window even when
+        // ExoPlayer satisfies the seek strictly from its in-RAM buffer (no new chunk opened).
+        schedulePrefetchKick(SEEK_QUIET_WINDOW_MS + 50L);
     }
 
     /** Called when player screen is explicitly closed/destroyed (not merely paused for bg MP3). */
@@ -510,6 +516,13 @@ public final class SingleVideoDiskCache {
         boolean wasActive = !sActiveCancelToken.getAndSet(true);
         sMainHandler.removeCallbacks(sDelayedKick);
         sKickScheduled.set(false);
+        CancelableDataSource activeDs = sActivePrefetchDataSource;
+        if (activeDs != null) {
+            try {
+                activeDs.cancel();
+            } catch (Throwable ignored) {
+            }
+        }
         if (wasActive) {
             Log.i(TAG, "Prefetch CANCELED immediately (" + reason + ")");
         }
@@ -908,17 +921,20 @@ public final class SingleVideoDiskCache {
             return;
         }
         String evictedKey = null;
+        int evictedItag = 0;
         boolean jumped = false;
         synchronized (sTrackLock) {
             TrackCursor tc = isAudio ? sAudioTrack : sVideoTrack;
             if (tc.trackKey != null && !tc.trackKey.equals(trackKey)) {
                 // Quality or audio language/DRC xtags switched: drop old track key & reset cursor cleanly.
                 evictedKey = tc.trackKey;
+                evictedItag = tc.itag;
                 tc.reset();
                 sLastLoggedMilestoneBytes = 0L;
             }
             long expectedEnd = len > 0L ? pos + len : pos;
-            if (!isAudio && tc.exoReadEndByte > 0L && Math.abs(pos - tc.exoReadEndByte) > SEEK_JUMP_THRESHOLD_BYTES) {
+            long jumpThreshold = isAudio ? AUDIO_SEEK_JUMP_THRESHOLD_BYTES : SEEK_JUMP_THRESHOLD_BYTES;
+            if (tc.exoReadEndByte > 0L && Math.abs(pos - tc.exoReadEndByte) > jumpThreshold) {
                 jumped = true;
             }
             tc.itag = itag;
@@ -933,9 +949,19 @@ public final class SingleVideoDiskCache {
             // On seek or forward advance, update ExoPlayer's active read cursor.
             if (jumped || expectedEnd > tc.exoReadEndByte) {
                 tc.exoReadEndByte = expectedEnd;
+                if (isAudio && jumped) {
+                    // Reset audio Flash horizon on backward/forward jump so audio prefetching and
+                    // SeekBar reporting immediately track the new seek position.
+                    tc.cachedHorizonByte = expectedEnd;
+                }
             }
         }
         if (evictedKey != null) {
+            if (evictedItag > 0) {
+                // Wipe old track spans in Rust immediately (essential when xtags changed on the
+                // same itag, e.g. English -> Vietnamese dubbed audio, where Rust itag != itag won't fire).
+                TubeTubeRustBridge.streamCacheRemoveSpan(gen, isAudio, evictedItag, 0L, Long.MAX_VALUE);
+            }
             cancelPrefetchImmediate("quality_switch:" + evictedKey + "->i_" + itag);
             evictSingleKeyAsync(evictedKey);
             schedulePrefetchKick(300L);
@@ -1134,7 +1160,11 @@ public final class SingleVideoDiskCache {
             String cacheKey = TubeTubeRustBridge.canonicalStreamCacheKey(loopVideoId, targetUri);
 
             DataSpec spec = new DataSpec(Uri.parse(targetUri), gapStart, gapLen, cacheKey);
+            sActivePrefetchDataSource = cacheDs;
             try {
+                if (cancelToken.get() || gen != sGeneration.get()) {
+                    return;
+                }
                 CacheUtil.cache(
                         spec,
                         cache,
@@ -1192,6 +1222,10 @@ public final class SingleVideoDiskCache {
                     Thread.sleep(600L);
                 } catch (InterruptedException ie) {
                     return;
+                }
+            } finally {
+                if (sActivePrefetchDataSource == cacheDs) {
+                    sActivePrefetchDataSource = null;
                 }
             }
 

@@ -1618,11 +1618,20 @@ public final class TubeTubeRustBridge {
      * segments via {@code FileChannel.position()} instead of parsing/decoding obsolete frames.
      */
     public static long[] planUmpSeekRanges(String filePath, int expectedItag, long targetTimeMs) {
-        if (filePath == null || filePath.isEmpty() || targetTimeMs <= 0L) {
+        return planUmpSliceRanges(filePath, expectedItag, targetTimeMs, 0L);
+    }
+
+    /**
+     * Plans zero-copy contiguous {@code [offset, length]} byte ranges skipping leading segments by
+     * sequence number ({@code minSeq > 0} for sequential overlap slicing) or by timestamp
+     * ({@code minSeq <= 0 && targetTimeMs > 0} for seek slicing).
+     */
+    public static long[] planUmpSliceRanges(String filePath, int expectedItag, long targetTimeMs, long minSeq) {
+        if (filePath == null || filePath.isEmpty() || (minSeq <= 0L && targetTimeMs <= 0L)) {
             return new long[0];
         }
         if (sNativeLoaded) {
-            long[] res = nativePlanUmpSeekRanges(filePath, expectedItag, targetTimeMs);
+            long[] res = nativePlanUmpSeekRanges(filePath, expectedItag, targetTimeMs, minSeq);
             if (res != null) {
                 return res;
             }
@@ -1797,6 +1806,19 @@ public final class TubeTubeRustBridge {
                 int activeItag = isAudio ? sAudioItag : sVideoItag;
                 if (activeItag != itag) return sVideoBytes + sAudioBytes;
                 List<long[]> spans = isAudio ? sAudioSpans : sVideoSpans;
+                if (remStart == 0L && remEnd == Long.MAX_VALUE) {
+                    spans.clear();
+                    if (isAudio) {
+                        sAudioBytes = 0L;
+                        sAudioClen = 0L;
+                        sAudioDurMs = 0L;
+                    } else {
+                        sVideoBytes = 0L;
+                        sVideoClen = 0L;
+                        sVideoDurMs = 0L;
+                    }
+                    return sVideoBytes + sAudioBytes;
+                }
                 List<long[]> out = new ArrayList<>(spans.size() + 1);
                 long total = 0L;
                 for (long[] sp : spans) {
@@ -1989,5 +2011,5 @@ public final class TubeTubeRustBridge {
     private static native long nativeStreamCacheDiskBufferedMs(long generation, long exoPosMs, long exoBufferedMs, long durationMs, long exoVideoByteEnd);
     private static native long[] nativeStreamCacheStats(long generation, long exoVideoByteEnd);
     private static native long[] nativeScanUmpFile(String path, int expectedItag);
-    private static native long[] nativePlanUmpSeekRanges(String path, int expectedItag, long targetTimeMs);
+    private static native long[] nativePlanUmpSeekRanges(String path, int expectedItag, long targetTimeMs, long minSeq);
 }

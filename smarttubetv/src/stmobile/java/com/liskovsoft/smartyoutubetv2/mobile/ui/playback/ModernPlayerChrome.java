@@ -273,6 +273,10 @@ final class ModernPlayerChrome {
 
             @Override
             public void onStopTrackingTouch(SeekBar seekBar) {
+                if (!mUserSeeking) {
+                    showPreview(false);
+                    return;
+                }
                 long duration = mHost.getDurationMs();
                 if (duration > 0) {
                     mHost.setPositionMs(duration * seekBar.getProgress() / SEEK_MAX);
@@ -383,12 +387,22 @@ final class ModernPlayerChrome {
         mHandler.post(mPoll);
     }
 
+    /** Cancels any active SeekBar scrub cleanly without issuing a seek. */
+    private void cancelSeeking() {
+        if (mUserSeeking || (mPreview != null && mPreview.getVisibility() == View.VISIBLE)) {
+            mUserSeeking = false;
+            mLastPreviewChapter = null;
+            showPreview(false);
+        }
+    }
+
     /** Stop following (player paused / backgrounded). */
     void stop() {
         mPolling = false;
         mHandler.removeCallbacks(mPoll);
         mHandler.removeCallbacks(mHideUnlockPill);
         mSheetDrag.cancel();
+        cancelSeeking();
     }
 
     /** Full teardown when the fragment view is destroyed. */
@@ -411,9 +425,8 @@ final class ModernPlayerChrome {
         if (!show && mSheet.getVisibility() == View.VISIBLE && !allowed) {
             closeSheet(); // e.g. entering PIP or switching to a Short
         }
-        if (!show && mPreview.getVisibility() == View.VISIBLE) {
-            mUserSeeking = false; // hidden mid-drag (rotation, PIP): no stop-tracking callback follows
-            showPreview(false);
+        if (!show) {
+            cancelSeeking();
         }
         if (show != mChromeShown) {
             mChromeShown = show;
@@ -482,10 +495,7 @@ final class ModernPlayerChrome {
         mLandscape = landscape;
         boolean fullscreen = landscape || mHost.isUprightFullscreen();
         // Never leave top/centre controls hidden if orientation flipped mid-scrub.
-        if (mUserSeeking || mPreview.getVisibility() == View.VISIBLE) {
-            mUserSeeking = false;
-            showPreview(false);
-        }
+        cancelSeeking();
         // Portrait strip keeps the title block's space (it pushes CC/settings to the right) but not its text.
         mTitleBlock.setVisibility(fullscreen ? View.VISIBLE : View.INVISIBLE);
         mActions.setVisibility(fullscreen ? View.VISIBLE : View.GONE);
@@ -611,6 +621,7 @@ final class ModernPlayerChrome {
         String videoId = video != null ? video.videoId : null;
         if (!TextUtils.equals(videoId, mBoundVideoId)) {
             mBoundVideoId = videoId;
+            cancelSeeking();
             mSeek.setSecondaryProgress(0);
             mSeek.addSegments(null);
         }

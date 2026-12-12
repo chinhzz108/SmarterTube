@@ -119,6 +119,9 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     private int mCachedSnapshotSectionId = -1;
     private long mCachedSnapshotFingerprint;
     private int mPresenterSyncedSectionId = -1;
+    private boolean mPaginationInFlight;
+    /** Strong ref so GC never clears WeakReference<VideoGroup> on grid items and breaks infinite scroll. */
+    private VideoGroup mCurrentGridGroup;
     private VideoCardAdapter mGridAdapter;
     private ShelfAdapter mShelfAdapter;
     private SettingsItemAdapter mSettingsAdapter;
@@ -130,7 +133,8 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     private int mShelfCardWidth;
     private int mCurrentSectionId = -1;
     private int mPendingPlayerSectionId = -1;
-    private String mLastSeenPlayedVideoId;
+    private String mLastSeenPlayedKey;
+    private boolean mHistoryInvalidatedWhileActive;
     /** Guards automatic signed-out Home fallback to a public feed so we never loop. */
     private boolean mGuestFallbackTried;
 
@@ -241,10 +245,16 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 triggerLiveNotificationsRefresh();
                 return;
             }
-            if (mPresenterSyncedSectionId != mCurrentSectionId) {
+            BrowseSection presenterSec = mPresenter.getCurrentSection();
+            mPaginationInFlight = false;
+            if (mCurrentSectionId == MediaGroup.TYPE_HISTORY) {
+                mHistoryInvalidatedWhileActive = false;
+            }
+            if (presenterSec == null || presenterSec.getId() != mCurrentSectionId) {
                 mPresenterSyncedSectionId = mCurrentSectionId;
                 mPresenter.onSectionFocused(mCurrentSectionId);
             } else {
+                mPresenterSyncedSectionId = mCurrentSectionId;
                 mPresenter.refresh(false);
             }
         });
@@ -265,16 +275,30 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     @Override
     public void onResume() {
         super.onResume();
-        // Only invalidate History L1 cache when a video was actually played since our last visit
-        // (reopening from Recents without watching a new video keeps History instant at 0ms).
-        Video played = getContext() != null
-                ? com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter
-                        .instance(getContext()).getVideo()
-                : null;
-        String playedId = played != null ? played.videoId : null;
-        if (playedId != null && !playedId.equals(mLastSeenPlayedVideoId)) {
-            mLastSeenPlayedVideoId = playedId;
-            mMemoryCache.invalidate(accountTag(), MediaGroup.TYPE_HISTORY);
+        // Only invalidate History L1 cache when playback actually progressed/changed since our
+        // last visit (track videoId + VideoStateService timestamp so replays & A->B->A are caught).
+        if (getContext() != null) {
+            Video played = com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter
+                    .instance(getContext()).getVideo();
+            com.liskovsoft.smartyoutubetv2.common.app.models.playback.service.VideoStateService.State lastState =
+                    com.liskovsoft.smartyoutubetv2.common.app.models.playback.service.VideoStateService
+                            .instance(getContext()).getLastState();
+            String playedId = played != null ? played.videoId : null;
+            String stateId = (lastState != null && lastState.video != null) ? lastState.video.videoId : null;
+            long stateTs = lastState != null ? lastState.timestamp : 0L;
+            String playedKey = (playedId != null || stateId != null)
+                    ? (String.valueOf(playedId) + "|" + String.valueOf(stateId) + "|" + stateTs)
+                    : null;
+            if (playedKey != null && !playedKey.equals(mLastSeenPlayedKey)) {
+                boolean hadPrior = mLastSeenPlayedKey != null;
+                mLastSeenPlayedKey = playedKey;
+                if (hadPrior || playedId != null) {
+                    mMemoryCache.invalidate(accountTag(), MediaGroup.TYPE_HISTORY);
+                    if (mCurrentSectionId == MediaGroup.TYPE_HISTORY) {
+                        mHistoryInvalidatedWhileActive = true;
+                    }
+                }
+            }
         }
         updateNotificationsBadge();
         // Defer presenter resume work by 1 frame so returning from long Recents paints Frame 1 smoothly.
@@ -341,6 +365,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         mNavSlidePill = null;
         mShelfAdapter = null;
         mGridAdapter = null;
+        mCurrentGridGroup = null;
         mSettingsAdapter = null;
     }
 
@@ -387,6 +412,9 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         mMemoryCache.clearAll();
         mPrefetcher.resetForAccountChange();
         mPresenterSyncedSectionId = -1;
+        mPaginationInFlight = false;
+        mCurrentGridGroup = null;
+        mHistoryInvalidatedWhileActive = false;
         mGuestFallbackTried = false;
     }
 
@@ -536,6 +564,9 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         }
         mCurrentSectionId = section.getId();
         mSectionSelected = true;
+        mPaginationInFlight = false;
+        mCurrentGridGroup = null;
+        mHistoryInvalidatedWhileActive = false;
         mShowingCachedSnapshot = false;
         mAwaitingLiveSwrSwap = false;
         mSwrRowReplaceIndex = 0;
@@ -580,6 +611,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             } else if (!memSnap.isRowSection && mGridAdapter != null && memSnap.gridVideos != null) {
                 List<Video> filtered = filterVideos(memSnap.gridVideos);
                 if (filtered != null && !filtered.isEmpty()) {
+                    mCurrentGridGroup = memSnap.gridGroup;
                     mGridAdapter.setVideos(filtered);
                     restored = mGridAdapter.getItemCount() > 0;
                 }
@@ -645,6 +677,11 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         if (mContentList == null || mCurrentSectionId == -1 || isEmpty()) {
             return;
         }
+        if (mCurrentSectionId == MediaGroup.TYPE_HISTORY && mHistoryInvalidatedWhileActive) {
+            // History was invalidated by new playback while this tab stayed visible; do not
+            // re-save the stale adapter list back into L1 with a fresh timestamp.
+            return;
+        }
         RecyclerView.LayoutManager lm = mContentList.getLayoutManager();
         Parcelable state = lm != null ? lm.onSaveInstanceState() : null;
         String acctTag = accountTag();
@@ -656,7 +693,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
         } else if (mGridAdapter != null && mGridAdapter.getItemCount() > 0 && !mShowingCachedSnapshot) {
             List<Video> snap = mGridAdapter.snapshotVideos();
             long fp = TubeTubeRustBridge.feedFingerprintVideos(snap);
-            mMemoryCache.putGrid(acctTag, mCurrentSectionId, snap, fp, state, now);
+            mMemoryCache.putGrid(acctTag, mCurrentSectionId, snap, mCurrentGridGroup, fp, state, now);
         } else if (state != null) {
             mMemoryCache.saveScrollState(acctTag, mCurrentSectionId, state);
         }
@@ -987,9 +1024,11 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                 }
                 if (mShelfAdapter != null) mShelfAdapter.clear();
                 if (mGridAdapter != null) mGridAdapter.clear();
+                mCurrentGridGroup = null;
                 hideEmptyMessage();
                 if (!group.isEmpty() && mGridAdapter != null) {
                     List<Video> replaced = filterVideos(group.getVideos());
+                    mCurrentGridGroup = group;
                     mGridAdapter.setVideos(replaced);
                     recordLiveGridForCache(replaced);
                 }
@@ -998,6 +1037,9 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             case VideoGroup.ACTION_REMOVE_AUTHOR:
                 if (mGridAdapter != null) mGridAdapter.remove(group.getVideos());
                 if (mShelfAdapter != null) mShelfAdapter.removeVideos(group.getVideos());
+                if (mCurrentSectionId != -1) {
+                    mMemoryCache.invalidate(accountTag(), mCurrentSectionId);
+                }
                 break;
             case VideoGroup.ACTION_SYNC:
                 if (mGridAdapter != null) mGridAdapter.sync(group.getVideos());
@@ -1027,6 +1069,10 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
                     }
                     recordLiveShelfForCache(group);
                 } else if (mGridAdapter != null) {
+                    mCurrentGridGroup = group;
+                    if (mCurrentSectionId == MediaGroup.TYPE_HISTORY) {
+                        mHistoryInvalidatedWhileActive = false;
+                    }
                     long liveFp = TubeTubeRustBridge.feedFingerprintVideos(clean);
                     boolean unchangedCached = mShowingCachedSnapshot
                             && mCachedSnapshotSectionId == mCurrentSectionId
@@ -1075,6 +1121,7 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     public void clearSection(BrowseSection section) {
         if (mShelfAdapter != null) mShelfAdapter.clear();
         if (mGridAdapter != null) mGridAdapter.clear();
+        mCurrentGridGroup = null;
     }
 
     @Override
@@ -1088,6 +1135,12 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
     @Override
     public void showError(ErrorFragmentData data) {
         if (mEmptyContainer == null || mPresenterSyncedSectionId != mCurrentSectionId) {
+            return;
+        }
+        // If cached cards are already visible on screen (e.g. offline SWR), do not cover them
+        // with a full-screen error overlay — simply clear the pending SWR swap flag.
+        if (!isEmpty()) {
+            mAwaitingLiveSwrSwap = false;
             return;
         }
         // Guest UX fix: when signed out on a fresh install, YouTube's personalized Home (or legacy
@@ -1120,11 +1173,14 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     @Override
     public void showProgressBar(boolean show) {
-        if (mPresenterSyncedSectionId != mCurrentSectionId) {
+        if (mPresenterSyncedSectionId != mCurrentSectionId && !mPaginationInFlight) {
             if (!show && mSwipeRefreshing) {
                 stopSwipeRefresh();
             }
             return;
+        }
+        if (!show) {
+            mPaginationInFlight = false;
         }
         mProgressShowing = show;
         if (mProgressBar != null) {
@@ -1134,13 +1190,18 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             mProgressBar.setVisibility(show && !hideCenterSpinner ? View.VISIBLE : View.GONE);
         }
         if (!show) {
-            if (mShowingCachedSnapshot && !mAwaitingLiveSwrSwap && mShelfAdapter != null) {
-                if (mSwrRowReplaceIndex > 0) {
-                    mShelfAdapter.trimToCount(mSwrRowReplaceIndex);
+            boolean presenterIdle = mPresenter == null || !mPresenter.hasPendingActions();
+            if (presenterIdle) {
+                if (mShowingCachedSnapshot && !mAwaitingLiveSwrSwap && mShelfAdapter != null) {
+                    if (mSwrRowReplaceIndex > 0) {
+                        mShelfAdapter.trimToCount(mSwrRowReplaceIndex);
+                    }
+                    mShowingCachedSnapshot = false;
+                    mCachedSnapshotSectionId = -1;
+                    mCachedSnapshotFingerprint = 0L;
+                } else if (mAwaitingLiveSwrSwap) {
+                    mAwaitingLiveSwrSwap = false;
                 }
-                mShowingCachedSnapshot = false;
-                mCachedSnapshotSectionId = -1;
-                mCachedSnapshotFingerprint = 0L;
             }
             stopSwipeRefresh();
             showFriendlyEmptyStateIfNeeded();
@@ -1513,8 +1574,9 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
 
     private final ShelfAdapter.OnShelfScrollEnd mShelfScrollEnd = last -> {
         if (mPresenter != null && last != null) {
-            // Sync presenter section ID before pagination so showProgressBar() isn't dropped after L1 restore.
-            mPresenterSyncedSectionId = mCurrentSectionId;
+            // Track pagination progress independently so L1-restored sections do not spoof
+            // mPresenterSyncedSectionId and break pull-to-refresh on the visible tab.
+            mPaginationInFlight = true;
             mPresenter.onScrollEnd(last);
         }
     };
@@ -1536,7 +1598,10 @@ public class MobileBrowseFragment extends Fragment implements BrowseView, MediaS
             if (lastVisible >= mGridAdapter.getItemCount() - 4) {
                 Video last = mGridAdapter.getLast();
                 if (last != null) {
-                    mPresenterSyncedSectionId = mCurrentSectionId;
+                    if (last.getGroup() == null && mCurrentGridGroup != null) {
+                        last.setGroup(mCurrentGridGroup);
+                    }
+                    mPaginationInFlight = true;
                     mPresenter.onScrollEnd(last);
                 }
             }

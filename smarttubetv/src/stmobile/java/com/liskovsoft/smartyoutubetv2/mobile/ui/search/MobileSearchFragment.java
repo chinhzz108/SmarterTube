@@ -69,6 +69,8 @@ public class MobileSearchFragment extends Fragment implements SearchView {
     private TagAdapter mTagsAdapter;
     private MediaServiceSearchTagProvider mTagsProvider;
     private final Map<Integer, List<Video>> mGroups = new LinkedHashMap<>();
+    /** Strong references so GC never clears WeakReference<VideoGroup> on search items and kills pagination. */
+    private final Map<Integer, VideoGroup> mGroupRefs = new LinkedHashMap<>();
     private final Handler mUiHandler = new Handler(Looper.getMainLooper());
     private boolean mProgressShowing;
     private boolean mSwipeRefreshing;
@@ -218,12 +220,14 @@ public class MobileSearchFragment extends Fragment implements SearchView {
         // A continuation carries the full cumulative list for its group, so replacing the
         // slice keyed by group id handles both the first page and later pages.
         mGroups.put(group.getId(), new ArrayList<>(group.getVideos()));
+        mGroupRefs.put(group.getId(), group);
         rebuildResults();
     }
 
     @Override
     public void clearSearch() {
         mGroups.clear();
+        mGroupRefs.clear();
         if (mResultsAdapter != null) {
             mResultsAdapter.clear();
         }
@@ -483,13 +487,43 @@ public class MobileSearchFragment extends Fragment implements SearchView {
             }
             int lastVisible = ((GridLayoutManager) lm).findLastVisibleItemPosition();
             if (lastVisible >= mResultsAdapter.getItemCount() - 4) {
-                Video last = mResultsAdapter.getLast();
+                Video last = findPaginatableSearchTail();
                 if (last != null && mPresenter != null) {
                     mPresenter.onScrollEnd(last);
                 }
             }
         }
     };
+
+    /** Picks the last search group carrying a continuation token (so trailing Shorts/channel shelves don't stall pagination). */
+    @Nullable
+    private Video findPaginatableSearchTail() {
+        VideoGroup target = null;
+        VideoGroup fallback = null;
+        for (VideoGroup g : mGroupRefs.values()) {
+            if (g == null || g.isEmpty()) {
+                continue;
+            }
+            fallback = g;
+            if (g.getNextPageKey() != null) {
+                target = g;
+            }
+        }
+        VideoGroup chosen = target != null ? target : fallback;
+        if (chosen != null) {
+            List<Video> videos = chosen.getVideos();
+            if (videos != null && !videos.isEmpty()) {
+                Video last = videos.get(videos.size() - 1);
+                if (last != null) {
+                    if (last.getGroup() == null) {
+                        last.setGroup(chosen);
+                    }
+                    return last;
+                }
+            }
+        }
+        return mResultsAdapter != null ? mResultsAdapter.getLast() : null;
+    }
 
     private void focusSearchField() {
         if (mSearchInput == null) {

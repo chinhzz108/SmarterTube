@@ -118,6 +118,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     private RowsSupportFragment mRowsSupportFragment;
     private boolean mIsUIAnimationsEnabled = false;
     private boolean mIsEngineBlocked;
+    private boolean mRestartingEngine;
     private MediaSessionCompat mMediaSession;
     private MediaSessionConnector mMediaSessionConnector;
     private DoubleTapPlayerAdapter mDoubleTapPlayerAdapter;
@@ -349,6 +350,10 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         }
     }
 
+    protected boolean isRestartingEngine() {
+        return mRestartingEngine;
+    }
+
     @Override
     public void restartEngine() {
         if (isDetached() || getContext() == null) {
@@ -356,10 +361,15 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             return;
         }
 
-        releasePlayer();
-        // Improve memory usage??? Player may hangs on a second after close
-        //Runtime.getRuntime().gc();
-        initializePlayer();
+        mRestartingEngine = true;
+        try {
+            releasePlayer();
+            // Improve memory usage??? Player may hangs on a second after close
+            //Runtime.getRuntime().gc();
+            initializePlayer();
+        } finally {
+            mRestartingEngine = false;
+        }
     }
 
     @Override
@@ -901,14 +911,16 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     @Override
     public void loadStoryboard() {
-        if (mPlayerGlue.getSeekProvider() instanceof StoryboardSeekDataProvider) {
+        if (mPlayerGlue != null && mPlayerGlue.getSeekProvider() instanceof StoryboardSeekDataProvider) {
             ((StoryboardSeekDataProvider) mPlayerGlue.getSeekProvider()).init(getVideo(), mExoPlayerController.getDurationMs());
         }
     }
 
     @Override
     public void setTitle(String title) {
-        mPlayerGlue.setTitle(title);
+        if (mPlayerGlue != null) {
+            mPlayerGlue.setTitle(title);
+        }
     }
 
     @Override
@@ -1181,10 +1193,13 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
         // Fix situations when engine didn't properly destroyed.
         // E.g. after closing dialogs.
-        releasePlayer();
-
+        // Only fire global presenter teardown if this fragment is still the active presenter view;
+        // otherwise a dying Fragment #1 would cancel Fragment #2's in-flight load & clear UI state.
         if (mPlaybackPresenter.getView() == this) {
+            releasePlayer();
             mPlaybackPresenter.onViewDestroyed();
+        } else if (mPlayer != null) {
+            destroyPlayerObjects();
         }
     }
 

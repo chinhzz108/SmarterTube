@@ -159,6 +159,14 @@ public class MobileApplication extends MainApplication {
         }
     }
 
+    /** Clears the background callback only if it still points to {@code listener} (prevents dying Activity #1 wiping Activity #2). */
+    public static void clearAppBackgroundListener(Runnable listener) {
+        MobileApplication app = sInstance;
+        if (app != null && app.mAppBackgroundListener != null && app.mAppBackgroundListener.get() == listener) {
+            app.mAppBackgroundListener = null;
+        }
+    }
+
     private final Runnable mBackgroundTrimRunnable = () -> {
         if (mStartedActivityCount <= 0 && !mBackgroundTrimmed) {
             mBackgroundTrimmed = true;

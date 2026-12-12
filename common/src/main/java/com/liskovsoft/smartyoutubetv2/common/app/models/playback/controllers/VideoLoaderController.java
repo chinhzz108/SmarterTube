@@ -32,8 +32,11 @@ public class VideoLoaderController extends BasePlayerController {
     private static final String TAG = VideoLoaderController.class.getSimpleName();
     private static final int MIN_SHUFFLE_SIZE = 30;
     private final Playlist mPlaylist;
+    private static final int MAX_MISMATCH_RETRIES = 2;
     private Video mPendingVideo;
     private long mLoadGeneration;
+    private String mMismatchVideoId;
+    private int mMismatchRetries;
     private SuggestionsController mSuggestionsController;
     private ErrorFixerController mErrorFixerController;
     private Disposable mFormatInfoAction;
@@ -76,6 +79,11 @@ public class VideoLoaderController extends BasePlayerController {
     public void onNewVideo(Video item) {
         if (item == null) {
             return;
+        }
+
+        if (!Helpers.equals(item.videoId, mMismatchVideoId)) {
+            mMismatchVideoId = null;
+            mMismatchRetries = 0;
         }
 
         item.isShuffled = false;
@@ -298,16 +306,35 @@ public class VideoLoaderController extends BasePlayerController {
             return;
         }
 
+        if (!player.isEngineInitialized()) {
+            // View switched to a fresh PlaybackFragment before onStart() initialized ExoPlayer:
+            // defer cleanly until onEngineInitialized() instead of calling open*() on null mPlayer.
+            mPendingVideo = targetVideo;
+            return;
+        }
+
         if (!isFormatInfoMatchingRequest(loadGen, mLoadGeneration, targetVideo.videoId, formatInfo.getVideoId())) {
             Log.w(TAG, "Dropping stale/mismatched formatInfo: expected=" + targetVideo.videoId
                     + " got=" + formatInfo.getVideoId() + " gen=" + loadGen + "/" + mLoadGeneration);
             if (loadGen == mLoadGeneration && targetVideo.videoId != null
                     && formatInfo.getVideoId() != null && !targetVideo.videoId.equals(formatInfo.getVideoId())) {
-                YouTubeServiceManager.instance().invalidateFormatCache();
-                reloadVideo(300);
+                if (!targetVideo.videoId.equals(mMismatchVideoId)) {
+                    mMismatchVideoId = targetVideo.videoId;
+                    mMismatchRetries = 0;
+                }
+                if (mMismatchRetries < MAX_MISMATCH_RETRIES) {
+                    mMismatchRetries++;
+                    YouTubeServiceManager.instance().invalidateFormatCache();
+                    reloadVideo(300);
+                } else {
+                    Log.e(TAG, "Giving up after " + mMismatchRetries + " mismatched formatInfo responses for " + targetVideo.videoId);
+                    player.showProgressBar(false);
+                }
             }
             return;
         }
+        mMismatchVideoId = null;
+        mMismatchRetries = 0;
 
         String bgImageUrl = null;
 
@@ -402,6 +429,11 @@ public class VideoLoaderController extends BasePlayerController {
     private void openVideoInt(Video item) {
         if (item == null) {
             return;
+        }
+
+        if (!Helpers.equals(item.videoId, mMismatchVideoId)) {
+            mMismatchVideoId = null;
+            mMismatchRetries = 0;
         }
 
         disposeActions();

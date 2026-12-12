@@ -47,6 +47,7 @@ public final class SectionMemoryCache {
         final boolean isRowSection;
         final List<VideoGroup> shelves;
         final List<Video> gridVideos;
+        final VideoGroup gridGroup;
         final long fingerprint;
         final long savedAtMs;
         final boolean fromOffHeap;
@@ -58,7 +59,7 @@ public final class SectionMemoryCache {
                  long fingerprint,
                  long savedAtMs,
                  Parcelable layoutState) {
-            this(isRowSection, shelves, gridVideos, fingerprint, savedAtMs, layoutState, false);
+            this(isRowSection, shelves, gridVideos, null, fingerprint, savedAtMs, layoutState, false);
         }
 
         Snapshot(boolean isRowSection,
@@ -68,9 +69,21 @@ public final class SectionMemoryCache {
                  long savedAtMs,
                  Parcelable layoutState,
                  boolean fromOffHeap) {
+            this(isRowSection, shelves, gridVideos, null, fingerprint, savedAtMs, layoutState, fromOffHeap);
+        }
+
+        Snapshot(boolean isRowSection,
+                 List<VideoGroup> shelves,
+                 List<Video> gridVideos,
+                 VideoGroup gridGroup,
+                 long fingerprint,
+                 long savedAtMs,
+                 Parcelable layoutState,
+                 boolean fromOffHeap) {
             this.isRowSection = isRowSection;
             this.shelves = shelves;
             this.gridVideos = gridVideos;
+            this.gridGroup = gridGroup;
             this.fingerprint = fingerprint;
             this.savedAtMs = savedAtMs;
             this.layoutState = layoutState;
@@ -163,6 +176,12 @@ public final class SectionMemoryCache {
         }
         String k = key(accountTag, sectionId);
         synchronized (this) {
+            // Never evict or downgrade a live, fresh user-visited Java L1 snapshot when a slower
+            // background prefetcher request finishes after the user already opened that tab.
+            Snapshot live = mHotEntries.get(k);
+            if (isFresh(live, sectionId, nowMs)) {
+                return;
+            }
             mIsRowByKey.put(k, Boolean.TRUE);
             pruneTrackedMetadataIfNeeded();
             mHotEntries.remove(k);
@@ -178,6 +197,10 @@ public final class SectionMemoryCache {
         }
         String k = key(accountTag, sectionId);
         synchronized (this) {
+            Snapshot live = mHotEntries.get(k);
+            if (isFresh(live, sectionId, nowMs)) {
+                return;
+            }
             mIsRowByKey.put(k, Boolean.FALSE);
             pruneTrackedMetadataIfNeeded();
             mHotEntries.remove(k);
@@ -203,6 +226,11 @@ public final class SectionMemoryCache {
 
     synchronized void putGrid(String accountTag, int sectionId, List<Video> videos,
                               long fingerprint, Parcelable layoutState, long nowMs) {
+        putGrid(accountTag, sectionId, videos, null, fingerprint, layoutState, nowMs);
+    }
+
+    synchronized void putGrid(String accountTag, int sectionId, List<Video> videos,
+                              VideoGroup gridGroup, long fingerprint, Parcelable layoutState, long nowMs) {
         if (videos == null || videos.isEmpty()) {
             return;
         }
@@ -214,7 +242,7 @@ public final class SectionMemoryCache {
         mIsRowByKey.put(k, Boolean.FALSE);
         pruneTrackedMetadataIfNeeded();
         TubeTubeRustBridge.sectionArenaInvalidate(arenaKey(k));
-        mHotEntries.put(k, new Snapshot(false, null, new ArrayList<>(videos), fingerprint, nowMs, state));
+        mHotEntries.put(k, new Snapshot(false, null, new ArrayList<>(videos), gridGroup, fingerprint, nowMs, state, false));
     }
 
     synchronized void saveScrollState(String accountTag, int sectionId, Parcelable layoutState) {

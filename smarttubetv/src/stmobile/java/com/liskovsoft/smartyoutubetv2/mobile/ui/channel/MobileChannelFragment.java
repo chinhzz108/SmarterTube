@@ -377,6 +377,10 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
                         }
                         updateSubscribeButton();
                     }
+                    if (mTitleView != null && TextUtils.isEmpty(mTitleView.getText())
+                            && !TextUtils.isEmpty(metadata.getAuthor())) {
+                        mTitleView.setText(metadata.getAuthor());
+                    }
                     List<NotificationState> states = metadata.getNotificationStates();
                     if (states != null && !states.isEmpty()) {
                         mNotificationStates = states;
@@ -485,6 +489,7 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
                                 ? getString(R.string.mobile_channel_search_tab, mSearchQuery) : group.getTitle();
                         int idx = mTabsAdapter.putTab(group.getPosition(), group, title);
                         mPager.setCurrentItem(idx, false);
+                        updateSortChipsVisibility();
                         scrollCurrentPageToTop();
                     }
                     break;
@@ -549,11 +554,42 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
 
     @Override
     public void clear() {
+        RxHelper.disposeActions(mHeaderAction, mSubscribeAction, mSortOptionsAction, mSortAction);
+        mHeaderAction = null;
+        mSubscribeAction = null;
+        mSortOptionsAction = null;
+        mSortAction = null;
         if (mTabsAdapter != null) {
             mTabsAdapter.clear();
         }
+        mSortOptions = null;
+        if (mSortChips != null) {
+            mSortChips.removeAllViews();
+        }
+        mNotificationStates = null;
+        mSubscribed = false;
         mSubscriptionResolved = false;
         mUserToggledSubscribe = false;
+        if (mHeaderView != null) {
+            mHeaderView.setVisibility(View.GONE);
+        }
+        if (mAvatarView != null) {
+            mAvatarView.setImageDrawable(null);
+        }
+        if (mSubsHeaderView != null) {
+            mSubsHeaderView.setText("");
+        }
+        if (mBellButton != null) {
+            mBellButton.setVisibility(View.GONE);
+        }
+        if (mSearchBar != null && mSearchInput != null) {
+            closeSearch();
+        }
+        Video channel = mPresenter != null ? mPresenter.getChannel() : null;
+        if (mTitleView != null) {
+            mTitleView.setText(channel != null && channel.getTitle() != null ? channel.getTitle() : "");
+        }
+        setupSubscribeButton(channel);
         resetSortTab();
     }
 
@@ -724,6 +760,7 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         if (mTabsAdapter != null) {
             mTabsAdapter.removeTabById(SEARCH_GROUP_ID);
         }
+        updateSortChipsVisibility();
     }
 
     private void showKeyboard(boolean show) {

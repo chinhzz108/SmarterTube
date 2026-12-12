@@ -287,6 +287,11 @@
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
 
+        <!-- Non-exported notification Cancel receiver: pauses offline downloads cleanly. -->
+        <receiver
+            android:name="com.liskovsoft.smartyoutubetv2.mobile.offline.OfflineCancelReceiver"
+            android:exported="false" />
+
     </application>
 
 </manifest>

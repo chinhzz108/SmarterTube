@@ -14,6 +14,7 @@ import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.source.sabr.SabrVodDiskCacheHook;
 import com.google.android.exoplayer2.source.sabr.manifest.SabrManifest;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.MediaHeader;
+import com.google.android.exoplayer2.upstream.CancelableDataSource;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSpec;
 import com.google.android.exoplayer2.upstream.TransferListener;
@@ -284,7 +285,14 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             return;
         }
         sSeekQuietUntilElapsedMs = SystemClock.elapsedRealtime() + SEEK_QUIET_WINDOW_MS;
+        synchronized (sLock) {
+            sVideo.exoLastEndMs = 0L;
+            sAudio.exoLastEndMs = 0L;
+        }
         cancelImmediate("user_seek:" + (positionMs / 1000L) + "s");
+        // Ensure background Flash prefetch resumes automatically after the seek quiet window even
+        // if ExoPlayer fulfilled the seek purely inside its in-RAM buffer (no new chunk loaded).
+        scheduleKick(SEEK_QUIET_WINDOW_MS + 50L);
     }
 
     static void cancelImmediate(String reason) {
@@ -312,17 +320,27 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
         }
         long horizon = base;
         synchronized (sLock) {
-            long videoHorizon = computeContiguousEndMsLocked(sVideo, base);
+            long videoAnchor = trackRamAnchorLocked(sVideo, base);
+            long videoHorizon = computeContiguousEndMsLocked(sVideo, videoAnchor);
             if (sAudio.itag > 0 && !sAudio.reachedEof) {
-                // Keep SeekBar honest: never report 5 minutes buffered if companion audio hasn't
-                // been cached that far ahead yet.
-                long audioHorizon = computeContiguousEndMsLocked(sAudio, base);
+                // Anchor each track at its own plausibly-contiguous RAM horizon so audio leading
+                // video RAM by >1.5s (10s Opus vs 5s VP9 segments) never collapses the SeekBar bar.
+                long audioAnchor = trackRamAnchorLocked(sAudio, base);
+                long audioHorizon = computeContiguousEndMsLocked(sAudio, audioAnchor);
                 horizon = Math.max(base, Math.min(videoHorizon, audioHorizon));
             } else {
                 horizon = videoHorizon;
             }
         }
         return durationMs > 0L ? Math.min(horizon, durationMs) : horizon;
+    }
+
+    private static long trackRamAnchorLocked(TrackCache tc, long base) {
+        long ramEnd = tc.exoLastEndMs;
+        if (ramEnd > base && ramEnd <= base + MobileLowRamLoadControl.VOD_MAX_BUFFER_MS + 15_000L) {
+            return ramEnd;
+        }
+        return base;
     }
 
     private static long computeContiguousEndMsLocked(TrackCache tc, long fromMs) {
@@ -408,11 +426,23 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
         }
 
         if (hit != null && hit.file.exists() && hit.file.length() > 0L) {
-            // On a seek landing >4.5s inside a multi-segment cached .ump chunk, ask Rust to build
-            // zero-copy byte ranges skipping earlier obsolete segments in <0.05ms!
+            // Slice multi-segment cached .ump chunks via Rust zero-copy byte ranges:
+            // 1. On sequential hits overlapping earlier already-queued segments (wantedSeq > hit.firstSeq),
+            //    skip leading segments < wantedSeq so SampleQueue never replays stale earlier audio/video;
+            //    if slicing cannot safely isolate wantedSeq, fall back to network rather than replaying!
+            // 2. On seeks landing >4.5s inside a multi-segment chunk, skip obsolete leading segments.
             long[] seekRanges = null;
-            if (isSeek && targetTimeMs > hit.startMs + 4_500L) {
-                long[] planned = TubeTubeRustBridge.planUmpSeekRanges(hit.file.getAbsolutePath(), itag, targetTimeMs);
+            if (!isSeek && wantedSeq > 0 && hit.firstSeq > 0 && wantedSeq > hit.firstSeq) {
+                long[] planned = TubeTubeRustBridge.planUmpSliceRanges(
+                        hit.file.getAbsolutePath(), itag, targetTimeMs, wantedSeq);
+                if (planned != null && planned.length >= 2 && (planned.length & 1) == 0) {
+                    seekRanges = planned;
+                } else {
+                    return null;
+                }
+            } else if (isSeek && targetTimeMs > hit.startMs + 4_500L) {
+                long[] planned = TubeTubeRustBridge.planUmpSliceRanges(
+                        hit.file.getAbsolutePath(), itag, targetTimeMs, 0L);
                 if (planned != null && planned.length >= 2 && (planned.length & 1) == 0) {
                     seekRanges = planned;
                 }
@@ -696,6 +726,10 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                 }
                 Call call = getPrefetchHttpClient().newCall(rb.build());
                 sActivePrefetchCall = call;
+                if (cancelToken.get() || gen != sGeneration.get()) {
+                    call.cancel();
+                    return;
+                }
                 boolean hitMaxBytes = false;
                 boolean hitEof = false;
                 try (Response resp = call.execute()) {
@@ -1076,11 +1110,13 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
      * Supports optional zero-copy {@code [offset, length]} range slicing via {@code FileChannel.position()}
      * so seeks into the middle of a multi-segment cached UMP file skip obsolete segments instantly.
      */
-    static final class FileBackedSabrDataSource implements DataSource {
+    static final class FileBackedSabrDataSource implements DataSource, CancelableDataSource {
         private static final Map<String, List<String>> UMP_HEADERS =
                 Collections.singletonMap("Content-Type", Collections.singletonList("application/vnd.yt-ump"));
 
-        private FileInputStream mFis;
+        private final File mFile;
+        private volatile FileInputStream mFis;
+        private volatile boolean mCanceled;
         private final long mLength;
         @Nullable
         private final long[] mRanges;
@@ -1088,7 +1124,8 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
         private long mRangeRem;
         private Uri mUri;
 
-        private FileBackedSabrDataSource(FileInputStream fis, long length, @Nullable long[] ranges) {
+        private FileBackedSabrDataSource(File file, FileInputStream fis, long length, @Nullable long[] ranges) {
+            mFile = file;
             mFis = fis;
             mLength = length;
             mRanges = ranges;
@@ -1096,6 +1133,12 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
 
         long totalReadableBytes() {
             return mLength;
+        }
+
+        @Override
+        public void cancel() {
+            mCanceled = true;
+            closeFileQuietly();
         }
 
         @Nullable
@@ -1130,7 +1173,7 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                     }
                 }
                 FileInputStream fis = new FileInputStream(file);
-                return new FileBackedSabrDataSource(fis, readableLen, validRanges);
+                return new FileBackedSabrDataSource(file, fis, readableLen, validRanges);
             } catch (IOException ignored) {
                 return null;
             }
@@ -1144,8 +1187,17 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
         @Override
         public long open(DataSpec dataSpec) throws IOException {
             mUri = dataSpec != null ? dataSpec.uri : null;
-            if (mFis == null) {
-                throw new IOException("Cached SABR stream already closed");
+            if (mCanceled) {
+                throw new java.io.InterruptedIOException("Cached SABR stream canceled");
+            }
+            FileInputStream fis = mFis;
+            if (fis == null) {
+                if (mFile != null && mFile.exists() && mFile.length() > 0L) {
+                    fis = new FileInputStream(mFile);
+                    mFis = fis;
+                } else {
+                    throw new IOException("Cached SABR stream already closed");
+                }
             }
             long startPos = dataSpec != null && dataSpec.position > 0L ? dataSpec.position : 0L;
             if (mRanges != null) {
@@ -1156,7 +1208,7 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                     long off = mRanges[mRangeIdx];
                     long rlen = mRanges[mRangeIdx + 1];
                     if (skip < rlen) {
-                        mFis.getChannel().position(off + skip);
+                        fis.getChannel().position(off + skip);
                         mRangeRem = rlen - skip;
                         return Math.max(0L, mLength - startPos);
                     }
@@ -1165,16 +1217,14 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                 }
                 return 0L;
             }
-            if (startPos > 0L) {
-                mFis.getChannel().position(Math.min(startPos, mLength));
-                return Math.max(0L, mLength - startPos);
-            }
-            return mLength;
+            fis.getChannel().position(Math.min(startPos, mLength));
+            return Math.max(0L, mLength - startPos);
         }
 
         @Override
         public int read(byte[] buffer, int offset, int readLength) throws IOException {
-            if (mFis == null) {
+            FileInputStream fis = mFis;
+            if (fis == null || mCanceled) {
                 return C.RESULT_END_OF_INPUT;
             }
             if (readLength == 0) {
@@ -1186,18 +1236,18 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                     if (mRangeIdx >= mRanges.length) {
                         return C.RESULT_END_OF_INPUT;
                     }
-                    mFis.getChannel().position(mRanges[mRangeIdx]);
+                    fis.getChannel().position(mRanges[mRangeIdx]);
                     mRangeRem = mRanges[mRangeIdx + 1];
                 }
                 int toRead = (int) Math.min((long) readLength, mRangeRem);
-                int n = mFis.read(buffer, offset, toRead);
+                int n = fis.read(buffer, offset, toRead);
                 if (n <= 0) {
                     return C.RESULT_END_OF_INPUT;
                 }
                 mRangeRem -= n;
                 return n;
             }
-            int n = mFis.read(buffer, offset, readLength);
+            int n = fis.read(buffer, offset, readLength);
             return n == -1 ? C.RESULT_END_OF_INPUT : n;
         }
 
@@ -1217,13 +1267,14 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             closeFileQuietly();
         }
 
-        private void closeFileQuietly() {
-            if (mFis != null) {
+        private synchronized void closeFileQuietly() {
+            FileInputStream fis = mFis;
+            if (fis != null) {
+                mFis = null;
                 try {
-                    mFis.close();
+                    fis.close();
                 } catch (IOException ignored) {
                 }
-                mFis = null;
             }
         }
     }

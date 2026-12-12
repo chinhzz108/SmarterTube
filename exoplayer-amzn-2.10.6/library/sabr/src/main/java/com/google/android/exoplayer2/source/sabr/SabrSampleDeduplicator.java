@@ -79,6 +79,16 @@ import java.util.Map;
             segments.put(trackId, segment);
         }
 
+        if (segment.itag == itag && segment.sequenceNumber >= 0 && sequenceNumber >= 0
+                && sequenceNumber < segment.sequenceNumber) {
+            if (segment.resentBy != chunk) {
+                segment.resentBy = chunk;
+                Log.w(TAG, "Stale regressed segment " + sequenceNumber + " (< " + segment.sequenceNumber
+                        + ") of itag " + itag + " dropped to prevent duplicate replay");
+            }
+            return false;
+        }
+
         if (segment.itag != itag || segment.sequenceNumber != sequenceNumber) {
             segment.itag = itag;
             segment.sequenceNumber = sequenceNumber;

@@ -55,6 +55,7 @@ public final class OfflineDownloads {
 
     /** Stop the transfer but keep the partial file; the library shows it as Paused. */
     public static void pause(Context context, String videoId) {
+        OfflineDownloadWorker.invalidateActiveWorker(videoId);
         OfflineStore store = OfflinePrefs.store(context);
         try {
             store.updateStateIfNotDone(videoId, SavedVideo.PAUSED, null);
@@ -65,6 +66,7 @@ public final class OfflineDownloads {
     }
 
     public static void resume(Context context, String videoId) {
+        OfflineDownloadWorker.invalidateActiveWorker(videoId);
         OfflineStore store = OfflinePrefs.store(context);
         try {
             if (!store.updateStateIfNotDone(videoId, SavedVideo.QUEUED, null)) {
@@ -79,6 +81,7 @@ public final class OfflineDownloads {
 
     /** Cancel any running transfer and delete everything saved for the video. */
     public static void delete(Context context, String videoId) {
+        OfflineDownloadWorker.invalidateActiveWorker(videoId);
         WorkManager.getInstance(context.getApplicationContext()).cancelUniqueWork(workName(videoId));
         OfflinePrefs.store(context).delete(videoId);
     }
@@ -86,6 +89,7 @@ public final class OfflineDownloads {
     public static void deleteAll(Context context) {
         OfflineStore store = OfflinePrefs.store(context);
         for (SavedVideo v : store.list()) {
+            OfflineDownloadWorker.invalidateActiveWorker(v.videoId);
             WorkManager.getInstance(context.getApplicationContext()).cancelUniqueWork(workName(v.videoId));
         }
         store.deleteAll();
@@ -149,17 +153,21 @@ public final class OfflineDownloads {
             Toast.makeText(context, R.string.mobile_offline_already, Toast.LENGTH_SHORT).show();
             return;
         }
-        // An unfinished save in another quality starts over.
+        // An unfinished save in another quality starts over with a strictly newer generation stamp.
+        long prevCreatedAt = existing != null ? existing.createdAt : 0L;
         if (existing != null && existing.maxHeight != maxHeight) {
             delete(context, videoId);
             existing = null;
         }
+        OfflineDownloadWorker.invalidateActiveWorker(videoId);
         SavedVideo v = existing != null ? existing : new SavedVideo();
         v.maxHeight = maxHeight;
         v.videoId = videoId;
         if (title != null) v.title = title;
         if (author != null) v.author = author;
-        if (v.createdAt == 0) v.createdAt = System.currentTimeMillis();
+        if (v.createdAt == 0) {
+            v.createdAt = Math.max(System.currentTimeMillis(), prevCreatedAt + 1L);
+        }
         v.state = SavedVideo.QUEUED;
         v.reason = null;
         try {

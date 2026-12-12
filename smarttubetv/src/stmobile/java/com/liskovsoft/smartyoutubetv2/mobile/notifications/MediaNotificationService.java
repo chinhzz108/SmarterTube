@@ -60,6 +60,13 @@ public class MediaNotificationService extends Service {
     private WifiManager.WifiLock mWifiLock;
     private boolean mLastPlaying;
     private volatile boolean mInForeground;
+    private volatile boolean mRebinding;
+    private final Runnable mRebindTimeout = () -> {
+        if (mRebinding) {
+            mRebinding = false;
+            stopSelfCompletely();
+        }
+    };
 
     private final MediaControllerCompat.Callback mCallback = new MediaControllerCompat.Callback() {
         @Override
@@ -80,6 +87,11 @@ public class MediaNotificationService extends Service {
 
         @Override
         public void onSessionDestroyed() {
+            // During restartEngine() in background, the old MediaSession is released right before
+            // the replacement session binds in-place; keep the foreground service alive across swap.
+            if (mRebinding) {
+                return;
+            }
             stopSelfCompletely();
         }
     };
@@ -113,10 +125,26 @@ public class MediaNotificationService extends Service {
         }
     }
 
+    /**
+     * Marks the active foreground service as waiting for a replacement MediaSession during
+     * {@code restartEngine()} so Android 12+ never drops the foreground service and fails to
+     * restart it with {@code ForegroundServiceStartNotAllowedException}.
+     */
+    public static void prepareForRebind() {
+        MediaNotificationService active = sActiveInstance;
+        if (active != null && active.mInForeground) {
+            active.mRebinding = true;
+            active.mMain.removeCallbacks(active.mRebindTimeout);
+            active.mMain.postDelayed(active.mRebindTimeout, 5_000L);
+        }
+    }
+
     /** The MediaSession is gone: remove the notification and stop the service. */
     public static void stop(Context context) {
         MediaNotificationService active = sActiveInstance;
         if (active != null) {
+            active.mRebinding = false;
+            active.mMain.removeCallbacks(active.mRebindTimeout);
             active.mInForeground = false;
         }
         sActiveInstance = null;
@@ -204,6 +232,8 @@ public class MediaNotificationService extends Service {
     }
 
     private void bindController(MediaSessionCompat.Token token) {
+        mRebinding = false;
+        mMain.removeCallbacks(mRebindTimeout);
         if (mController != null && token.equals(mController.getSessionToken())) {
             return;
         }
@@ -221,6 +251,8 @@ public class MediaNotificationService extends Service {
     }
 
     private void stopSelfCompletely() {
+        mRebinding = false;
+        mMain.removeCallbacks(mRebindTimeout);
         mInForeground = false;
         updatePlaybackLocks(false);
         unbindController();

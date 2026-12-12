@@ -173,6 +173,17 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource, 
     Request request = makeRequest(dataSpec);
     Call call = callFactory.newCall(request);
     activeCall = call;
+    if (Thread.currentThread().isInterrupted()) {
+      call.cancel();
+      if (activeCall == call) {
+        activeCall = null;
+      }
+      throw new HttpDataSourceException(
+          "Canceled before open: " + dataSpec.uri,
+          new InterruptedIOException("Canceled"),
+          dataSpec,
+          HttpDataSourceException.TYPE_OPEN);
+    }
     Response response;
     ResponseBody responseBody;
     try {
@@ -184,8 +195,14 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource, 
       if (activeCall == call) {
         activeCall = null;
       }
+      IOException cause = e;
+      if (call.isCanceled() && !(e instanceof InterruptedIOException)) {
+        InterruptedIOException canceled = new InterruptedIOException("Canceled");
+        canceled.initCause(e);
+        cause = canceled;
+      }
       throw new HttpDataSourceException(
-          "Unable to connect to " + dataSpec.uri, e, dataSpec, HttpDataSourceException.TYPE_OPEN);
+          "Unable to connect to " + dataSpec.uri, cause, dataSpec, HttpDataSourceException.TYPE_OPEN);
     }
 
     int responseCode = response.code();
@@ -235,8 +252,15 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource, 
       skipInternal();
       return readInternal(buffer, offset, readLength);
     } catch (IOException e) {
+      IOException cause = e;
+      Call call = activeCall;
+      if (call != null && call.isCanceled() && !(e instanceof InterruptedIOException)) {
+        InterruptedIOException canceled = new InterruptedIOException("Canceled");
+        canceled.initCause(e);
+        cause = canceled;
+      }
       throw new HttpDataSourceException(
-          e, Assertions.checkNotNull(dataSpec), HttpDataSourceException.TYPE_READ);
+          cause, Assertions.checkNotNull(dataSpec), HttpDataSourceException.TYPE_READ);
     }
   }
 

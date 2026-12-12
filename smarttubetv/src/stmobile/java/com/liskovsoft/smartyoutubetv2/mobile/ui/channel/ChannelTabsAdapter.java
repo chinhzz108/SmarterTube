@@ -267,8 +267,10 @@ public class ChannelTabsAdapter extends RecyclerView.Adapter<ChannelTabsAdapter.
      * fetches, so the once-per-plateau throttle here is just to keep logs sane.
      */
     private class VerticalScrollEndListener extends RecyclerView.OnScrollListener {
+        private static final long RETRY_COOLDOWN_MS = 2_000L;
         private final ViewHolder mHolder;
         private int mLastFiredAt = -1;
+        private long mLastFiredMs;
 
         VerticalScrollEndListener(ViewHolder holder) {
             mHolder = holder;
@@ -276,6 +278,7 @@ public class ChannelTabsAdapter extends RecyclerView.Adapter<ChannelTabsAdapter.
 
         void reset() {
             mLastFiredAt = -1;
+            mLastFiredMs = 0L;
         }
 
         @Override
@@ -304,10 +307,12 @@ public class ChannelTabsAdapter extends RecyclerView.Adapter<ChannelTabsAdapter.
             if (videos == null || videos.isEmpty()) {
                 return;
             }
-            if (mLastFiredAt == adapter.getItemCount()) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (mLastFiredAt == adapter.getItemCount() && (now - mLastFiredMs) < RETRY_COOLDOWN_MS) {
                 return;
             }
             mLastFiredAt = adapter.getItemCount();
+            mLastFiredMs = now;
             Video last = videos.get(videos.size() - 1);
             if (last.getGroup() == null) {
                 // The presenter looks up the source group off the Video itself; reattach
