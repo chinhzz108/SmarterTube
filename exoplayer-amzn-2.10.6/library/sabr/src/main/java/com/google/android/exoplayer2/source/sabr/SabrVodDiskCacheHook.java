@@ -50,6 +50,21 @@ public interface SabrVodDiskCacheHook {
             long nextStartMs,
             int sessionId);
 
+    /**
+     * Notifies the disk cache when a Flash-cached chunk threw an error or yielded zero segment
+     * progress so the offending file is immediately evicted and ExoPlayer retries cleanly over the
+     * network instead of looping on a broken cached file.
+     */
+    default void onCachedChunkFailed(
+            String videoId,
+            int trackType,
+            int itag,
+            @Nullable String xtags,
+            long targetTimeMs,
+            int wantedSeq,
+            String reason) {
+    }
+
     final class Holder {
         @Nullable
         public static volatile SabrVodDiskCacheHook sInstance;

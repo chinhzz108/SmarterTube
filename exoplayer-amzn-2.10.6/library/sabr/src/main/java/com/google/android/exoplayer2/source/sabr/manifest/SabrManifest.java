@@ -542,7 +542,7 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
     }
 
     public VideoPlaybackAbrRequest createVideoPlaybackAbrRequest(int trackType, boolean isInit, long seekTimeUs) {
-        return createVideoPlaybackAbrRequest(trackType, isInit, seekTimeUs, null);
+        return createVideoPlaybackAbrRequest(trackType, isInit, seekTimeUs, null, false);
     }
 
     /**
@@ -565,16 +565,16 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
                         .setDurationMs(Math.max(1_000L, lastSegDurMs))
                         .build()
                 : null;
-        return createVideoPlaybackAbrRequest(trackType, false, startTimeMs * 1_000L, lastSegment).toByteArray();
+        return createVideoPlaybackAbrRequest(trackType, false, startTimeMs * 1_000L, lastSegment, true).toByteArray();
     }
 
     public VideoPlaybackAbrRequest createLiveRequestAfter(int trackType, MediaHeader lastSegment) {
         return createVideoPlaybackAbrRequest(trackType, false,
-                (lastSegment.getStartMs() + lastSegment.getDurationMs()) * 1_000L, lastSegment);
+                (lastSegment.getStartMs() + lastSegment.getDurationMs()) * 1_000L, lastSegment, false);
     }
 
     private synchronized VideoPlaybackAbrRequest createVideoPlaybackAbrRequest(int trackType, boolean isInit, long seekTimeUs,
-                                                                  @Nullable MediaHeader lastSegment) {
+                                                                  @Nullable MediaHeader lastSegment, boolean isPrefetch) {
         SabrStream activeStream = sabrStreams.get(trackType);
 
         if (activeStream == null) {
@@ -651,7 +651,9 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
                 .setStreamerContext(createStreamerContext(trackType))
                 .build();
 
-        lastRequests.put(trackType, describeRequest(request, isInit, getSessionId(), sessionOrigin));
+        if (!isPrefetch) {
+            lastRequests.put(trackType, describeRequest(request, isInit, getSessionId(), sessionOrigin));
+        }
 
         return request;
     }

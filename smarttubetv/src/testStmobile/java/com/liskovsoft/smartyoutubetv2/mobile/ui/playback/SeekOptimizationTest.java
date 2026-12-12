@@ -97,18 +97,18 @@ public class SeekOptimizationTest {
     }
 
     @Test
-    public void loadControlKeeps15sRamBackBufferAndFast500msSeekResume() {
+    public void loadControlKeepsLeanRamBackBufferAndFast500msSeekResume() {
         DefaultAllocator allocHigh = new DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE);
         MobileLowRamLoadControl highMem = MobileLowRamLoadControl.createWithAllocator(allocHigh, false, true);
         highMem.onPrepared();
         highMem.onTracksSelected(new Renderer[0], TrackGroupArray.EMPTY, new TrackSelectionArray());
-        assertEquals(C.msToUs(15_000L), highMem.getBackBufferDurationUs());
+        assertEquals(C.msToUs(6_000L), highMem.getBackBufferDurationUs());
 
         DefaultAllocator allocLow = new DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE);
         MobileLowRamLoadControl lowMem = MobileLowRamLoadControl.createWithAllocator(allocLow, false, false);
         lowMem.onPrepared();
         lowMem.onTracksSelected(new Renderer[0], TrackGroupArray.EMPTY, new TrackSelectionArray());
-        assertEquals(C.msToUs(8_000L), lowMem.getBackBufferDurationUs());
+        assertEquals(C.msToUs(4_000L), lowMem.getBackBufferDurationUs());
 
         // User seek (rebuffering == false) resumes playback at 500ms instead of stalling 1000ms+.
         assertFalse(highMem.shouldStartPlayback(C.msToUs(400L), 1.0f, false));

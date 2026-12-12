@@ -970,6 +970,9 @@ const UMP_NEXT_REQUEST_POLICY: u32 = 35;
 const UMP_SABR_REDIRECT: u32 = 43;
 const UMP_SABR_ERROR: u32 = 44;
 const UMP_RELOAD_PLAYER_RESPONSE: u32 = 46;
+const UMP_SABR_CONTEXT_UPDATE: u32 = 57;
+const UMP_STREAM_PROTECTION_STATUS: u32 = 58;
+const UMP_SABR_CONTEXT_SENDING_POLICY: u32 = 59;
 const UMP_END_OF_TRACK: u32 = 62;
 
 pub const UMP_FLAG_REDIRECT: i64 = 1;
@@ -1168,6 +1171,25 @@ fn parse_next_request_policy_backoff_ms(buf: &[u8]) -> i64 {
     0
 }
 
+fn parse_stream_protection_status(buf: &[u8]) -> i64 {
+    let mut pos = 0usize;
+    while pos < buf.len() {
+        let tag = match read_proto_varint(buf, &mut pos) {
+            Some(t) => t,
+            None => break,
+        };
+        let field = (tag >> 3) as u32;
+        let wire = (tag & 7) as u32;
+        if field == 1 && wire == 0 {
+            return read_proto_varint(buf, &mut pos).unwrap_or(0) as i64;
+        }
+        if !skip_proto_field(buf, &mut pos, wire) {
+            break;
+        }
+    }
+    0
+}
+
 /// Scans a SABR UMP response file directly on Flash, seeking straight over multi-megabyte `MEDIA`
 /// payloads (`partId == 21`) so scanning a 15 MB response takes < 0.1 ms and ~4 KB RAM.
 ///
@@ -1314,6 +1336,18 @@ pub fn scan_ump_file(path: &str, expected_itag: i32) -> [i64; 9] {
                 }
                 pos = part_end;
             }
+            UMP_STREAM_PROTECTION_STATUS if part_size <= 4096 => {
+                scratch.resize(part_size as usize, 0);
+                if reader.read_exact(&mut scratch).is_err() {
+                    control_flags |= UMP_FLAG_ERROR;
+                    break;
+                }
+                pos = part_end;
+                // Status 3 == ATTESTATION_REQUIRED: server rejects media delivery for this session.
+                if parse_stream_protection_status(&scratch) == 3 {
+                    control_flags |= UMP_FLAG_ERROR;
+                }
+            }
             UMP_END_OF_TRACK => {
                 control_flags |= UMP_FLAG_END_OF_TRACK;
                 if reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
@@ -1378,7 +1412,29 @@ pub fn plan_ump_slice_ranges(
     target_time_ms: i64,
     min_seq: i64,
 ) -> Vec<i64> {
-    if min_seq <= 0 && target_time_ms <= 0 {
+    plan_ump_window_ranges(path, expected_itag, target_time_ms, min_seq, 0)
+}
+
+/// Plans zero-copy contiguous `[offset, length]` file byte ranges selecting a bounded window of
+/// segments from a multi-segment cached SABR `.ump` file:
+/// - Skips leading segments before `min_seq` (when `min_seq > 0`) or with
+///   `end_ms <= target_time_ms - 250` (when `min_seq <= 0 && target_time_ms > 0`).
+/// - When `max_window_ms > 0`, stops keeping further matching-itag segments once the kept window
+///   reaches `max_window_ms` (always keeping at least 1 segment), so ExoPlayer's `SampleQueue`
+///   never gulps 20+ MB from a single cached `.ump` file and starves the companion track.
+/// - Drops `UMP_END_OF_TRACK` whenever trailing segments were omitted so slicing an early window
+///   out of a tail file never triggers premature EOS.
+/// - Strips stale session control parts (`NEXT_REQUEST_POLICY`, `SABR_REDIRECT`,
+///   `STREAM_PROTECTION_STATUS`, `SABR_ERROR`, `SABR_CONTEXT_UPDATE`,
+///   `SABR_CONTEXT_SENDING_POLICY`, `RELOAD_PLAYER_RESPONSE`) right at range-planning time.
+pub fn plan_ump_window_ranges(
+    path: &str,
+    expected_itag: i32,
+    target_time_ms: i64,
+    min_seq: i64,
+    max_window_ms: i64,
+) -> Vec<i64> {
+    if min_seq <= 0 && target_time_ms <= 0 && max_window_ms <= 0 {
         return Vec::new();
     }
     let file = match File::open(path) {
@@ -1395,7 +1451,9 @@ pub fn plan_ump_slice_ranges(
     let mut skipped_header_ids: Vec<u32> = Vec::with_capacity(16);
     let mut ranges: Vec<(u64, u64)> = Vec::with_capacity(16);
     let mut skipped_segments = 0usize;
+    let mut skipped_trailing = 0usize;
     let mut kept_segments = 0usize;
+    let mut kept_duration_ms = 0i64;
     let mut pos = 0u64;
 
     loop {
@@ -1434,27 +1492,31 @@ pub fn plan_ump_slice_ranges(
                     None => return Vec::new(),
                 };
                 if !mh.is_init_seg && (expected_itag <= 0 || mh.itag == expected_itag) {
+                    let dur_ms = if mh.has_duration_ms && mh.duration_ms > 0 {
+                        mh.duration_ms
+                    } else if mh.tr_timescale > 0 && mh.tr_dur_ticks > 0 {
+                        ((mh.tr_dur_ticks as i128) * 1000 / (mh.tr_timescale as i128)) as i64
+                    } else {
+                        0
+                    };
+                    let mut is_trailing_skip = false;
                     let should_skip = if kept_segments > 0 {
-                        // Prefix-only skipping: once we keep a matching segment, never create a
-                        // mid-stream hole by dropping a later segment.
-                        false
+                        if max_window_ms > 0 && kept_duration_ms >= max_window_ms {
+                            is_trailing_skip = true;
+                            true
+                        } else {
+                            false
+                        }
                     } else if min_seq > 0 {
                         if mh.seq <= 0 {
                             return Vec::new();
                         }
                         mh.seq < min_seq
-                    } else {
+                    } else if target_time_ms > 0 {
                         let start_ms = if mh.has_start_ms {
                             mh.start_ms
                         } else if mh.tr_timescale > 0 {
                             ((mh.tr_start_ticks as i128) * 1000 / (mh.tr_timescale as i128)) as i64
-                        } else {
-                            0
-                        };
-                        let dur_ms = if mh.has_duration_ms && mh.duration_ms > 0 {
-                            mh.duration_ms
-                        } else if mh.tr_timescale > 0 && mh.tr_dur_ticks > 0 {
-                            ((mh.tr_dur_ticks as i128) * 1000 / (mh.tr_timescale as i128)) as i64
                         } else {
                             0
                         };
@@ -1464,17 +1526,23 @@ pub fn plan_ump_slice_ranges(
                         }
                         let end_ms = start_ms.saturating_add(dur_ms);
                         end_ms <= cutoff_ms
+                    } else {
+                        false
                     };
                     if should_skip {
                         if !skipped_header_ids.contains(&mh.header_id) {
                             skipped_header_ids.push(mh.header_id);
                         }
                         skipped_segments += 1;
+                        if is_trailing_skip {
+                            skipped_trailing += 1;
+                        }
                         false
                     } else {
                         // Unconditionally clear reused header_id (including proto3 default 0).
                         skipped_header_ids.retain(|&id| id != mh.header_id);
                         kept_segments += 1;
+                        kept_duration_ms = kept_duration_ms.saturating_add(dur_ms.max(1));
                         true
                     }
                 } else {
@@ -1506,6 +1574,27 @@ pub fn plan_ump_slice_ranges(
                     skipped_header_ids.retain(|&id| id != hdr_id);
                 }
                 !was_skipped
+            }
+            UMP_NEXT_REQUEST_POLICY
+            | UMP_SABR_REDIRECT
+            | UMP_STREAM_PROTECTION_STATUS
+            | UMP_SABR_ERROR
+            | UMP_SABR_CONTEXT_UPDATE
+            | UMP_SABR_CONTEXT_SENDING_POLICY
+            | UMP_RELOAD_PLAYER_RESPONSE => {
+                if part_size > 0 && reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
+                    return Vec::new();
+                }
+                pos = part_end;
+                false
+            }
+            UMP_END_OF_TRACK => {
+                if part_size > 0 && reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
+                    return Vec::new();
+                }
+                pos = part_end;
+                // Only preserve END_OF_TRACK when this slice includes the tail of the file!
+                skipped_trailing == 0
             }
             _ => {
                 if part_size > 0 && reader.seek(SeekFrom::Current(part_size as i64)).is_err() {
@@ -2013,6 +2102,105 @@ mod tests {
         assert!(tracker.audio.spans.is_empty());
         assert!(tracker.audio.sidx.is_empty());
         assert_eq!(tracker.audio.clen, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window_slicing_caps_multi_segment_chunks_strips_controls_and_guards_eot() {
+        let mut ump = Vec::new();
+        // Leading NEXT_REQUEST_POLICY (35) and STREAM_PROTECTION_STATUS (58, pending=2) -> must be stripped
+        write_ump_varint(&mut ump, UMP_NEXT_REQUEST_POLICY);
+        write_ump_varint(&mut ump, 4);
+        ump.extend_from_slice(&[0x08, 0x01, 0x20, 0x64]);
+        write_ump_varint(&mut ump, UMP_STREAM_PROTECTION_STATUS);
+        write_ump_varint(&mut ump, 2);
+        ump.extend_from_slice(&[0x08, 0x02]); // status = ATTESTATION_PENDING (2)
+
+        // FORMAT_INITIALIZATION_METADATA (42) -> must be preserved
+        let meta_start = ump.len();
+        write_ump_varint(&mut ump, 42);
+        write_ump_varint(&mut ump, 4);
+        ump.extend_from_slice(&[1, 2, 3, 4]);
+        let meta_end = ump.len();
+
+        // 6 segments (5s each = 30s total)
+        let mut seg_bounds = Vec::new();
+        for seq in 1u64..=6u64 {
+            let s_start = ump.len();
+            let mut mh = Vec::new();
+            mh.push((1 << 3) | 0);
+            write_proto_varint(&mut mh, seq);
+            mh.push((3 << 3) | 0);
+            write_proto_varint(&mut mh, 251);
+            mh.push((9 << 3) | 0);
+            write_proto_varint(&mut mh, seq);
+            mh.push((11 << 3) | 0);
+            write_proto_varint(&mut mh, (seq - 1) * 5_000);
+            mh.push((12 << 3) | 0);
+            write_proto_varint(&mut mh, 5_000);
+            write_ump_varint(&mut ump, UMP_MEDIA_HEADER);
+            write_ump_varint(&mut ump, mh.len() as u32);
+            ump.extend_from_slice(&mh);
+
+            let mut media = Vec::new();
+            write_ump_varint(&mut media, seq as u32);
+            media.extend_from_slice(&[0x55; 256]);
+            write_ump_varint(&mut ump, UMP_MEDIA);
+            write_ump_varint(&mut ump, media.len() as u32);
+            ump.extend_from_slice(&media);
+
+            let mut mend = Vec::new();
+            write_ump_varint(&mut mend, seq as u32);
+            write_ump_varint(&mut ump, UMP_MEDIA_END);
+            write_ump_varint(&mut ump, mend.len() as u32);
+            ump.extend_from_slice(&mend);
+            seg_bounds.push((s_start, ump.len()));
+        }
+
+        // Trailing END_OF_TRACK (62)
+        let eot_start = ump.len();
+        write_ump_varint(&mut ump, UMP_END_OF_TRACK);
+        write_ump_varint(&mut ump, 0);
+        let eot_end = ump.len();
+
+        let dir = std::env::temp_dir().join("tubetube_sabr_window_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let fpath = dir.join("song_251.ump");
+        std::fs::write(&fpath, &ump).unwrap();
+
+        // scan_ump_file accepts ATTESTATION_PENDING (2) and detects END_OF_TRACK
+        let meta = scan_ump_file(&fpath.to_string_lossy(), 251);
+        assert_eq!(meta[0], 6);
+        assert_eq!(meta[8] & UMP_FLAG_ERROR, 0);
+        assert_ne!(meta[8] & UMP_FLAG_END_OF_TRACK, 0);
+
+        // First 10s window (seq 1..2): keeps meta + seg 1..2, strips controls + seg 3..6 + END_OF_TRACK!
+        let w1 = plan_ump_window_ranges(&fpath.to_string_lossy(), 251, 0, 1, 10_000);
+        assert_eq!(w1, vec![meta_start as i64, (seg_bounds[1].1 - meta_start) as i64]);
+
+        // Tail 10s window (seq 5..6): keeps meta + seg 5..6 + END_OF_TRACK!
+        let w3 = plan_ump_window_ranges(&fpath.to_string_lossy(), 251, 20_000, 5, 10_000);
+        assert_eq!(
+            w3,
+            vec![
+                meta_start as i64,
+                (meta_end - meta_start) as i64,
+                seg_bounds[4].0 as i64,
+                (eot_end - seg_bounds[4].0) as i64,
+            ]
+        );
+        assert!(eot_start < eot_end);
+
+        // STREAM_PROTECTION_STATUS == ATTESTATION_REQUIRED (3) MUST flag UMP_FLAG_ERROR in scan_ump_file
+        let mut blocked = Vec::new();
+        write_ump_varint(&mut blocked, UMP_STREAM_PROTECTION_STATUS);
+        write_ump_varint(&mut blocked, 2);
+        blocked.extend_from_slice(&[0x08, 0x03]);
+        let p_blk = dir.join("att_req.ump");
+        std::fs::write(&p_blk, &blocked).unwrap();
+        let blk_meta = scan_ump_file(&p_blk.to_string_lossy(), 251);
+        assert_ne!(blk_meta[8] & UMP_FLAG_ERROR, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

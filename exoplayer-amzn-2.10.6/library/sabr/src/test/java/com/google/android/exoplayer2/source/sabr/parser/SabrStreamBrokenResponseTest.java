@@ -1,6 +1,8 @@
 package com.google.android.exoplayer2.source.sabr.parser;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -16,10 +18,17 @@ import com.google.android.exoplayer2.source.sabr.parser.ump.UMPPart;
 import com.google.android.exoplayer2.source.sabr.parser.ump.UMPPartId;
 import com.google.android.exoplayer2.source.sabr.protos.misc.FormatId;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.FormatInitializationMetadata;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.MediaHeader;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.NextRequestPolicy;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.ReloadPlayerResponse;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.SabrRedirect;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.StreamProtectionStatus;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.StreamProtectionStatus.Status;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.StreamerContext.ClientInfo;
 import com.google.android.exoplayer2.testutil.FakeExtractorInput;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -133,6 +142,62 @@ public class SabrStreamBrokenResponseTest {
         error.setResponse(null, null, -1, -1);
 
         assertEquals("Unknown part encountered: id=120, size=3, position=5, after parts 120:3", error.getMessage());
+    }
+
+    /**
+     * Regression test for cached SABR UMP replay: skipping session control parts (NEXT_REQUEST_POLICY,
+     * SABR_REDIRECT, STREAM_PROTECTION_STATUS, RELOAD_PLAYER_RESPONSE) MUST consume their payloads via
+     * part.skip() so subsequent MEDIA_HEADER / MEDIA / MEDIA_END / END_OF_TRACK parts stay perfectly
+     * aligned without throwing UnknownPartError or leaking stale ATTESTATION_PENDING / backoff state.
+     */
+    @Test
+    public void replayingCachedUmpSkipsControlPayloadsCleanlyAndExtractsMediaAndEot() throws Exception {
+        byte[] mediaBytes = "HELLO_CACHED_MUSIC_SEGMENT".getBytes(StandardCharsets.US_ASCII);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        part(out, UMPPartId.STREAM_PROTECTION_STATUS,
+                StreamProtectionStatus.newBuilder().setStatus(Status.ATTESTATION_PENDING).build().toByteArray());
+        part(out, UMPPartId.SABR_REDIRECT,
+                SabrRedirect.newBuilder().setRedirectUrl("https://rr9.googlevideo.com/videoplayback").build().toByteArray());
+        part(out, UMPPartId.NEXT_REQUEST_POLICY,
+                NextRequestPolicy.newBuilder().setBackoffTimeMs(60_000).build().toByteArray());
+        part(out, UMPPartId.RELOAD_PLAYER_RESPONSE,
+                ReloadPlayerResponse.getDefaultInstance().toByteArray());
+        part(out, UMPPartId.FORMAT_INITIALIZATION_METADATA, formatMetadata());
+        part(out, UMPPartId.MEDIA_HEADER, MediaHeader.newBuilder()
+                .setHeaderId(1)
+                .setVideoId("test")
+                .setItag(ITAG)
+                .setFormatId(FormatId.newBuilder().setItag(ITAG).build())
+                .setSequenceNumber(1)
+                .setStartMs(0)
+                .setDurationMs(5_000)
+                .build().toByteArray());
+        ByteArrayOutputStream mediaPart = new ByteArrayOutputStream();
+        mediaPart.write(1); // headerId varint = 1
+        mediaPart.write(mediaBytes);
+        part(out, UMPPartId.MEDIA, mediaPart.toByteArray());
+        part(out, UMPPartId.MEDIA_END, new byte[] {1});
+        part(out, UMPPartId.END_OF_TRACK, new byte[0]);
+
+        SabrStream sabrStream = newStream();
+        String originalUrl = sabrStream.getUrl();
+        sabrStream.setReplayingCache(true);
+
+        SabrExtractorInput input = new SabrExtractorInput(sabrStream);
+        input.init(new FakeExtractorInput.Builder().setData(out.toByteArray()).build());
+        ByteArrayOutputStream extracted = new ByteArrayOutputStream();
+        byte[] buffer = new byte[16];
+        int n;
+        while ((n = input.read(buffer, 0, buffer.length)) != C.RESULT_END_OF_INPUT) {
+            extracted.write(buffer, 0, n);
+        }
+
+        assertArrayEquals(mediaBytes, extracted.toByteArray());
+        assertNull(sabrStream.getUnthrownError());
+        assertEquals(0, sabrStream.getBackoffTimeMs());
+        assertEquals(originalUrl, sabrStream.getUrl());
+        assertTrue(sabrStream.isEndOfTrackReached());
+        assertEquals(5_000L, sabrStream.getSegmentStartTimeMs(ITAG));
     }
 
     private static BrokenResponseError readFailure(byte[] response) throws Exception {

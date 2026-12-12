@@ -429,6 +429,9 @@ public final class SabrExtractorInput implements ExtractorInput {
      * the waiting period the server asked for.
      */
     private void maybeThrowBackoffRequested() {
+        if (sabrStream.isReplayingCache()) {
+            return;
+        }
         int backoffMs = sabrStream.getBackoffTimeMs();
 
         if (backoffMs > MIN_SWALLOW_BACKOFF_MS) {
@@ -446,7 +449,7 @@ public final class SabrExtractorInput implements ExtractorInput {
      * segment, isn't one: it's ended before it ends.
      */
     private void maybeThrowAttestationPending() {
-        if (isResponseEnded || sabrStream.isInitRequest()) {
+        if (isResponseEnded || sabrStream.isInitRequest() || sabrStream.isReplayingCache()) {
             return;
         }
 

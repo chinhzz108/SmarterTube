@@ -2891,6 +2891,39 @@ pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_Tub
     res.unwrap_or(std::ptr::null_mut())
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_liskovsoft_smartyoutubetv2_mobile_nativecore_TubeTubeRustBridge_nativePlanUmpWindowRanges(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+    expected_itag: jint,
+    target_time_ms: jlong,
+    min_seq: jlong,
+    max_window_ms: jlong,
+) -> jlongArray {
+    if path.is_null() {
+        return std::ptr::null_mut();
+    }
+    let res = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let p: String = match env.get_string(&path) {
+            Ok(s) => s.into(),
+            Err(_) => {
+                clear_pending_exception(&mut env);
+                return std::ptr::null_mut();
+            }
+        };
+        let ranges = stream_cache::plan_ump_window_ranges(
+            &p,
+            expected_itag,
+            target_time_ms,
+            min_seq,
+            max_window_ms,
+        );
+        to_jlong_array(&mut env, &ranges)
+    }));
+    res.unwrap_or(std::ptr::null_mut())
+}
+
 fn clear_pending_exception(env: &mut JNIEnv) {
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_clear();

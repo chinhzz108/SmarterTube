@@ -84,6 +84,7 @@ public class SabrStream {
             UMPPartId.SABR_CONTEXT_UPDATE,
             UMPPartId.SABR_CONTEXT_SENDING_POLICY,
             UMPPartId.RELOAD_PLAYER_RESPONSE,
+            UMPPartId.END_OF_TRACK,
             //UMPPartId.SNACKBAR_MESSAGE // ???
     };
     private final int[] IGNORED_PARTS = {
@@ -119,6 +120,8 @@ public class SabrStream {
      * with older prefetch-time control signals.
      */
     private volatile boolean replayingCache;
+    /** True once the server explicitly signaled END_OF_TRACK (part 62) on a non-live VOD stream. */
+    private volatile boolean endOfTrackReached;
     @Nullable private volatile IOException responseError;
     @Nullable private static volatile BackoffListener backoffListener;
     @Nullable private static volatile ProtectionStatusListener protectionStatusListener;
@@ -328,6 +331,7 @@ public class SabrStream {
 
     public void reset() {
         noNewSegmentsTracker.reset();
+        endOfTrackReached = false;
     }
 
     /**
@@ -362,6 +366,7 @@ public class SabrStream {
     }
 
     public void reset(int iTag) {
+        endOfTrackReached = false;
         processor.reset(iTag);
     }
 
@@ -414,6 +419,14 @@ public class SabrStream {
         return replayingCache;
     }
 
+    public boolean isEndOfTrackReached() {
+        return endOfTrackReached;
+    }
+
+    public void clearEndOfTrackReached() {
+        endOfTrackReached = false;
+    }
+
     public int getBackoffTimeMs() {
         return processor.getBackoffTimeMs();
     }
@@ -454,34 +467,60 @@ public class SabrStream {
             case UMPPartId.MEDIA_END:
                 return processMediaEnd(part);
             case UMPPartId.STREAM_PROTECTION_STATUS:
+                if (replayingCache) {
+                    part.skip();
+                    return null;
+                }
                 return processStreamProtectionStatus(part);
             case UMPPartId.SABR_REDIRECT:
-                if (!replayingCache) {
+                if (replayingCache) {
+                    part.skip();
+                } else {
                     processSabrRedirect(part);
                 }
                 return null;
             case UMPPartId.FORMAT_INITIALIZATION_METADATA:
                 return processFormatInitializationMetadata(part);
             case UMPPartId.NEXT_REQUEST_POLICY:
-                if (!replayingCache) {
+                if (replayingCache) {
+                    part.skip();
+                } else {
                     processNextRequestPolicy(part);
                 }
                 return null;
             case UMPPartId.SABR_ERROR:
+                if (replayingCache) {
+                    part.skip();
+                    return null;
+                }
                 processSabrError(part);
                 return null;
             case UMPPartId.SABR_CONTEXT_UPDATE:
-                if (!replayingCache) {
+                if (replayingCache) {
+                    part.skip();
+                } else {
                     processSabrContextUpdate(part);
                 }
                 return null;
             case UMPPartId.SABR_CONTEXT_SENDING_POLICY:
-                if (!replayingCache) {
+                if (replayingCache) {
+                    part.skip();
+                } else {
                     processSabrContextSendingPolicy(part);
                 }
                 return null;
             case UMPPartId.RELOAD_PLAYER_RESPONSE:
+                if (replayingCache) {
+                    part.skip();
+                    return null;
+                }
                 return processReloadPlayerResponse(part);
+            case UMPPartId.END_OF_TRACK:
+                part.skip();
+                if (!processor.isLive()) {
+                    endOfTrackReached = true;
+                }
+                return null;
             case UMPPartId.LIVE_METADATA:
             case UMPPartId.SABR_SEEK:
                 return null; // parts of their own (see parseMultiPart)

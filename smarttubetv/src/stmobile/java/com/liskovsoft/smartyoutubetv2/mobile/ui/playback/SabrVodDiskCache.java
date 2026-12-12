@@ -66,13 +66,15 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
     private static final String TAG = "TubeTubeDiskBuf";
     private static final String SABR_DIR_NAME = "tubetube_sabr_buf";
     private static final int SCRATCH_BYTES = 64 * 1024;
-    private static final long MAX_SINGLE_UMP_BYTES = 24L * 1024L * 1024L;
+    private static final long MAX_SINGLE_UMP_BYTES = 16L * 1024L * 1024L;
+    private static final long MAX_REPLAY_WINDOW_MS = 20_000L;
     private static final int MAX_CONSECUTIVE_ERRORS = 3;
+    private static final int MAX_CACHE_FAILURES_PER_VIDEO = 2;
     private static final long RETAIN_BEHIND_PLAYHEAD_MS = 60_000L;
     private static final long SEEK_QUIET_WINDOW_MS = 1_500L;
     private static final long AUDIO_LEAD_TARGET_MS = 15_000L;
-    private static final long MAX_ACCEPTABLE_BACKOFF_MS = 4_000L;
-    private static final long POLITE_PREFETCH_PAUSE_MS = 350L;
+    private static final long MAX_ACCEPTABLE_BACKOFF_MS = 3_000L;
+    private static final long POLITE_PREFETCH_PAUSE_MS = 450L;
     private static final long RAM_YIELD_SLEEP_MS = 400L;
     private static final MediaType PROTOBUF_MEDIA_TYPE = MediaType.parse("application/x-protobuf");
 
@@ -113,6 +115,8 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
 
     private static volatile String sActiveVideoId = "";
     private static volatile boolean sSabrVodActive;
+    private static volatile boolean sCacheDisabledForGen;
+    private static volatile int sCacheFailureCount;
     private static volatile long sOpenedElapsedMs;
     private static volatile long sSeekQuietUntilElapsedMs;
     private static volatile long sTotalCacheHitBytes;
@@ -216,21 +220,14 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             resetAndWipe("sabr_empty_id");
             return;
         }
-        if (videoId.equals(sActiveVideoId) && sSabrVodActive) {
-            // Same-video SABR reopen (e.g. reload after error/token refresh): cancel in-flight
-            // prefetch and clear the stale SabrManifest so worker waits for fresh session/headers.
-            cancelImmediate("sabr_reopen");
-            synchronized (sLock) {
-                sManifest = null;
-                sDataSourceFactory = null;
-            }
-            sOpenedElapsedMs = SystemClock.elapsedRealtime();
-            scheduleKick(500L);
-            return;
-        }
-        cancelImmediate("sabr_video_switch");
+        // Always reset & wipe on reopen (including same-video reloadVideo() after a stall/error)
+        // so stale or problematic cached .ump files never survive across playback reloads!
+        boolean sameVideoReload = videoId.equals(sActiveVideoId) && sSabrVodActive;
+        cancelImmediate(sameVideoReload ? "sabr_reopen_wipe" : "sabr_video_switch");
         sActiveVideoId = videoId;
         sSabrVodActive = true;
+        sCacheDisabledForGen = false;
+        sCacheFailureCount = 0;
         sOpenedElapsedMs = SystemClock.elapsedRealtime();
         sTotalCacheHitBytes = 0L;
         sTotalCacheHits = 0;
@@ -244,13 +241,16 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             sLastLoggedBytes = 0L;
         }
         sCleanExec.execute(SabrVodDiskCache::wipeDirectorySafe);
-        Log.i(TAG, "SABR VOD opened videoId=" + videoId + " gen=" + gen + " -> Flash disk ring active");
+        Log.i(TAG, "SABR VOD opened videoId=" + videoId + " gen=" + gen
+                + (sameVideoReload ? " (reopen wiped)" : " -> Flash disk ring active"));
     }
 
     static void resetAndWipe(String reason) {
         cancelImmediate(reason);
         boolean wasActive = sSabrVodActive || !sActiveVideoId.isEmpty();
         sSabrVodActive = false;
+        sCacheDisabledForGen = false;
+        sCacheFailureCount = 0;
         sActiveVideoId = "";
         sGeneration.incrementAndGet();
         synchronized (sLock) {
@@ -377,7 +377,8 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             boolean isSeek,
             int sessionId,
             DataSource upstream) {
-        if (!sSabrVodActive || videoId == null || !videoId.equals(sActiveVideoId) || itag <= 0) {
+        if (!sSabrVodActive || sCacheDisabledForGen || videoId == null
+                || !videoId.equals(sActiveVideoId) || itag <= 0) {
             return null;
         }
         if (trackType != C.TRACK_TYPE_VIDEO && trackType != C.TRACK_TYPE_AUDIO) {
@@ -431,18 +432,26 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             //    skip leading segments < wantedSeq so SampleQueue never replays stale earlier audio/video;
             //    if slicing cannot safely isolate wantedSeq, fall back to network rather than replaying!
             // 2. On seeks landing >4.5s inside a multi-segment chunk, skip obsolete leading segments.
+            // 3. On long multi-segment chunks (>25s remaining), cap each ContainerMediaChunk read to a
+            //    tidy ~20s window so ExoPlayer never gulps 16 MB in one shot and starves the other track.
             long[] seekRanges = null;
-            if (!isSeek && wantedSeq > 0 && hit.firstSeq > 0 && wantedSeq > hit.firstSeq) {
-                long[] planned = TubeTubeRustBridge.planUmpSliceRanges(
-                        hit.file.getAbsolutePath(), itag, targetTimeMs, wantedSeq);
+            long remainingMs = hit.endMs - Math.max(hit.startMs, Math.max(0L, targetTimeMs));
+            boolean needsSeqLeadSkip = !isSeek && wantedSeq > 0 && hit.firstSeq > 0 && wantedSeq > hit.firstSeq;
+            boolean needsSeekLeadSkip = isSeek && targetTimeMs > hit.startMs + 4_500L;
+            boolean needsWindowCap = remainingMs > (MAX_REPLAY_WINDOW_MS + 5_000L);
+            if (needsSeqLeadSkip) {
+                long[] planned = TubeTubeRustBridge.planUmpWindowRanges(
+                        hit.file.getAbsolutePath(), itag, targetTimeMs, wantedSeq, MAX_REPLAY_WINDOW_MS);
                 if (planned != null && planned.length >= 2 && (planned.length & 1) == 0) {
                     seekRanges = planned;
                 } else {
                     return null;
                 }
-            } else if (isSeek && targetTimeMs > hit.startMs + 4_500L) {
-                long[] planned = TubeTubeRustBridge.planUmpSliceRanges(
-                        hit.file.getAbsolutePath(), itag, targetTimeMs, 0L);
+            } else if (needsSeekLeadSkip || needsWindowCap) {
+                long minSeq = (!isSeek && wantedSeq > 0) ? wantedSeq : 0L;
+                long sliceTargetMs = isSeek ? targetTimeMs : 0L;
+                long[] planned = TubeTubeRustBridge.planUmpWindowRanges(
+                        hit.file.getAbsolutePath(), itag, sliceTargetMs, minSeq, MAX_REPLAY_WINDOW_MS);
                 if (planned != null && planned.length >= 2 && (planned.length & 1) == 0) {
                     seekRanges = planned;
                 }
@@ -468,6 +477,73 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             cancelImmediate("sabr_seek_miss:" + (targetTimeMs / 1000L) + "s");
         }
         return null;
+    }
+
+    @Override
+    public void onCachedChunkFailed(
+            String videoId,
+            int trackType,
+            int itag,
+            @Nullable String xtags,
+            long targetTimeMs,
+            int wantedSeq,
+            String reason) {
+        if (videoId == null || !videoId.equals(sActiveVideoId)) {
+            return;
+        }
+        if (trackType != C.TRACK_TYPE_VIDEO && trackType != C.TRACK_TYPE_AUDIO) {
+            return;
+        }
+        final String safeXtags = xtags != null ? xtags : "";
+        List<File> toDelete = new ArrayList<>(2);
+        boolean disableForGen = false;
+        synchronized (sLock) {
+            TrackCache tc = trackType == C.TRACK_TYPE_VIDEO ? sVideo : sAudio;
+            Iterator<CachedChunk> it = tc.chunks.iterator();
+            while (it.hasNext()) {
+                CachedChunk c = it.next();
+                if (c.itag != itag || !c.xtags.equals(safeXtags)) {
+                    continue;
+                }
+                boolean seqMatch = wantedSeq > 0 && wantedSeq >= c.firstSeq && wantedSeq <= c.lastSeq;
+                boolean timeMatch = targetTimeMs >= 0L
+                        && targetTimeMs >= c.startMs - 1_000L && targetTimeMs <= c.endMs + 1_000L;
+                if (seqMatch || timeMatch) {
+                    it.remove();
+                    sTotalDiskBytes = Math.max(0L, sTotalDiskBytes - c.sizeBytes);
+                    toDelete.add(c.file);
+                }
+            }
+            sCacheFailureCount++;
+            if (sCacheFailureCount >= MAX_CACHE_FAILURES_PER_VIDEO) {
+                sCacheDisabledForGen = true;
+                disableForGen = true;
+                for (CachedChunk c : sVideo.chunks) {
+                    toDelete.add(c.file);
+                }
+                for (CachedChunk c : sAudio.chunks) {
+                    toDelete.add(c.file);
+                }
+                sVideo.chunks.clear();
+                sAudio.chunks.clear();
+                sTotalDiskBytes = 0L;
+            }
+        }
+        if (disableForGen) {
+            cancelImmediate("sabr_cache_circuit_breaker:" + reason);
+        }
+        if (!toDelete.isEmpty()) {
+            final List<File> del = toDelete;
+            sCleanExec.execute(() -> {
+                for (File f : del) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            });
+        }
+        Log.w(TAG, "Evicted failed SABR cache chunk(s)=" + toDelete.size()
+                + " track=" + trackType + " reason=" + reason
+                + (disableForGen ? " (circuit breaker tripped -> live SABR)" : ""));
     }
 
     @Override
@@ -498,6 +574,7 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
 
         List<File> filesToDelete = null;
         boolean qualitySwitched = false;
+        boolean needPrefetchKick;
 
         synchronized (sLock) {
             sManifest = manifest;
@@ -529,13 +606,19 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             long segStart = lastSegStartMs;
             long segDur = lastSegDurMs > 0L ? lastSegDurMs : 5_000L;
 
-            boolean seekedOutsideCache = tc.exoLastEndMs > 0L && Math.abs(nextStartMs - tc.exoLastEndMs) > 25_000L;
             tc.exoLastEndMs = nextStartMs;
             tc.exoLastSeq = segSeq;
 
-            // Advance prefetch cursor if ExoPlayer moved past it (or seeked into an uncached region).
             long contigEnd = computeContiguousEndMsLocked(tc, nextStartMs);
-            if (tc.prefetchCursorEndMs < nextStartMs || seekedOutsideCache || contigEnd <= nextStartMs) {
+            boolean reachedTrackEnd = tc.reachedEof
+                    && (contigEnd >= tc.prefetchCursorEndMs - 1_500L
+                        || nextStartMs >= tc.prefetchCursorEndMs - 1_500L);
+            boolean uncachedAhead = contigEnd <= nextStartMs && !reachedTrackEnd;
+
+            // Advance prefetch cursor ONLY when ExoPlayer moved past the cached horizon or seeked
+            // into an uncached region — NEVER reset reachedEof when playing smoothly through a
+            // fully buffered short video on Flash!
+            if (!reachedTrackEnd && (tc.prefetchCursorEndMs < nextStartMs || uncachedAhead)) {
                 CachedChunk tailChunk = findChunkEndingAtLocked(tc, contigEnd);
                 if (tailChunk != null && contigEnd > nextStartMs) {
                     tc.prefetchCursorEndMs = tailChunk.endMs;
@@ -548,8 +631,11 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                     tc.prefetchCursorSegStartMs = segStart;
                     tc.prefetchCursorSegDurMs = segDur;
                 }
-                tc.reachedEof = false;
+                if (manifest.durationMs <= 0L || tc.prefetchCursorEndMs < manifest.durationMs - 1_500L) {
+                    tc.reachedEof = false;
+                }
             }
+            needPrefetchKick = !sCacheDisabledForGen && (!sVideo.reachedEof || !sAudio.reachedEof);
         }
 
         if (filesToDelete != null && !filesToDelete.isEmpty()) {
@@ -564,8 +650,10 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
         }
         if (qualitySwitched) {
             cancelImmediate("sabr_quality_switch");
-            scheduleKick(600L);
-        } else {
+            if (needPrefetchKick) {
+                scheduleKick(600L);
+            }
+        } else if (needPrefetchKick) {
             scheduleKick(250L);
         }
     }
@@ -582,7 +670,7 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
     }
 
     private static void scheduleKick(long delayMs) {
-        if (!sSabrVodActive || !SingleVideoDiskCache.isForegroundPrefetchAllowed()) {
+        if (!sSabrVodActive || sCacheDisabledForGen || !SingleVideoDiskCache.isForegroundPrefetchAllowed()) {
             return;
         }
         if (delayMs <= 0L) {
@@ -595,7 +683,7 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
     }
 
     private static void maybeStartWorker() {
-        if (!sSabrVodActive || !SingleVideoDiskCache.isForegroundPrefetchAllowed() || sAppContext == null) {
+        if (!sSabrVodActive || sCacheDisabledForGen || !SingleVideoDiskCache.isForegroundPrefetchAllowed() || sAppContext == null) {
             return;
         }
         if (!sWorkerRunning.compareAndSet(false, true)) {

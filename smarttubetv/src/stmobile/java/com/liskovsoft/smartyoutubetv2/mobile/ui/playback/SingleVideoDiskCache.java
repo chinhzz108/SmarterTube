@@ -113,6 +113,7 @@ public final class SingleVideoDiskCache {
     private static volatile String sActiveVideoId = "";
     private static volatile boolean sDiskCacheActiveForSource;
     private static volatile boolean sCurrentSourceLive;
+    private static volatile boolean sFullyCachedOnFlash;
     private static volatile boolean sForegroundVisible;
     private static volatile boolean sBackgroundAudioOnly;
     private static volatile long sVideoOpenedElapsedMs;
@@ -237,6 +238,7 @@ public final class SingleVideoDiskCache {
             }
         }
         if (matched) {
+            sFullyCachedOnFlash = false;
             TubeTubeRustBridge.streamCacheRemoveSpan(
                     gen, isAudio, itag, span.position, span.position + span.length);
         }
@@ -362,6 +364,7 @@ public final class SingleVideoDiskCache {
         SabrVodDiskCache.resetAndWipe("player_destroyed");
         cancelPrefetchImmediate("player_destroyed");
         sDiskCacheActiveForSource = false;
+        sFullyCachedOnFlash = false;
         sActiveVideoId = "";
         sGeneration.set(TubeTubeRustBridge.streamCacheClear());
         synchronized (sTrackLock) {
@@ -439,6 +442,7 @@ public final class SingleVideoDiskCache {
         sActiveVideoId = videoId;
         sCurrentSourceLive = false;
         sDiskCacheActiveForSource = true;
+        sFullyCachedOnFlash = false;
         sVideoOpenedElapsedMs = SystemClock.elapsedRealtime();
         sLastLoggedMilestoneBytes = 0L;
         sTotalCacheHitBytes = 0L;
@@ -461,6 +465,7 @@ public final class SingleVideoDiskCache {
         // Clear DASH SimpleCache cleanly whenever playing a SABR source.
         cancelPrefetchImmediate("switched_to_sabr");
         sDiskCacheActiveForSource = false;
+        sFullyCachedOnFlash = false;
         sCurrentSourceLive = isLive;
         sActiveVideoId = videoId;
         sLastLoggedMilestoneBytes = 0L;
@@ -481,6 +486,7 @@ public final class SingleVideoDiskCache {
         SabrVodDiskCache.resetAndWipe("non_sabr:" + sourceTag);
         cancelPrefetchImmediate("non_dash:" + sourceTag);
         sDiskCacheActiveForSource = false;
+        sFullyCachedOnFlash = false;
         sCurrentSourceLive = "dash_live".equals(sourceTag) || "hls".equals(sourceTag);
         sActiveVideoId = videoId != null ? videoId : "";
         sLastLoggedMilestoneBytes = 0L;
@@ -501,6 +507,7 @@ public final class SingleVideoDiskCache {
         // Keep cached spans only if background audio-only isn't tearing down the app;
         // on full player release, ExoPlayer itself is gone so wipe disk cache to 0 B.
         sDiskCacheActiveForSource = false;
+        sFullyCachedOnFlash = false;
         sActiveVideoId = "";
         sGeneration.set(TubeTubeRustBridge.streamCacheClear());
         synchronized (sTrackLock) {
@@ -692,7 +699,6 @@ public final class SingleVideoDiskCache {
         private final String mBoundVideoId;
         private final long mBoundGen;
         private final CacheKeyFactory mBoundKeyFactory;
-        private final List<TransferListener> mListeners = new ArrayList<>(2);
         private CacheDataSource mCacheDataSource;
         private volatile DataSource mActiveDelegate;
 
@@ -719,11 +725,9 @@ public final class SingleVideoDiskCache {
         @Override
         public void addTransferListener(TransferListener transferListener) {
             if (transferListener != null) {
-                mListeners.add(transferListener);
+                // Attach only to the network upstream (NOT mCacheDataSource, which would both
+                // double-register on mUpstream and feed 500 MB/s FileDataSource reads into BW stats).
                 mUpstream.addTransferListener(transferListener);
-                if (mCacheDataSource != null) {
-                    mCacheDataSource.addTransferListener(transferListener);
-                }
             }
         }
 
@@ -749,9 +753,6 @@ public final class SingleVideoDiskCache {
                         },
                         mBoundKeyFactory);
                 mCacheDataSource = factory.createDataSource();
-                for (TransferListener l : mListeners) {
-                    mCacheDataSource.addTransferListener(l);
-                }
             }
             return mCacheDataSource;
         }
@@ -876,8 +877,10 @@ public final class SingleVideoDiskCache {
                             Log.i(TAG, "Rust parsed MP4 sidx table: itag=" + mOpenItag + " entries=" + entries);
                         }
                     }
-                    // Kick prefetcher after ExoPlayer completes a read (also satisfies byte-based warmup).
-                    schedulePrefetchKick(0L);
+                    // Kick prefetcher after ExoPlayer completes a read (unless entire video is already on Flash).
+                    if (!sFullyCachedOnFlash) {
+                        schedulePrefetchKick(0L);
+                    }
                 }
                 resetTracking();
                 mActiveDelegate = null;
@@ -957,6 +960,7 @@ public final class SingleVideoDiskCache {
             }
         }
         if (evictedKey != null) {
+            sFullyCachedOnFlash = false;
             if (evictedItag > 0) {
                 // Wipe old track spans in Rust immediately (essential when xtags changed on the
                 // same itag, e.g. English -> Vietnamese dubbed audio, where Rust itag != itag won't fire).
@@ -1134,6 +1138,10 @@ public final class SingleVideoDiskCache {
 
             if (plan == null) {
                 // Reached target disk budget or 100% end of video cleanly!
+                if (videoClen > 0L && videoContigEnd >= videoClen
+                        && (audioClen <= 0L || audioContigEnd >= audioClen)) {
+                    sFullyCachedOnFlash = true;
+                }
                 long totalMb = stats[1] / SingleVideoDiskCachePolicy.MB;
                 if (totalMb > 0 && stats[1] != sLastLoggedMilestoneBytes) {
                     sLastLoggedMilestoneBytes = stats[1];

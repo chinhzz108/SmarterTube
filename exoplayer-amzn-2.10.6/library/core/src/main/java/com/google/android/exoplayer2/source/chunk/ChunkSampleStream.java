@@ -610,8 +610,16 @@ public class ChunkSampleStream<T extends ChunkSource> implements SampleStream, S
   public long getNextLoadPositionUs() {
     if (isPendingReset()) {
       return pendingResetPositionUs;
+    } else if (loadingFinished) {
+      return C.TIME_END_OF_SOURCE;
     } else {
-      return loadingFinished ? C.TIME_END_OF_SOURCE : getLastMediaChunk().endTimeUs;
+      BaseMediaChunk lastMediaChunk = getLastMediaChunk();
+      long nextLoadPositionUs = lastMediaChunk.endTimeUs;
+      if (lastMediaChunk.isLoadCompleted()) {
+        nextLoadPositionUs =
+            Math.max(nextLoadPositionUs, primarySampleQueue.getLargestQueuedTimestampUs());
+      }
+      return nextLoadPositionUs;
     }
   }
 

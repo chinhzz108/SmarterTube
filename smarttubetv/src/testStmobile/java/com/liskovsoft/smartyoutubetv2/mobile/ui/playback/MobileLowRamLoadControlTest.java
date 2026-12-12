@@ -63,13 +63,31 @@ public class MobileLowRamLoadControlTest {
         assertFalse(loadControl.shouldContinueLoading(C.msToUs(12_000L), 1.0f));
         assertTrue(MobileLowRamLoadControl.hasHealthyRamBufferForPrefetch());
 
-        // Hard 2x OOM safety cap: if allocator reaches 48 MB, refuse to allocate more even if runway is low.
+        // At 48 MB allocated (2x target): above critical 4s runway (e.g. 5s) refuses more to cap RAM,
+        // while below critical 4s runway (e.g. 0s-2s) STILL loads up to the 72 MB emergency ceiling so
+        // a large back-buffer or companion track can NEVER deadlock a starving track!
         List<Allocation> extra = allocateBytes(allocator, 16 * 1024 * 1024);
         assertTrue(allocator.getTotalBytesAllocated() >= 48 * 1024 * 1024);
-        assertFalse(loadControl.shouldContinueLoading(C.msToUs(2_000L), 1.0f));
+        assertFalse(loadControl.shouldContinueLoading(C.msToUs(5_000L), 1.0f));
+        assertTrue(loadControl.shouldContinueLoading(C.msToUs(2_000L), 1.0f));
+        assertTrue(loadControl.shouldContinueLoading(0L, 1.0f));
+
+        // Never declare playback ready at 0ms forward buffer even when allocator >= targetBufferSize
+        // (eliminates STATE_BUFFERING <-> STATE_READY frame-by-frame stutter).
+        assertFalse(loadControl.shouldStartPlayback(0L, 1.0f, false));
+        assertFalse(loadControl.shouldStartPlayback(0L, 1.0f, true));
+        assertFalse(loadControl.shouldStartPlayback(C.msToUs(200L), 1.0f, true));
+
+        // Hard 72 MB OOM emergency ceiling stops even critical loading.
+        List<Allocation> emergency = allocateBytes(allocator, 24 * 1024 * 1024);
+        assertTrue(allocator.getTotalBytesAllocated() >= 72 * 1024 * 1024);
+        assertFalse(loadControl.shouldContinueLoading(0L, 1.0f));
+        assertFalse(loadControl.shouldStartPlayback(0L, 1.0f, true));
+        assertTrue(loadControl.shouldStartPlayback(C.msToUs(100L), 1.0f, true));
 
         allocator.release(held.toArray(new Allocation[0]));
         allocator.release(extra.toArray(new Allocation[0]));
+        allocator.release(emergency.toArray(new Allocation[0]));
         loadControl.onReleased();
         assertEquals(0L, MobileLowRamLoadControl.getLastRamBufferedMs());
     }

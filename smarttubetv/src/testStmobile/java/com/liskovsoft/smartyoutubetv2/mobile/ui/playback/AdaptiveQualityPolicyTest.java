@@ -237,4 +237,30 @@ public class AdaptiveQualityPolicyTest {
         AdaptiveQualityPolicy.Decision cap4k = policy.decideInitialTier(0L, tiers, 0, true, false, 40_000);
         assertTrue(AdaptiveQualityPolicy.shouldApplyInitialSwitch(tiers.get(0), cap4k, true, 5_000L));
     }
+
+    @Test
+    public void fullyBufferedShortMusicVideoNeverWipesFlashCacheOrUnitSwitchCliffs() {
+        List<AdaptiveQualityPolicy.Tier> tiers = sampleTiers();
+        AdaptiveQualityPolicy policy = new AdaptiveQualityPolicy();
+        policy.seedThroughputKbps(20_000); // fast Wi-Fi
+
+        // 3-minute music video (180s) currently at 720p (index 3) with 100% buffered on Flash (160s ahead)!
+        // Rule C MUST NOT fire STEP_UP to 1080p mid-song (which flushes ExoPlayer & wipes 100% Flash cache!).
+        AdaptiveQualityPolicy.Decision noUp = policy.evaluate(
+                30_000L, tiers, 3, 20_000L, 180_000L, 16_000L, 160_000L,
+                true, true, false, 1.0f, true, false, 50_000, false);
+        assertEquals(AdaptiveQualityPolicy.Action.KEEP, noUp.action);
+
+        // Brief 1-2s buffering blip where RAM dips to 2s while 158s remain on Flash:
+        // Must NOT trigger Rule B low_buf cliff or immediate Rule A step-down!
+        AdaptiveQualityPolicy.Decision blip1 = policy.evaluate(
+                31_000L, tiers, 1, 21_000L, 180_000L, 2_000L, 159_000L,
+                true, false, true, 1.0f, true, false, 50_000, false);
+        assertEquals(AdaptiveQualityPolicy.Action.KEEP, blip1.action);
+
+        AdaptiveQualityPolicy.Decision blip2 = policy.evaluate(
+                33_000L, tiers, 1, 21_000L, 180_000L, 2_000L, 159_000L,
+                true, false, true, 1.0f, true, false, 50_000, false);
+        assertEquals(AdaptiveQualityPolicy.Action.KEEP, blip2.action);
+    }
 }

@@ -191,6 +191,15 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
      * a failed load is that chunk's
      */
     private int chunkSessionId;
+    // VOD chunk progress & Flash-cache failure circuit-breaker state
+    private boolean lastMediaUsedVodCache;
+    private int lastMediaItag = -1;
+    private String lastMediaXtags = "";
+    private long lastMediaTargetTimeMs = -1L;
+    private int lastMediaWantedSeq = -1;
+    private long lastMediaBeforeStartMs = -1L;
+    private int lastMediaBeforeSeq = -1;
+    private int vodEofZeroProgressCount;
 
     /**
      * @param manifestLoaderErrorThrower Throws errors affecting loading of manifests.
@@ -475,6 +484,25 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             return;
         }
 
+        // Also honor explicit server END_OF_TRACK (UMP part 62) or repeated empty near-EOF VOD
+        // responses when audio/video track duration ends 1-15s short of manifest duration (common
+        // on music videos), preventing an infinite empty-POST / PoTokenError reload loop at 100% buffer.
+        if (!manifest.isLive() && !queue.isEmpty() && sabrStream != null) {
+            if (sabrStream.isEndOfTrackReached()
+                    && (periodDurationUs == C.TIME_UNSET
+                        || (effectiveLoadPositionUs != C.TIME_UNSET
+                            && (effectiveLoadPositionUs + 15_000_000L) >= periodDurationUs))) {
+                out.endOfStream = true;
+                return;
+            }
+            if (periodEnded && vodEofZeroProgressCount >= 2
+                    && effectiveLoadPositionUs != C.TIME_UNSET
+                    && (effectiveLoadPositionUs + 10_000_000L) >= periodDurationUs) {
+                out.endOfStream = true;
+                return;
+            }
+        }
+
         //if (representationHolder.getSegmentCount() == 0) {
         //    // The index doesn't define any segments.
         //    out.endOfStream = periodEnded;
@@ -593,16 +621,37 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         }
         maybeWaitForLiveSegment(chunk);
         SabrVodDiskCacheHook vodHook = SabrVodDiskCacheHook.Holder.sInstance;
-        if (vodHook != null && !manifest.isLive() && sabrStream != null
-                && vodDataSourceFactory != null && chunk instanceof MediaChunk) {
+        if (!manifest.isLive() && sabrStream != null && chunk instanceof MediaChunk) {
             FormatId fId = formatSelector != null ? formatSelector.getSelectedFormatId() : null;
             int completedItag = fId != null ? fId.getItag() : -1;
             String completedXtags = (fId != null && fId.hasXtags()) ? fId.getXtags() : "";
             if (completedItag > 0) {
                 MediaHeader lastHeader = sabrStream.getInitializedFormat(completedItag);
                 long nextStartMs = sabrStream.getSegmentStartTimeMs(completedItag);
-                if (lastHeader != null && !lastHeader.getIsInitSeg() && nextStartMs > 0) {
-                    int segSeq = lastHeader.hasSequenceNumber() ? lastHeader.getSequenceNumber() : 0;
+                int segSeq = (lastHeader != null && lastHeader.hasSequenceNumber()) ? lastHeader.getSequenceNumber() : 0;
+                boolean progressed = (nextStartMs > lastMediaBeforeStartMs)
+                        || (segSeq > 0 && segSeq > lastMediaBeforeSeq);
+                if (lastMediaUsedVodCache) {
+                    if (!progressed && vodHook != null) {
+                        Log.w(TAG, "Cached SABR chunk yielded zero progress; evicting and falling back to network");
+                        vodHook.onCachedChunkFailed(
+                                manifest.getVideoId(),
+                                trackType,
+                                lastMediaItag,
+                                lastMediaXtags,
+                                lastMediaTargetTimeMs,
+                                lastMediaWantedSeq,
+                                "zero_progress");
+                    }
+                } else {
+                    if (progressed) {
+                        vodEofZeroProgressCount = 0;
+                    } else if (lastMediaItag == completedItag) {
+                        vodEofZeroProgressCount++;
+                    }
+                }
+                if (progressed && vodHook != null && vodDataSourceFactory != null
+                        && lastHeader != null && !lastHeader.getIsInitSeg() && nextStartMs > 0) {
                     long segStart = lastHeader.hasStartMs() ? lastHeader.getStartMs() : Math.max(0L, nextStartMs - 5_000L);
                     long segDur = lastHeader.hasDurationMs() && lastHeader.getDurationMs() > 0L
                             ? lastHeader.getDurationMs() : 5_000L;
@@ -675,11 +724,22 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         if (!cancelable) {
             return false;
         }
-        // If a local Flash SABR cache chunk fails (e.g. interrupted/corrupted local read), discard
-        // it cleanly so ExoPlayer retries from network instead of retrying a closed cache stream.
+        // If a local Flash SABR cache chunk fails (e.g. interrupted/corrupted local read), evict it
+        // immediately and discard cleanly so ExoPlayer retries from network instead of looping.
         if (chunk.dataSpec != null && chunk.dataSpec.uri != null
                 && "sabr-cache".equals(chunk.dataSpec.uri.getScheme())) {
-            Log.w(TAG, "Cached SABR chunk failed; falling back to network: " + e.getMessage());
+            Log.w(TAG, "Cached SABR chunk failed; evicting & falling back to network: " + e.getMessage());
+            SabrVodDiskCacheHook vodHook = SabrVodDiskCacheHook.Holder.sInstance;
+            if (vodHook != null) {
+                vodHook.onCachedChunkFailed(
+                        manifest.getVideoId(),
+                        trackType,
+                        lastMediaItag,
+                        lastMediaXtags,
+                        lastMediaTargetTimeMs,
+                        lastMediaWantedSeq,
+                        "load_error:" + e.getClass().getSimpleName());
+            }
             resetSampleDeduplicator();
             return true;
         }
@@ -1135,6 +1195,7 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         if (isSeek) {
             sabrStream.reset(iTag);
             nexChunkIdx = -1; // or whatever "post-init" value newMediaChunk expects
+            vodEofZeroProgressCount = 0;
         }
 
         // Old code
@@ -1197,11 +1258,11 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         // (see getNextChunk): the seek's target may be the head's next segment.
         DataSource chunkDataSource = maybePrefetch(trackType, iTag, isSeek);
         boolean usingVodCache = false;
+        long targetTimeMs = isSeek ? (seekTimeUs / 1_000L) : startTimeMs;
+        int wantedSeq = isSeek ? -1 : (lastSeqBeforeSeek > 0 ? lastSeqBeforeSeek + 1 : -1);
+        String xtags = (formatId != null && formatId.hasXtags()) ? formatId.getXtags() : "";
         SabrVodDiskCacheHook vodHook = SabrVodDiskCacheHook.Holder.sInstance;
         if (vodHook != null && !manifest.isLive() && iTag > 0 && chunkDataSource == dataSource) {
-            long targetTimeMs = isSeek ? (seekTimeUs / 1_000L) : startTimeMs;
-            int wantedSeq = isSeek ? -1 : (lastSeqBeforeSeek > 0 ? lastSeqBeforeSeek + 1 : -1);
-            String xtags = (formatId != null && formatId.hasXtags()) ? formatId.getXtags() : "";
             DataSource cached = vodHook.openCachedDataSource(
                     manifest.getVideoId(),
                     trackType,
@@ -1217,6 +1278,13 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                 usingVodCache = true;
             }
         }
+        lastMediaUsedVodCache = usingVodCache;
+        lastMediaItag = iTag;
+        lastMediaXtags = xtags;
+        lastMediaTargetTimeMs = targetTimeMs;
+        lastMediaWantedSeq = wantedSeq;
+        lastMediaBeforeStartMs = sabrStream.hasSegmentStartTime(iTag) ? startTimeMs : -1L;
+        lastMediaBeforeSeq = isSeek ? -1 : lastSeqBeforeSeek;
         sabrStream.setReplayingCache(usingVodCache);
         if (nextLiveLoadTimeMs != C.TIME_UNSET) {
             if (chunkDataSource == dataSource) {

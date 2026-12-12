@@ -308,6 +308,23 @@ public final class AdaptiveQualityPolicy {
                              boolean playWhenReady, boolean isPlaying, boolean isLoading,
                              float playbackSpeed, boolean isWifi, boolean isMetered,
                              int linkDownKbps, boolean isLive) {
+        return evaluate(nowMs, tiers, currentIndex, positionMs, durationMs, bufferAheadMs,
+                bufferAheadMs, playWhenReady, isPlaying, isLoading, playbackSpeed, isWifi, isMetered,
+                linkDownKbps, isLive);
+    }
+
+    /**
+     * Periodic (1 Hz) evaluation separating live RAM buffer ({@code ramBufferAheadMs}, used for
+     * consistent velocity/stall detection with zero unit-switch cliff) from total RAM+Flash buffer
+     * ({@code totalBufferAheadMs}, used to avoid wiping a fully-buffered short video via needless
+     * step-up or proactive step-down switches!).
+     */
+    public Decision evaluate(long nowMs, List<Tier> tiers, int currentIndex,
+                             long positionMs, long durationMs,
+                             long ramBufferAheadMs, long totalBufferAheadMs,
+                             boolean playWhenReady, boolean isPlaying, boolean isLoading,
+                             float playbackSpeed, boolean isWifi, boolean isMetered,
+                             int linkDownKbps, boolean isLive) {
         if (tiers == null || tiers.size() <= 1 || currentIndex < 0 || currentIndex >= tiers.size()) {
             return Decision.KEEP;
         }
@@ -337,14 +354,20 @@ public final class AdaptiveQualityPolicy {
 
         boolean inSeekGrace = nowMs < mSeekGraceUntilMs;
         boolean nearEnd = !isLive && durationMs > 0L && (durationMs - positionMs) <= NEAR_END_GUARD_MS;
-        long clampedBufferMs = Math.max(0L, bufferAheadMs);
+        long clampedRamMs = Math.max(0L, ramBufferAheadMs);
+        long clampedTotalMs = Math.max(clampedRamMs, totalBufferAheadMs);
+        boolean fullyBufferedToEnd = !isLive && durationMs > 0L
+                && (positionMs + clampedTotalMs) >= (durationMs - 2_000L);
+        boolean strongFlashCushion = !isLive && clampedTotalMs >= 30_000L && clampedTotalMs > clampedRamMs + 5_000L;
 
-        long bufDeltaMs = mHasPrevBuffer ? (clampedBufferMs - mPrevBufferAheadMs) : 0L;
-        mPrevBufferAheadMs = clampedBufferMs;
+        // Track velocity strictly on consistent RAM buffer so switching between Flash and RAM never
+        // synthesizes a fake -150s buffer cliff that wipes a 100% cached short video!
+        long bufDeltaMs = mHasPrevBuffer ? (clampedRamMs - mPrevBufferAheadMs) : 0L;
+        mPrevBufferAheadMs = clampedRamMs;
         mHasPrevBuffer = true;
 
-        // Track genuine rebuffering stalls (wanting to play, not playing, low buffer, not near end).
-        boolean stalling = !isPlaying && !nearEnd && clampedBufferMs < 4_500L;
+        // Track genuine rebuffering stalls (wanting to play, not playing, low RAM buffer, not near end).
+        boolean stalling = !isPlaying && !nearEnd && clampedRamMs < 4_500L;
         long stallDurationMs = 0L;
         if (stalling && !inSeekGrace) {
             if (mStallStartMs == 0L) {
@@ -355,13 +378,15 @@ public final class AdaptiveQualityPolicy {
             mStallStartMs = 0L;
         }
 
-        // Track sustained buffer drain while buffer is below 13s.
-        if (!inSeekGrace && !nearEnd) {
-            if (clampedBufferMs < 13_000L && bufDeltaMs <= -400L) {
+        // Track sustained RAM buffer drain while total buffer is below 13s.
+        if (!inSeekGrace && !nearEnd && !fullyBufferedToEnd && !strongFlashCushion) {
+            if (clampedRamMs < 13_000L && bufDeltaMs <= -400L) {
                 mBufferDrainStreak++;
-            } else if (bufDeltaMs >= 200L || clampedBufferMs >= 15_000L) {
+            } else if (bufDeltaMs >= 200L || clampedRamMs >= 15_000L) {
                 mBufferDrainStreak = 0;
             }
+        } else {
+            mBufferDrainStreak = 0;
         }
 
         Tier current = tiers.get(currentIndex);
@@ -369,9 +394,12 @@ public final class AdaptiveQualityPolicy {
         boolean canStepDown = currentIndex < tiers.size() - 1;
 
         // Rule A: Emergency rescue if actively stalled/rebuffering.
-        if (canStepDown && stallDurationMs >= STALL_RESCUE_MS
+        // When Flash disk already holds the track, wait slightly longer (4s) before throwing away
+        // the cached track so brief decoder/seek hiccups don't needlessly wipe Flash & reload.
+        long rescueThresholdMs = (fullyBufferedToEnd || strongFlashCushion) ? 4_000L : STALL_RESCUE_MS;
+        if (canStepDown && stallDurationMs >= rescueThresholdMs
                 && (nowMs - mLastSwitchMs) >= MIN_STEP_DOWN_INTERVAL_MS) {
-            int dropSteps = (stallDurationMs >= STALL_DOUBLE_DROP_MS && clampedBufferMs < 1_000L
+            int dropSteps = (stallDurationMs >= STALL_DOUBLE_DROP_MS && clampedRamMs < 1_000L
                     && currentIndex + 2 < tiers.size()) ? 2 : 1;
             int targetIdx = Math.min(tiers.size() - 1, currentIndex + dropSteps);
             mLastSwitchMs = nowMs;
@@ -383,13 +411,14 @@ public final class AdaptiveQualityPolicy {
                     "stall_" + stallDurationMs + "ms");
         }
 
-        // Rule B: Proactive anti-stall step-down BEFORE buffer runs empty.
-        if (canStepDown && !nearEnd && !inSeekGrace
+        // Rule B: Proactive anti-stall step-down BEFORE buffer runs empty (disabled when video is
+        // already buffered to end or backed by >=30s on local Flash at 500 MB/s).
+        if (canStepDown && !nearEnd && !inSeekGrace && !fullyBufferedToEnd && !strongFlashCushion
                 && (nowMs - mLastSwitchMs) >= PROACTIVE_STEP_DOWN_INTERVAL_MS) {
-            boolean criticalLow = clampedBufferMs < 4_500L && bufDeltaMs <= -200L;
-            boolean drainingDeficit = clampedBufferMs < 9_000L && mBufferDrainStreak >= 3
+            boolean criticalLow = clampedRamMs < 4_500L && bufDeltaMs <= -200L;
+            boolean drainingDeficit = clampedRamMs < 9_000L && mBufferDrainStreak >= 3
                     && (mEwmaKbps <= 0 || mEwmaKbps < currentReqKbps * 0.90);
-            boolean severeMismatch = clampedBufferMs < 12_000L && mBufferDrainStreak >= 2
+            boolean severeMismatch = clampedRamMs < 12_000L && mBufferDrainStreak >= 2
                     && mEwmaKbps > 0 && mEwmaKbps < currentReqKbps * 0.65;
             if (criticalLow || drainingDeficit || severeMismatch) {
                 int targetIdx = pickStepDownTarget(tiers, currentIndex, speed, mEwmaKbps);
@@ -402,10 +431,12 @@ public final class AdaptiveQualityPolicy {
         }
 
         // Rule C: Conservative single-step upgrade when buffer & throughput have strong headroom.
+        // NEVER upgrade when the remainder of the video is already 100% buffered (common on 2-5 min
+        // music videos!), which would flush ExoPlayer, wipe Flash cache, and force a mid-song reload!
         long upCooldown = mStepDownCount >= 2 ? STEP_UP_BACKOFF_COOLDOWN_MS : STEP_UP_COOLDOWN_MS;
         long minUpBuf = isLive ? LIVE_STEP_UP_MIN_BUFFER_MS : STEP_UP_MIN_BUFFER_MS;
-        if (isPlaying && !nearEnd && !inSeekGrace && currentIndex > 0
-                && clampedBufferMs >= minUpBuf
+        if (isPlaying && !nearEnd && !inSeekGrace && !fullyBufferedToEnd && currentIndex > 0
+                && clampedTotalMs >= minUpBuf
                 && mBufferDrainStreak == 0
                 && (nowMs - mLastSwitchMs) >= upCooldown
                 && (nowMs - mLastStallMs) >= POST_STALL_UP_QUIET_MS) {

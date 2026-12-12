@@ -340,6 +340,16 @@ public class SabrProcessor {
             }
 
             initializedFormats.put(mediaHeader.getItag(), mediaHeader);
+            // If VOD media segments beyond YouTube's ~60s attestation grace period are already being
+            // delivered (live or from Flash cache), clear any stale ATTESTATION_PENDING error so
+            // ErrorFixerController doesn't falsely reload working playback at 0:58.
+            if (!isLive() && (segment.startMs + segment.durationMs) > 65_000L
+                    && unthrownError instanceof PoTokenError) {
+                PoTokenStatus errStatus = ((PoTokenError) unthrownError).status;
+                if (errStatus == PoTokenStatus.PENDING || errStatus == PoTokenStatus.PENDING_MISSING) {
+                    unthrownError = null;
+                }
+            }
         }
 
         Log.d(TAG, "MediaEnd for %s (sequence %s, data length = %s)",

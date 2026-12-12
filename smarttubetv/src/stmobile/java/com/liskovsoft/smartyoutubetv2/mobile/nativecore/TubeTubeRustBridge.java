@@ -1627,11 +1627,24 @@ public final class TubeTubeRustBridge {
      * ({@code minSeq <= 0 && targetTimeMs > 0} for seek slicing).
      */
     public static long[] planUmpSliceRanges(String filePath, int expectedItag, long targetTimeMs, long minSeq) {
-        if (filePath == null || filePath.isEmpty() || (minSeq <= 0L && targetTimeMs <= 0L)) {
+        return planUmpWindowRanges(filePath, expectedItag, targetTimeMs, minSeq, 0L);
+    }
+
+    /**
+     * Plans zero-copy contiguous {@code [offset, length]} byte ranges selecting a bounded window
+     * ({@code maxWindowMs}) of segments from a cached multi-segment SABR {@code .ump} file while
+     * stripping leading obsolete segments, trailing excess segments, and stale session control parts.
+     */
+    public static long[] planUmpWindowRanges(
+            String filePath, int expectedItag, long targetTimeMs, long minSeq, long maxWindowMs) {
+        if (filePath == null || filePath.isEmpty()
+                || (minSeq <= 0L && targetTimeMs <= 0L && maxWindowMs <= 0L)) {
             return new long[0];
         }
         if (sNativeLoaded) {
-            long[] res = nativePlanUmpSeekRanges(filePath, expectedItag, targetTimeMs, minSeq);
+            long[] res = maxWindowMs > 0L
+                    ? nativePlanUmpWindowRanges(filePath, expectedItag, targetTimeMs, minSeq, maxWindowMs)
+                    : nativePlanUmpSeekRanges(filePath, expectedItag, targetTimeMs, minSeq);
             if (res != null) {
                 return res;
             }
@@ -2012,4 +2025,5 @@ public final class TubeTubeRustBridge {
     private static native long[] nativeStreamCacheStats(long generation, long exoVideoByteEnd);
     private static native long[] nativeScanUmpFile(String path, int expectedItag);
     private static native long[] nativePlanUmpSeekRanges(String path, int expectedItag, long targetTimeMs, long minSeq);
+    private static native long[] nativePlanUmpWindowRanges(String path, int expectedItag, long targetTimeMs, long minSeq, long maxWindowMs);
 }

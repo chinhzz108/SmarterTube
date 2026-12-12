@@ -261,18 +261,17 @@ final class AdaptiveQualityController {
         mLastSampleMs = nowMs;
 
         // 5. Continuous anti-rebuffer & step-up evaluation.
-        //    Pass real RAM headroom when stalling so ABR can still rescue a genuine stall,
-        //    while passing combined RAM+Flash headroom during smooth playback so preloaded Flash
-        //    minutes aren't wasted by unnecessary quality switches.
-        long effectiveAheadMs = isStalling ? ramBufferAheadMs : bufferAheadMs;
+        //    Pass RAM buffer and combined RAM+Flash buffer separately so velocity tracking stays
+        //    on one consistent signal (zero -150s unit-switch cliffs) and fully buffered short
+        //    videos are never wiped by mid-song step-up / proactive step-down switches.
         boolean isLive = video != null && video.isLive;
         AdaptiveQualityPolicy.Decision decision = mPolicy.evaluate(
                 nowMs, tiers, currentIdx,
-                positionMs, durationMs, effectiveAheadMs,
+                positionMs, durationMs, ramBufferAheadMs, bufferAheadMs,
                 playWhenReady, isPlaying, isLoading,
                 mHost.getSpeed(), net.isWifi, net.isMetered, net.linkDownKbps, isLive);
         if (decision.action != AdaptiveQualityPolicy.Action.KEEP && decision.target != null) {
-            applyDecision(decision, tiers.get(currentIdx), effectiveAheadMs, net);
+            applyDecision(decision, tiers.get(currentIdx), ramBufferAheadMs, net);
         }
     }
 

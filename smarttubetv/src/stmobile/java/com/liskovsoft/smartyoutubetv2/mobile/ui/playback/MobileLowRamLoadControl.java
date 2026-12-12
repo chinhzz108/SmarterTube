@@ -35,8 +35,11 @@ public final class MobileLowRamLoadControl extends DefaultLoadControl {
     static final int VOD_MAX_BUFFER_MS = 28_000;
     static final int VOD_BUFFER_FOR_PLAYBACK_MS = 500;
     static final int VOD_BUFFER_AFTER_REBUFFER_MS = 1_500;
-    static final int VOD_BACK_BUFFER_HIGH_MEM_MS = 15_000;
-    static final int VOD_BACK_BUFFER_LOW_MEM_MS = 8_000;
+    // Keep RAM back-buffer lean (6s / 4s) so high-bitrate 1080p60/1440p60 streams leave ample
+    // headroom inside the 16-24 MB allocator ceiling for forward buffer (Flash cache already keeps
+    // 60s behind the playhead at 500+ MB/s for instant -10s rewinds!).
+    static final int VOD_BACK_BUFFER_HIGH_MEM_MS = 6_000;
+    static final int VOD_BACK_BUFFER_LOW_MEM_MS = 4_000;
 
     /**
      * Minimum playable RAM runway (in playout time, scaled by playback speed up to 14s media)
@@ -47,6 +50,12 @@ public final class MobileLowRamLoadControl extends DefaultLoadControl {
     static final long VOD_MIN_SAFE_RUNWAY_PLAYOUT_MS = 8_000L;
     static final long VOD_MAX_SAFE_RUNWAY_MEDIA_MS = 14_000L;
     static final long LIVE_MIN_SAFE_RUNWAY_MS = 3_000L;
+    /**
+     * Critical low-water runway below which loading MUST continue up to an OOM emergency cap so
+     * a large video/back buffer can NEVER deadlock the companion audio/video track at 0ms!
+     */
+    static final long VOD_CRITICAL_RUNWAY_PLAYOUT_MS = 4_000L;
+    static final long LIVE_CRITICAL_RUNWAY_MS = 1_500L;
 
     private static final int LIVE_BUFFER_MS = 5_000;
     private static final int LIVE_BUFFER_FOR_PLAYBACK_MS = 1_000;
@@ -115,6 +124,17 @@ public final class MobileLowRamLoadControl extends DefaultLoadControl {
         return Math.min(scaledUs, C.msToUs(VOD_MAX_SAFE_RUNWAY_MEDIA_MS));
     }
 
+    /** Pure helper computing the critical anti-deadlock runway in microseconds. */
+    static long computeCriticalRunwayUs(float playbackSpeed, boolean isLowBufferMode) {
+        if (isLowBufferMode) {
+            return C.msToUs(LIVE_CRITICAL_RUNWAY_MS);
+        }
+        float safeSpeed = Math.max(1.0f, Math.min(4.0f, playbackSpeed <= 0f ? 1.0f : playbackSpeed));
+        long scaledUs = Util.getMediaDurationForPlayoutDuration(
+                C.msToUs(VOD_CRITICAL_RUNWAY_PLAYOUT_MS), safeSpeed);
+        return Math.min(scaledUs, C.msToUs(VOD_MIN_SAFE_RUNWAY_PLAYOUT_MS));
+    }
+
     private MobileLowRamLoadControl(
             DefaultAllocator allocator,
             int minBufferAudioMs,
@@ -174,19 +194,59 @@ public final class MobileLowRamLoadControl extends DefaultLoadControl {
     @Override
     public boolean shouldContinueLoading(long bufferedDurationUs, float playbackSpeed) {
         sLastRamBufferedMs = bufferedDurationUs > 0L ? C.usToMs(bufferedDurationUs) : 0L;
+        long totalAllocated = getAllocator().getTotalBytesAllocated();
+        long criticalRunwayUs = computeCriticalRunwayUs(playbackSpeed, mIsLowBufferMode);
+        if (bufferedDurationUs < criticalRunwayUs) {
+            // Below critical runway (<4s VOD / <1.5s live): NEVER deadlock audio/video waiting for
+            // back-buffer eviction; allow up to the OOM emergency ceiling.
+            if (totalAllocated < computeEmergencyCapBytes()) {
+                return true;
+            }
+        }
         long minSafeRunwayUs = computeMinSafeRunwayUs(playbackSpeed, mIsLowBufferMode);
         if (bufferedDurationUs < minSafeRunwayUs) {
             // Always keep at least 8s playout runway (scaled up to 14s at 2x speed) in RAM up to a
             // 2x safety ceiling so large 1080p60/1440p60 SABR/DASH video chunks NEVER block audio
             // or drain RAM down to 0 and stall while minutes are already buffered on Flash disk!
-            long safetyCap = mLastTargetBufferBytes > 0
-                    ? (long) mLastTargetBufferBytes * 2L
-                    : 48L * 1024L * 1024L;
-            if (getAllocator().getTotalBytesAllocated() < safetyCap) {
+            if (totalAllocated < computeSafetyCapBytes()) {
                 return true;
             }
         }
         return super.shouldContinueLoading(bufferedDurationUs, playbackSpeed);
+    }
+
+    @Override
+    public boolean shouldStartPlayback(
+            long bufferedDurationUs, float playbackSpeed, boolean rebuffering) {
+        long playoutBufferedUs =
+                Util.getPlayoutDurationForMediaDuration(bufferedDurationUs, playbackSpeed);
+        long minBufferDurationUs = C.msToUs(
+                mIsLowBufferMode
+                        ? (rebuffering ? LIVE_BUFFER_AFTER_REBUFFER_MS : LIVE_BUFFER_FOR_PLAYBACK_MS)
+                        : (rebuffering ? VOD_BUFFER_AFTER_REBUFFER_MS : VOD_BUFFER_FOR_PLAYBACK_MS));
+        if (minBufferDurationUs <= 0L || playoutBufferedUs >= minBufferDurationUs) {
+            return true;
+        }
+        // Stock DefaultLoadControl returns true whenever allocated >= targetBufferSize even at
+        // 0ms forward buffer, causing rapid STATE_BUFFERING <-> STATE_READY frame-by-frame stutter
+        // whenever back-buffer + other track fill the 16-24 MB target. Only allow byte-ceiling
+        // escape if we have real playable forward frames AND hit the hard emergency cap.
+        return playoutBufferedUs > 0L && getAllocator().getTotalBytesAllocated() >= computeEmergencyCapBytes();
+    }
+
+    private long computeSafetyCapBytes() {
+        return mLastTargetBufferBytes > 0
+                ? (long) mLastTargetBufferBytes * 2L
+                : (mHasAtLeast4GbRam ? 48L * 1024L * 1024L : 32L * 1024L * 1024L);
+    }
+
+    private long computeEmergencyCapBytes() {
+        if (mLastTargetBufferBytes > 0) {
+            return Math.max((long) mLastTargetBufferBytes * 3L,
+                    mHadVideo ? (mHasAtLeast4GbRam ? 72L * 1024L * 1024L : 48L * 1024L * 1024L)
+                            : 12L * 1024L * 1024L);
+        }
+        return mHasAtLeast4GbRam ? 72L * 1024L * 1024L : 48L * 1024L * 1024L;
     }
 
     @Override
