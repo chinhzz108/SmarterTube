@@ -84,7 +84,7 @@ public class SabrProcessor {
      */
     private final Map<Integer, MediaHeader> newestLiveHeaders = new java.util.concurrent.ConcurrentHashMap<>();
     private final FormatSelector emptySelector;
-    private SabrStreamError unthrownError;
+    private volatile SabrStreamError unthrownError;
 
     public SabrProcessor(
             @NonNull String videoPlaybackUstreamerConfig,
@@ -754,11 +754,19 @@ public class SabrProcessor {
     //}
 
     public StreamerContext createStreamerContext() {
+        return createStreamerContext(null);
+    }
+
+    public StreamerContext createStreamerContext(@Nullable byte[] overridePlaybackCookie) {
+        ByteString cookieBytes;
+        if (overridePlaybackCookie != null && overridePlaybackCookie.length > 0) {
+            cookieBytes = ByteString.copyFrom(overridePlaybackCookie);
+        } else {
+            NextRequestPolicy policy = nextRequestPolicy;
+            cookieBytes = policy != null ? policy.getPlaybackCookie().toByteString() : ByteString.EMPTY;
+        }
         StreamerContext.Builder builder = StreamerContext.newBuilder()
-                .setPlaybackCookie(
-                        nextRequestPolicy != null ?
-                                nextRequestPolicy.getPlaybackCookie().toByteString() : ByteString.EMPTY
-                )
+                .setPlaybackCookie(cookieBytes)
                 .setClientInfo(clientInfo)
                 .addAllSabrContexts(createSabrContexts())
                 .addAllUnsentSabrContexts(createUnsentSabrContexts());

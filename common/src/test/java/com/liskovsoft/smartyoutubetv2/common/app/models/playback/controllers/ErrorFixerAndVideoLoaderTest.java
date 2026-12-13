@@ -2,7 +2,13 @@ package com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+
+import com.google.android.exoplayer2.source.sabr.parser.exceptions.PoTokenError;
+import com.google.android.exoplayer2.source.sabr.parser.parts.PoTokenStatusSabrPart.PoTokenStatus;
+
+import java.io.IOException;
 
 import org.junit.Test;
 
@@ -63,5 +69,87 @@ public class ErrorFixerAndVideoLoaderTest {
         assertFalse(VideoLoaderController.isFormatInfoMatchingRequest(4L, 5L, "vidA", "vidA"));
         // Corrupted/stale cache payload returning Video A for a Video B request
         assertFalse(VideoLoaderController.isFormatInfoMatchingRequest(5L, 5L, "vidB", "vidA"));
+    }
+
+    @Test
+    public void unwrapsDeeplyNestedSabrPoTokenErrorForRecovery() {
+        PoTokenError root = new PoTokenError(PoTokenStatus.PENDING);
+        Throwable wrapped = new IOException("loader", new IllegalStateException("ump", root));
+        assertSame(root, ErrorFixerController.unwrapEngineError(wrapped));
+        assertSame(root, ErrorFixerController.unwrapEngineError(root));
+
+        // Non-SABR exception keeps single-level cause unwrap behavior
+        IOException inner = new IOException("Response code: 403");
+        RuntimeException outer = new RuntimeException("wrapper", inner);
+        assertSame(inner, ErrorFixerController.unwrapEngineError(outer));
+        assertSame(inner, ErrorFixerController.unwrapEngineError(inner));
+    }
+
+    @Test
+    public void phonePoTokenRecoverySilentlyEscalatesPastTvAndTvSamsung() {
+        // Attempt 1: silently refresh PoToken cache / switch client
+        assertEquals(
+                ErrorFixerController.POTOKEN_ACTION_SWITCH_CLIENT_SILENT,
+                ErrorFixerController.decidePoTokenErrorAction(true, 1));
+        // Attempt 2 (leaves TV -> TV_SAMSUNG) & Attempt 3 (leaves TV_SAMSUNG -> VISIONOS/TV_DOWNGRADED):
+        // force immediate switchNextClientNow() silently without scary "Lỗi phát không mong muốn" toast!
+        assertEquals(
+                ErrorFixerController.POTOKEN_ACTION_SWITCH_CLIENT_NOW_SILENT,
+                ErrorFixerController.decidePoTokenErrorAction(true, 2));
+        assertEquals(
+                ErrorFixerController.POTOKEN_ACTION_SWITCH_CLIENT_NOW_SILENT,
+                ErrorFixerController.decidePoTokenErrorAction(true, 3));
+        // Attempt 4+: fall through only after all silent fallbacks are exhausted
+        assertEquals(
+                ErrorFixerController.POTOKEN_ACTION_FALLTHROUGH,
+                ErrorFixerController.decidePoTokenErrorAction(true, 4));
+
+        // TV upstream keeps attempt 1 toast + attempt 2 fallthrough
+        assertEquals(
+                ErrorFixerController.POTOKEN_ACTION_SWITCH_CLIENT_TOAST,
+                ErrorFixerController.decidePoTokenErrorAction(false, 1));
+        assertEquals(
+                ErrorFixerController.POTOKEN_ACTION_FALLTHROUGH,
+                ErrorFixerController.decidePoTokenErrorAction(false, 2));
+    }
+
+    @Test
+    public void phoneUnknownSourceErrorSilentlyRecoversBeforeShowingToast() {
+        // Mid-video (playable): attempt 1 gentle silent switch, attempts 2-3 force silent switchNow
+        assertEquals(
+                ErrorFixerController.SOURCE_ACTION_SWITCH_CLIENT_SILENT,
+                ErrorFixerController.decideUnknownSourceErrorAction(true, true, 1));
+        assertEquals(
+                ErrorFixerController.SOURCE_ACTION_SWITCH_CLIENT_NOW_SILENT,
+                ErrorFixerController.decideUnknownSourceErrorAction(true, true, 2));
+        assertEquals(
+                ErrorFixerController.SOURCE_ACTION_SWITCH_CLIENT_NOW_SILENT,
+                ErrorFixerController.decideUnknownSourceErrorAction(true, true, 3));
+        assertEquals(
+                ErrorFixerController.SOURCE_ACTION_SWITCH_CLIENT_NOW_TOAST,
+                ErrorFixerController.decideUnknownSourceErrorAction(true, true, 4));
+
+        // Unplayable (e.g. instant 403/SabrProtocolError after seek or reload): attempts 1-3 force
+        // silent switchNextClientNow() instead of flashing "Lỗi nguồn không xác định" on attempt 1!
+        assertEquals(
+                ErrorFixerController.SOURCE_ACTION_SWITCH_CLIENT_NOW_SILENT,
+                ErrorFixerController.decideUnknownSourceErrorAction(false, true, 1));
+        assertEquals(
+                ErrorFixerController.SOURCE_ACTION_SWITCH_CLIENT_NOW_SILENT,
+                ErrorFixerController.decideUnknownSourceErrorAction(false, true, 2));
+        assertEquals(
+                ErrorFixerController.SOURCE_ACTION_SWITCH_CLIENT_NOW_SILENT,
+                ErrorFixerController.decideUnknownSourceErrorAction(false, true, 3));
+        assertEquals(
+                ErrorFixerController.SOURCE_ACTION_SWITCH_CLIENT_NOW_TOAST,
+                ErrorFixerController.decideUnknownSourceErrorAction(false, true, 4));
+
+        // TV upstream keeps exact original behavior
+        assertEquals(
+                ErrorFixerController.SOURCE_ACTION_SWITCH_CLIENT_NOW_TOAST,
+                ErrorFixerController.decideUnknownSourceErrorAction(false, false, 1));
+        assertEquals(
+                ErrorFixerController.SOURCE_ACTION_SWITCH_CLIENT_SILENT,
+                ErrorFixerController.decideUnknownSourceErrorAction(true, false, 1));
     }
 }

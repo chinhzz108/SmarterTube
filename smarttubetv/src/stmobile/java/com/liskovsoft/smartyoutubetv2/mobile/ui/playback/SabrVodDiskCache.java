@@ -13,7 +13,9 @@ import androidx.annotation.Nullable;
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.source.sabr.SabrVodDiskCacheHook;
 import com.google.android.exoplayer2.source.sabr.manifest.SabrManifest;
+import com.google.android.exoplayer2.source.sabr.parser.ump.UMPPartId;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.MediaHeader;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.NextRequestPolicy;
 import com.google.android.exoplayer2.upstream.CancelableDataSource;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSpec;
@@ -27,6 +29,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -73,8 +76,14 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
     private static final long RETAIN_BEHIND_PLAYHEAD_MS = 60_000L;
     private static final long SEEK_QUIET_WINDOW_MS = 1_500L;
     private static final long AUDIO_LEAD_TARGET_MS = 15_000L;
+    /**
+     * Cap SABR stateful forward prefetch lead to 3 minutes ahead of the active playhead so short
+     * videos/songs cache 100% end-to-end while long 24m+ anime/movies slide a smooth 3-minute Flash
+     * window without blasting dozens of far-ahead SABR POSTs that trip YouTube session limits.
+     */
+    private static final long MAX_SABR_LEAD_MS = 180_000L;
     private static final long MAX_ACCEPTABLE_BACKOFF_MS = 3_000L;
-    private static final long POLITE_PREFETCH_PAUSE_MS = 450L;
+    private static final long POLITE_PREFETCH_PAUSE_MS = 650L;
     private static final long RAM_YIELD_SLEEP_MS = 400L;
     private static final MediaType PROTOBUF_MEDIA_TYPE = MediaType.parse("application/x-protobuf");
 
@@ -83,6 +92,7 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
     private static final long UMP_FLAG_ERROR = 2L;
     private static final long UMP_FLAG_RELOAD = 4L;
     private static final long UMP_FLAG_END_OF_TRACK = 8L;
+    private static final long UMP_FLAG_ATT_PENDING = 16L;
 
     private static final SabrVodDiskCache sInstance = new SabrVodDiskCache();
 
@@ -170,6 +180,8 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
         int prefetchCursorSeq;
         long prefetchCursorSegStartMs;
         long prefetchCursorSegDurMs;
+        @Nullable byte[] prefetchPlaybackCookie;
+        int prefetchCookieSessionId;
         boolean reachedEof;
         int completedExoChunks;
         final List<CachedChunk> chunks = new ArrayList<>();
@@ -190,6 +202,8 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             prefetchCursorSeq = 0;
             prefetchCursorSegStartMs = 0L;
             prefetchCursorSegDurMs = 0L;
+            prefetchPlaybackCookie = null;
+            prefetchCookieSessionId = 0;
             reachedEof = false;
             completedExoChunks = 0;
             chunks.clear();
@@ -285,9 +299,12 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             return;
         }
         sSeekQuietUntilElapsedMs = SystemClock.elapsedRealtime() + SEEK_QUIET_WINDOW_MS;
+        long anchorMs = Math.max(0L, positionMs);
         synchronized (sLock) {
-            sVideo.exoLastEndMs = 0L;
-            sAudio.exoLastEndMs = 0L;
+            sVideo.exoLastEndMs = anchorMs;
+            sAudio.exoLastEndMs = anchorMs;
+            sVideo.prefetchPlaybackCookie = null;
+            sAudio.prefetchPlaybackCookie = null;
         }
         cancelImmediate("user_seek:" + (positionMs / 1000L) + "s");
         // Ensure background Flash prefetch resumes automatically after the seek quiet window even
@@ -597,6 +614,10 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
 
             tc.itag = itag;
             tc.xtags = safeXtags;
+            if (tc.sessionId != sessionId) {
+                tc.prefetchPlaybackCookie = null;
+                tc.prefetchCookieSessionId = sessionId;
+            }
             tc.sessionId = sessionId;
             tc.headers = headers != null ? new HashMap<>(headers) : Collections.emptyMap();
             tc.templateHeader = lastSegment;
@@ -780,7 +801,14 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             // Select next track to prefetch (keep companion audio slightly ahead of video horizon!).
             PrefetchJob job = selectNextJobLocked(manifest.durationMs);
             if (job == null) {
-                logMilestoneIfChanged("EOF_COMPLETE", budgetBytes, manifest.durationMs);
+                logMilestoneIfChanged("LEAD_OR_EOF", budgetBytes, manifest.durationMs);
+                return;
+            }
+
+            // NEVER issue ahead-of-playhead SABR POSTs while YouTube's PoToken attestation is still
+            // pending or unconfirmed: let live ExoPlayer requests complete attestation uninterrupted.
+            if (!manifest.isProtectionOkForPrefetch(job.trackType)) {
+                Log.i(TAG, "SABR prefetch deferred until PoToken status is OK (track=" + job.trackType + ")");
                 return;
             }
 
@@ -795,7 +823,8 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                         job.templateHeader,
                         job.cursorSeq,
                         job.cursorSegStartMs,
-                        job.cursorSegDurMs);
+                        job.cursorSegDurMs,
+                        job.prefetchPlaybackCookie);
                 String url = manifest.getRequestUrl(job.trackType);
                 Request.Builder rb = new Request.Builder()
                         .url(url)
@@ -822,6 +851,11 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                 boolean hitEof = false;
                 try (Response resp = call.execute()) {
                     ResponseBody body = resp.body();
+                    if (resp.code() == 401 || resp.code() == 403) {
+                        clearPrefetchCookie(job.trackType);
+                        consecutiveErrors = MAX_CONSECUTIVE_ERRORS;
+                        throw new IOException("HTTP " + resp.code());
+                    }
                     if (!resp.isSuccessful() || body == null) {
                         throw new IOException("HTTP " + resp.code());
                     }
@@ -887,7 +921,7 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                 return;
             }
 
-            boolean badControl = (flags & (UMP_FLAG_REDIRECT | UMP_FLAG_ERROR | UMP_FLAG_RELOAD)) != 0L
+            boolean badControl = (flags & (UMP_FLAG_REDIRECT | UMP_FLAG_ERROR | UMP_FLAG_RELOAD | UMP_FLAG_ATT_PENDING)) != 0L
                     || backoffMs > MAX_ACCEPTABLE_BACKOFF_MS;
             boolean endOfTrack = (flags & UMP_FLAG_END_OF_TRACK) != 0L;
 
@@ -900,6 +934,7 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                 }
                 consecutiveErrors++;
                 if (badControl) {
+                    clearPrefetchCookie(job.trackType);
                     Log.i(TAG, "SABR prefetch paused on control signal flags=" + flags + " backoff=" + backoffMs + "ms");
                     return;
                 }
@@ -910,6 +945,10 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                 continue;
             }
 
+            // Roll NEXT_REQUEST_POLICY.playbackCookie for subsequent prefetch POSTs without mutating
+            // live SabrStream state.
+            byte[] nextCookie = extractPlaybackCookieFromUmp(tmpFile);
+
             // Commit verified .ump chunk onto Flash atomically under sLock with generation validation!
             String xtagsPart = job.xtags.isEmpty() ? "" : ("_x" + Integer.toHexString(job.xtags.hashCode()));
             File finalFile = new File(dir, "v_" + loopVideoId + "_t" + job.trackType
@@ -917,7 +956,8 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             CachedChunk chunk = new CachedChunk(
                     job.itag, job.xtags, firstSeq, lastSeq, minStartMs, maxEndMs,
                     lastSegStartMs, lastSegDurMs, finalFile, writtenBytes);
-            if (!commitChunk(gen, loopVideoId, job.trackType, tmpFile, chunk, endOfTrack, manifest.durationMs)) {
+            if (!commitChunk(gen, loopVideoId, job.trackType, job.sessionId, nextCookie,
+                    tmpFile, chunk, endOfTrack, manifest.durationMs)) {
                 consecutiveErrors++;
                 continue;
             }
@@ -937,32 +977,42 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
         final int trackType;
         final int itag;
         final String xtags;
+        final int sessionId;
         final Map<String, String> headers;
         final MediaHeader templateHeader;
         final long cursorEndMs;
         final int cursorSeq;
         final long cursorSegStartMs;
         final long cursorSegDurMs;
+        @Nullable final byte[] prefetchPlaybackCookie;
 
         PrefetchJob(TrackCache tc) {
             this.trackType = tc.trackType;
             this.itag = tc.itag;
             this.xtags = tc.xtags != null ? tc.xtags : "";
+            this.sessionId = tc.sessionId;
             this.headers = tc.headers != null ? tc.headers : Collections.emptyMap();
             this.templateHeader = tc.templateHeader;
             this.cursorEndMs = tc.prefetchCursorEndMs;
             this.cursorSeq = tc.prefetchCursorSeq;
             this.cursorSegStartMs = tc.prefetchCursorSegStartMs;
             this.cursorSegDurMs = tc.prefetchCursorSegDurMs;
+            this.prefetchPlaybackCookie = (tc.prefetchCookieSessionId == tc.sessionId)
+                    ? tc.prefetchPlaybackCookie : null;
         }
     }
 
     @Nullable
     private static PrefetchJob selectNextJobLocked(long durationMs) {
         synchronized (sLock) {
+            long videoLeadCapMs = sVideo.exoLastEndMs + MAX_SABR_LEAD_MS;
+            long audioLeadCapMs = Math.max(sAudio.exoLastEndMs, sVideo.exoLastEndMs)
+                    + MAX_SABR_LEAD_MS + AUDIO_LEAD_TARGET_MS;
             boolean videoReady = sVideo.itag > 0 && sVideo.templateHeader != null && !sVideo.reachedEof
+                    && sVideo.prefetchCursorEndMs < videoLeadCapMs
                     && (durationMs <= 0L || sVideo.prefetchCursorEndMs < durationMs - 1_000L);
             boolean audioReady = sAudio.itag > 0 && sAudio.templateHeader != null && !sAudio.reachedEof
+                    && sAudio.prefetchCursorEndMs < audioLeadCapMs
                     && (durationMs <= 0L || sAudio.prefetchCursorEndMs < durationMs - 1_000L);
 
             if (audioReady) {
@@ -979,8 +1029,91 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
         }
     }
 
+    private static void clearPrefetchCookie(int trackType) {
+        synchronized (sLock) {
+            TrackCache tc = trackType == C.TRACK_TYPE_VIDEO ? sVideo : sAudio;
+            tc.prefetchPlaybackCookie = null;
+        }
+    }
+
+    /**
+     * Streams a UMP file seeking directly past multi-MB MEDIA payloads and extracts the latest
+     * {@code NextRequestPolicy.playback_cookie} bytes (part id 35), or null if absent/invalid.
+     */
+    @Nullable
+    static byte[] extractPlaybackCookieFromUmp(File file) {
+        if (file == null || !file.exists()) {
+            return null;
+        }
+        long fileLen = file.length();
+        if (fileLen <= 0L) {
+            return null;
+        }
+        byte[] lastCookie = null;
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            long pos = 0L;
+            while (pos < fileLen) {
+                long partId = readUmpVarInt(raf);
+                if (partId < 0L) {
+                    break;
+                }
+                long partSize = readUmpVarInt(raf);
+                if (partSize < 0L) {
+                    break;
+                }
+                pos = raf.getFilePointer();
+                if (partSize > fileLen - pos) {
+                    break;
+                }
+                if (partId == UMPPartId.NEXT_REQUEST_POLICY && partSize > 0L && partSize <= 4096L) {
+                    byte[] payload = new byte[(int) partSize];
+                    raf.readFully(payload);
+                    NextRequestPolicy policy = NextRequestPolicy.parseFrom(payload);
+                    if (policy.hasPlaybackCookie()) {
+                        byte[] cookie = policy.getPlaybackCookie().toByteArray();
+                        if (cookie.length > 0) {
+                            lastCookie = cookie;
+                        }
+                    }
+                    pos += partSize;
+                } else {
+                    pos += partSize;
+                    raf.seek(pos);
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best-effort cookie rolling; live stream cookie remains valid fallback.
+        }
+        return lastCookie;
+    }
+
+    private static long readUmpVarInt(RandomAccessFile raf) throws IOException {
+        int b0 = raf.read();
+        if (b0 < 0) {
+            return -1L;
+        }
+        int size = b0 < 128 ? 1 : b0 < 192 ? 2 : b0 < 224 ? 3 : b0 < 240 ? 4 : 5;
+        long result = 0L;
+        int shift = 0;
+        if (size != 5) {
+            shift = 8 - size;
+            int mask = (1 << shift) - 1;
+            result = b0 & mask;
+        }
+        for (int i = 1; i < size; i++) {
+            int b = raf.read();
+            if (b < 0) {
+                return -1L;
+            }
+            result |= ((long) b) << shift;
+            shift += 8;
+        }
+        return result;
+    }
+
     private static boolean commitChunk(
-            long expectedGen, String expectedVideoId, int trackType, File tmpFile,
+            long expectedGen, String expectedVideoId, int trackType, int jobSessionId,
+            @Nullable byte[] nextCookie, File tmpFile,
             CachedChunk chunk, boolean endOfTrack, long durationMs) {
         List<File> replacedFiles = null;
         synchronized (sLock) {
@@ -1028,6 +1161,10 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
                 tc.prefetchCursorSeq = chunk.lastSeq;
                 tc.prefetchCursorSegStartMs = chunk.lastSegStartMs;
                 tc.prefetchCursorSegDurMs = chunk.lastSegDurMs;
+            }
+            if (nextCookie != null && nextCookie.length > 0 && tc.sessionId == jobSessionId) {
+                tc.prefetchPlaybackCookie = nextCookie;
+                tc.prefetchCookieSessionId = jobSessionId;
             }
             if (endOfTrack || (durationMs > 0L && chunk.endMs >= durationMs - 1_000L)) {
                 tc.reachedEof = true;

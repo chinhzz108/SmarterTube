@@ -436,6 +436,17 @@ public class SabrStream {
     }
 
     /**
+     * True only once the server has explicitly confirmed the poToken is accepted ({@link PoTokenStatus#OK}
+     * or {@link PoTokenStatus#NOT_REQUIRED}) and no unthrown SABR error is pending. Used by background VOD
+     * prefetchers so they never interfere while attestation is pending or failing.
+     */
+    public boolean isProtectionOk() {
+        PoTokenStatus status = protectionStatus;
+        return (status == PoTokenStatus.OK || status == PoTokenStatus.NOT_REQUIRED)
+                && processor.getUnthrownError() == null;
+    }
+
+    /**
      * The NextRequestPolicy parts read so far: compared with the count when a request was made, one came in its answer
      */
     public int getNextRequestPolicyCount() {
@@ -456,6 +467,10 @@ public class SabrStream {
 
     public StreamerContext createStreamerContext() {
         return processor.createStreamerContext();
+    }
+
+    public StreamerContext createStreamerContext(@Nullable byte[] overridePlaybackCookie) {
+        return processor.createStreamerContext(overridePlaybackCookie);
     }
 
     private SabrPart parsePart(UMPPart part) {

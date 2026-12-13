@@ -979,6 +979,7 @@ pub const UMP_FLAG_REDIRECT: i64 = 1;
 pub const UMP_FLAG_ERROR: i64 = 2;
 pub const UMP_FLAG_RELOAD: i64 = 4;
 pub const UMP_FLAG_END_OF_TRACK: i64 = 8;
+pub const UMP_FLAG_ATT_PENDING: i64 = 16;
 
 /// Reads a YouTube UMP variable-length integer (1..5 bytes, matching `UMPDecoder.java`)
 /// and returns `(value, bytes_consumed)`.
@@ -1343,9 +1344,12 @@ pub fn scan_ump_file(path: &str, expected_itag: i32) -> [i64; 9] {
                     break;
                 }
                 pos = part_end;
-                // Status 3 == ATTESTATION_REQUIRED: server rejects media delivery for this session.
-                if parse_stream_protection_status(&scratch) == 3 {
-                    control_flags |= UMP_FLAG_ERROR;
+                match parse_stream_protection_status(&scratch) {
+                    // Status 2 == ATTESTATION_PENDING: pause background prefetch until live stream gets OK.
+                    2 => control_flags |= UMP_FLAG_ATT_PENDING,
+                    // Status 3 == ATTESTATION_REQUIRED: server rejects media delivery for this session.
+                    3 => control_flags |= UMP_FLAG_ERROR,
+                    _ => {}
                 }
             }
             UMP_END_OF_TRACK => {
@@ -2169,11 +2173,23 @@ mod tests {
         let fpath = dir.join("song_251.ump");
         std::fs::write(&fpath, &ump).unwrap();
 
-        // scan_ump_file accepts ATTESTATION_PENDING (2) and detects END_OF_TRACK
+        // scan_ump_file flags ATTESTATION_PENDING (2) via UMP_FLAG_ATT_PENDING (without UMP_FLAG_ERROR)
+        // and detects END_OF_TRACK
         let meta = scan_ump_file(&fpath.to_string_lossy(), 251);
         assert_eq!(meta[0], 6);
         assert_eq!(meta[8] & UMP_FLAG_ERROR, 0);
+        assert_ne!(meta[8] & UMP_FLAG_ATT_PENDING, 0);
         assert_ne!(meta[8] & UMP_FLAG_END_OF_TRACK, 0);
+
+        // STREAM_PROTECTION_STATUS == OK (1) sets NEITHER UMP_FLAG_ATT_PENDING NOR UMP_FLAG_ERROR
+        let mut ok_sps = Vec::new();
+        write_ump_varint(&mut ok_sps, UMP_STREAM_PROTECTION_STATUS);
+        write_ump_varint(&mut ok_sps, 2);
+        ok_sps.extend_from_slice(&[0x08, 0x01]);
+        let p_ok = dir.join("att_ok.ump");
+        std::fs::write(&p_ok, &ok_sps).unwrap();
+        let ok_meta = scan_ump_file(&p_ok.to_string_lossy(), 251);
+        assert_eq!(ok_meta[8] & (UMP_FLAG_ATT_PENDING | UMP_FLAG_ERROR), 0);
 
         // First 10s window (seq 1..2): keeps meta + seg 1..2, strips controls + seg 3..6 + END_OF_TRACK!
         let w1 = plan_ump_window_ranges(&fpath.to_string_lossy(), 251, 0, 1, 10_000);

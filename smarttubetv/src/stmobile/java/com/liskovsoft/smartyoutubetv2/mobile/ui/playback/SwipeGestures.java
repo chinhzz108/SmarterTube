@@ -393,8 +393,7 @@ final class SwipeGestures {
     }
 
     private void applyHorizontalSeek(float dx) {
-        long span = SwipeGesturePolicy.computeSeekSpanMs(mSeekDurationMs);
-        long deltaMs = span > 0 ? Math.round((dx / (float) mAreaWidth) * span) : 0L;
+        long deltaMs = SwipeGesturePolicy.computeSeekDeltaMs(dx, mAreaWidth, mSeekDurationMs);
         mSeekTargetMs = Math.max(0L, Math.min(mSeekDurationMs, mSeekStartMs + deltaMs));
         long appliedDeltaSec = (mSeekTargetMs - mSeekStartMs) / 1000L;
 

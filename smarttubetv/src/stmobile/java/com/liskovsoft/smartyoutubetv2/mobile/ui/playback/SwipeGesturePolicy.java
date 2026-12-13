@@ -9,8 +9,8 @@ final class SwipeGesturePolicy {
     static final int ZONE_CENTER = 1;
     static final int ZONE_RIGHT = 2;
 
-    static final long MIN_SEEK_SPAN_MS = 30_000L;
-    static final long MAX_SEEK_SPAN_MS = 90_000L;
+    static final long MIN_SEEK_SPAN_MS = 60_000L;
+    static final long MAX_SEEK_SPAN_MS = 240_000L;
 
     private SwipeGesturePolicy() {}
 
@@ -50,13 +50,29 @@ final class SwipeGesturePolicy {
         return Math.max(0f, Math.min(1f, clampedRaw / (float) Math.max(denom, 1)));
     }
 
-    /** Compute horizontal seek span across one full video-width drag. */
+    /** Compute base horizontal seek span across one full video-width drag. */
     static long computeSeekSpanMs(long durationMs) {
         if (durationMs <= 0L) {
             return 0L;
         }
         long floor = Math.min(durationMs, MIN_SEEK_SPAN_MS);
-        return Math.max(floor, Math.min(MAX_SEEK_SPAN_MS, durationMs / 2L));
+        return Math.max(floor, Math.min(MAX_SEEK_SPAN_MS, (durationMs * 3L) / 4L));
+    }
+
+    /**
+     * Progressive horizontal scrub curve: small nudges stay easy to fine-tune while wider swipes
+     * accelerate smoothly (~1 min at 25% width, ~2m18s at 50% width, ~6 min at full width on long videos).
+     */
+    static long computeSeekDeltaMs(float dxPx, int areaWidthPx, long durationMs) {
+        long span = computeSeekSpanMs(durationMs);
+        if (span <= 0L || areaWidthPx <= 0 || dxPx == 0f) {
+            return 0L;
+        }
+        float frac = dxPx / (float) areaWidthPx;
+        float abs = Math.abs(frac);
+        float curved = 0.80f * abs + 0.70f * abs * abs;
+        long mag = Math.round(curved * span);
+        return frac >= 0f ? mag : -mag;
     }
 
     /** True when the initial touch inside the player surface may start a swipe gesture. */

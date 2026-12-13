@@ -28,14 +28,27 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
     private static final long STREAM_END_THRESHOLD_MS = 180_000;
     private static final long VIDEO_END_THRESHOLD_MS = 3_000;
     private static final int MAX_SABR_ERROR_FIX_ATTEMPTS = 1;
+    private static final int MAX_POTOKEN_SILENT_FIX_ATTEMPTS = 3;
+    private static final int MAX_SILENT_SOURCE_ERROR_ATTEMPTS = 3;
     static final int LONG_BUFFERING_RELOAD_ONLY = 0;
     static final int LONG_BUFFERING_DNS_FIX = 1;
     static final int LONG_BUFFERING_SWITCH_CLIENT_SILENT = 2;
     static final int LONG_BUFFERING_SWITCH_CLIENT_TOAST = 3;
+    static final int POTOKEN_ACTION_SWITCH_CLIENT_SILENT = 0;
+    static final int POTOKEN_ACTION_SWITCH_CLIENT_NOW_SILENT = 1;
+    static final int POTOKEN_ACTION_SWITCH_CLIENT_TOAST = 2;
+    static final int POTOKEN_ACTION_FALLTHROUGH = 3;
+    static final int SOURCE_ACTION_SWITCH_CLIENT_SILENT = 0;
+    static final int SOURCE_ACTION_SWITCH_CLIENT_NOW_SILENT = 1;
+    static final int SOURCE_ACTION_SWITCH_CLIENT_NOW_TOAST = 2;
     private final BufferingDetector mBufferingDetector = new BufferingDetector(this);
     private VideoLoaderController mVideoLoaderController;
     private String mSabrErrorFixVideoId;
     private int mSabrErrorFixAttempts;
+    private String mPoTokenFixVideoId;
+    private int mPoTokenFixAttempts;
+    private String mSourceErrorFixVideoId;
+    private int mSourceErrorFixAttempts;
     private String mStallRecoverVideoId;
     private int mStallRecoverAttempts;
     /** An error/stall fix was skipped because the device was offline; the player may be dead (ERROR state). */
@@ -202,11 +215,20 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
     @Override
     public void onNewVideo(Video item) {
         sErrorSkippedOffline = false;
-        // Preserve stall recovery counter across reloadVideo() of the same video so the
-        // 2nd stall attempt can escalate cleanly to LONG_BUFFERING_SWITCH_CLIENT_SILENT.
-        if (item == null || !Helpers.equals(item.videoId, mStallRecoverVideoId)) {
+        String newVideoId = item != null ? item.videoId : null;
+        // Preserve recovery counters across reloadVideo() of the same video so repeated PoToken /
+        // source / stall failures escalate cleanly to a non-PoToken client instead of looping.
+        if (newVideoId == null || !Helpers.equals(newVideoId, mStallRecoverVideoId)) {
             mStallRecoverAttempts = 0;
             mStallRecoverVideoId = null;
+        }
+        if (newVideoId == null || !Helpers.equals(newVideoId, mPoTokenFixVideoId)) {
+            mPoTokenFixAttempts = 0;
+            mPoTokenFixVideoId = null;
+        }
+        if (newVideoId == null || !Helpers.equals(newVideoId, mSourceErrorFixVideoId)) {
+            mSourceErrorFixAttempts = 0;
+            mSourceErrorFixVideoId = null;
         }
         mBufferingDetector.start();
     }
@@ -216,6 +238,10 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
         sErrorSkippedOffline = false;
         mStallRecoverAttempts = 0;
         mStallRecoverVideoId = null;
+        mPoTokenFixAttempts = 0;
+        mPoTokenFixVideoId = null;
+        mSourceErrorFixAttempts = 0;
+        mSourceErrorFixVideoId = null;
         mBufferingDetector.reset();
     }
 
@@ -224,6 +250,10 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
         sErrorSkippedOffline = false;
         mStallRecoverAttempts = 0;
         mStallRecoverVideoId = null;
+        mPoTokenFixAttempts = 0;
+        mPoTokenFixVideoId = null;
+        mSourceErrorFixAttempts = 0;
+        mSourceErrorFixVideoId = null;
         mBufferingDetector.reset();
     }
 
@@ -254,10 +284,9 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
             return;
         }
 
-        // The real error usually is wrapped inside ExoPlayer error wrapper
-        if (error != null && error.getCause() != null) {
-            error = error.getCause();
-        }
+        // Unwrap ExoPlayer / Loader wrappers so deeply nested SABR errors (PoTokenError,
+        // SabrReloadPlayerError, SabrBackoffError, SabrProtocolError) always reach SABR recovery.
+        error = unwrapEngineError(error);
 
         if (applySabrErrorAction(error)) {
             return;
@@ -265,11 +294,102 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
 
         applyEngineErrorAction(type, rendererIndex, error);
     }
-    
+
+    static Throwable unwrapEngineError(Throwable error) {
+        if (error == null) {
+            return null;
+        }
+        Throwable cursor = error;
+        for (int depth = 0; depth < 8 && cursor != null; depth++) {
+            if (cursor instanceof SabrStreamError) {
+                return cursor;
+            }
+            Throwable next = cursor.getCause();
+            if (next == null || next == cursor) {
+                break;
+            }
+            cursor = next;
+        }
+        return error.getCause() != null ? error.getCause() : error;
+    }
+
+    /**
+     * Decides escalation strategy for {@link PoTokenError} (e.g. {@code PENDING} / {@code INVALID}).
+     * On phone ({@code isNetworkErrorFixingDisabled == true}), silently refreshes PoToken cache on
+     * attempt 1 and forces switching to subsequent clients (escaping PoToken-bound TV/TV_SAMSUNG to
+     * VISIONOS/TV_DOWNGRADED) on attempts 2-3 without flashing "Lỗi phát không mong muốn".
+     */
+    static int decidePoTokenErrorAction(boolean isNetworkErrorFixingDisabled, int attemptNumber) {
+        if (isNetworkErrorFixingDisabled) {
+            if (attemptNumber <= 1) {
+                return POTOKEN_ACTION_SWITCH_CLIENT_SILENT;
+            }
+            if (attemptNumber <= MAX_POTOKEN_SILENT_FIX_ATTEMPTS) {
+                return POTOKEN_ACTION_SWITCH_CLIENT_NOW_SILENT;
+            }
+            return POTOKEN_ACTION_FALLTHROUGH;
+        }
+        return attemptNumber <= MAX_SABR_ERROR_FIX_ATTEMPTS
+                ? POTOKEN_ACTION_SWITCH_CLIENT_TOAST
+                : POTOKEN_ACTION_FALLTHROUGH;
+    }
+
+    /**
+     * Decides recovery strategy for {@code ERROR_TYPE_SOURCE} with {@code RENDERER_INDEX_UNKNOWN}
+     * (HTTP 403, SabrProtocolError, BrokenResponseError, transient CDN glitches).
+     * On phone ({@code isNetworkErrorFixingDisabled == true}), silently falls back across clients
+     * for up to 3 attempts instead of flashing "Lỗi nguồn không xác định" on the very first glitch.
+     */
+    static int decideUnknownSourceErrorAction(
+            boolean isPlayable,
+            boolean isNetworkErrorFixingDisabled,
+            int attemptNumber) {
+        if (isNetworkErrorFixingDisabled) {
+            if (isPlayable && attemptNumber <= 1) {
+                return SOURCE_ACTION_SWITCH_CLIENT_SILENT;
+            }
+            if (attemptNumber <= MAX_SILENT_SOURCE_ERROR_ATTEMPTS) {
+                return SOURCE_ACTION_SWITCH_CLIENT_NOW_SILENT;
+            }
+            return SOURCE_ACTION_SWITCH_CLIENT_NOW_TOAST;
+        }
+        return !isPlayable
+                ? SOURCE_ACTION_SWITCH_CLIENT_NOW_TOAST
+                : SOURCE_ACTION_SWITCH_CLIENT_SILENT;
+    }
+
     private boolean applySabrErrorAction(Throwable error) {
         Video video = getVideo();
 
-        if (!(error instanceof SabrStreamError) || video == null || checkAttempts(video)) {
+        if (!(error instanceof SabrStreamError) || video == null) {
+            return false;
+        }
+
+        boolean isMobileSilent = getPlayerTweaksData().isNetworkErrorFixingDisabled();
+
+        if (error instanceof PoTokenError) {
+            int attempt = nextPoTokenAttempt(video);
+            int action = decidePoTokenErrorAction(isMobileSilent, attempt);
+            if (action == POTOKEN_ACTION_FALLTHROUGH) {
+                return false;
+            }
+            if (action == POTOKEN_ACTION_SWITCH_CLIENT_NOW_SILENT) {
+                Log.w(TAG, "Silent PoToken client switchNow (attempt=%s, error=%s)", attempt, error.getMessage());
+                YouTubeServiceManager.instance().invalidateFormatCache();
+                YouTubeServiceManager.instance().switchNextClientNow();
+            } else if (action == POTOKEN_ACTION_SWITCH_CLIENT_SILENT) {
+                Log.w(TAG, "Silent PoToken cache refresh / client switch (attempt=%s, error=%s)", attempt, error.getMessage());
+                YouTubeServiceManager.instance().invalidateFormatCache();
+                YouTubeServiceManager.instance().switchNextClient();
+            } else {
+                YouTubeServiceManager.instance().switchNextClient();
+                MessageHelpers.showLongMessage(getContext(), "%s. Attempt: %s", error.getMessage(), attempt);
+            }
+            mVideoLoaderController.reloadVideo();
+            return true;
+        }
+
+        if (!(error instanceof SabrReloadPlayerError || error instanceof SabrBackoffError) || checkAttempts(video)) {
             return false;
         }
 
@@ -277,21 +397,37 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
             // SABR server sent ReloadPlayerResponse. It won't send any media until the player response is re-fetched with the token.
             SabrReloadPlayerError reloadError = (SabrReloadPlayerError) error;
             YouTubeServiceManager.instance().reloadPlayerResponse(video.videoId, reloadError.reloadPlaybackToken);
-        } else if (error instanceof SabrBackoffError) {
+        } else {
             // The server told us to back off, honor it instead of re-requesting
             // immediately - otherwise we burn exactly the waiting period the server asked for.
             // SABR may hang if the server issues a high backoffTime
             YouTubeServiceManager.instance().invalidateFormatCache();
-        } else if (error instanceof PoTokenError) {
-            // SABR server stopped sending media pending the poToken's attestation
-            YouTubeServiceManager.instance().switchNextClient();
-        } else {
-            return false;
         }
 
-        MessageHelpers.showLongMessage(getContext(), "%s. Attempt: %s", error.getMessage(), mSabrErrorFixAttempts);
+        if (isMobileSilent) {
+            Log.w(TAG, "Silent SABR recovery (%s, attempt=%s)", error.getMessage(), mSabrErrorFixAttempts);
+        } else {
+            MessageHelpers.showLongMessage(getContext(), "%s. Attempt: %s", error.getMessage(), mSabrErrorFixAttempts);
+        }
         mVideoLoaderController.reloadVideo();
         return true;
+    }
+
+    private int nextPoTokenAttempt(Video video) {
+        if (!Helpers.equals(video.videoId, mPoTokenFixVideoId)) {
+            mPoTokenFixVideoId = video.videoId;
+            mPoTokenFixAttempts = 0;
+        }
+        return ++mPoTokenFixAttempts;
+    }
+
+    private int nextSourceErrorAttempt(Video video) {
+        String videoId = video != null ? video.videoId : null;
+        if (!Helpers.equals(videoId, mSourceErrorFixVideoId)) {
+            mSourceErrorFixVideoId = videoId;
+            mSourceErrorFixAttempts = 0;
+        }
+        return ++mSourceErrorFixAttempts;
     }
 
     private boolean checkAttempts(Video video) {
@@ -355,13 +491,22 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
                 disableSubtitles(); // Response code: 429
             } else if (isGeneralError && getPlayerTweaksData().isHighBitrateFormatsEnabled()) {
                 getPlayerTweaksData().setHighBitrateFormatsEnabled(false); // Response code: 429
-            } else if (!mBufferingDetector.isPlayable()) { // Response code: 403
-                // The stream fails instantly if nParam isn't correct.
-                // Note, nParam generation strictly tied to the client but some reported that OkHttp could help.
-                YouTubeServiceManager.instance().switchNextClientNow();
-                showMessage = true;
             } else {
-                YouTubeServiceManager.instance().switchNextClient(); // Response code: 403
+                int sourceAttempt = nextSourceErrorAttempt(getVideo());
+                int sourceAction = decideUnknownSourceErrorAction(
+                        mBufferingDetector.isPlayable(),
+                        getPlayerTweaksData().isNetworkErrorFixingDisabled(),
+                        sourceAttempt);
+                YouTubeServiceManager.instance().invalidateFormatCache();
+                if (sourceAction == SOURCE_ACTION_SWITCH_CLIENT_NOW_TOAST) {
+                    YouTubeServiceManager.instance().switchNextClientNow();
+                    showMessage = true;
+                } else if (sourceAction == SOURCE_ACTION_SWITCH_CLIENT_NOW_SILENT) {
+                    Log.w(TAG, "Silent client fallback on source error (attempt=%s, error=%s)", sourceAttempt, errorContent);
+                    YouTubeServiceManager.instance().switchNextClientNow();
+                } else {
+                    YouTubeServiceManager.instance().switchNextClient(); // Response code: 403
+                }
             }
         } else if (type == PlayerEventListener.ERROR_TYPE_RENDERER && rendererIndex == PlayerEventListener.RENDERER_INDEX_SUBTITLE) {
             // "Response code: 429" (subtitle error)
@@ -379,7 +524,9 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
             restartEngine = false;
         } else if (type == PlayerEventListener.ERROR_TYPE_UNEXPECTED) {
             if (error instanceof PoTokenError) {
-                YouTubeServiceManager.instance().switchNextClient();
+                YouTubeServiceManager.instance().invalidateFormatCache();
+                YouTubeServiceManager.instance().switchNextClientNow();
+                restartEngine = false;
             } else if (error instanceof NullPointerException) {
                 // SABR extractor throws NPE on subtitle error
                 // NOTE: the engine should be restarted
@@ -395,7 +542,7 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
 
         if (showMessage) {
             MessageHelpers.showLongMessage(getContext(), errorMessage);
-            if (getPlayer() != null) {
+            if (getPlayer() != null && !getPlayerTweaksData().isNetworkErrorFixingDisabled()) {
                 getPlayer().setTitle(errorContent);
             }
         }
@@ -480,7 +627,7 @@ public class ErrorFixerController extends BasePlayerController implements OnLong
 
         if (!Helpers.containsAny(message, "fromNullable result is null")) {
             MessageHelpers.showLongMessage(getContext(), fullMsg);
-            if (getPlayer() != null) {
+            if (getPlayer() != null && !getPlayerTweaksData().isNetworkErrorFixingDisabled()) {
                 getPlayer().setTitle(fullMsg);
             }
         }

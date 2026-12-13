@@ -2,6 +2,8 @@ package com.google.android.exoplayer2.source.sabr.parser;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -11,6 +13,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.source.sabr.parser.exceptions.BrokenPartError;
 import com.google.android.exoplayer2.source.sabr.parser.exceptions.BrokenResponseError;
+import com.google.android.exoplayer2.source.sabr.parser.exceptions.PoTokenError;
 import com.google.android.exoplayer2.source.sabr.parser.exceptions.UnknownPartError;
 import com.google.android.exoplayer2.source.sabr.parser.misc.SabrExtractorInput;
 import com.google.android.exoplayer2.source.sabr.parser.models.AudioSelector;
@@ -20,10 +23,12 @@ import com.google.android.exoplayer2.source.sabr.protos.misc.FormatId;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.FormatInitializationMetadata;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.MediaHeader;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.NextRequestPolicy;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.PlaybackCookie;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.ReloadPlayerResponse;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.SabrRedirect;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.StreamProtectionStatus;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.StreamProtectionStatus.Status;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.StreamerContext;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.StreamerContext.ClientInfo;
 import com.google.android.exoplayer2.testutil.FakeExtractorInput;
 
@@ -198,6 +203,48 @@ public class SabrStreamBrokenResponseTest {
         assertEquals(originalUrl, sabrStream.getUrl());
         assertTrue(sabrStream.isEndOfTrackReached());
         assertEquals(5_000L, sabrStream.getSegmentStartTimeMs(ITAG));
+    }
+
+    /**
+     * Verifies {@link SabrStream#isProtectionOk()} gates background prefetch until the server
+     * confirms Status.OK, and {@link SabrStream#createStreamerContext(byte[])} overrides only the
+     * prefetch request's playbackCookie without mutating the live stream's cookie.
+     */
+    @Test
+    public void protectionOkGateAndRollingPlaybackCookieOverride() throws Exception {
+        SabrStream sabrStream = newStream();
+        assertFalse(sabrStream.isProtectionOk());
+
+        // ATTESTATION_PENDING keeps prefetch gate closed and records unthrown PoTokenError
+        ByteArrayOutputStream pending = new ByteArrayOutputStream();
+        part(pending, UMPPartId.STREAM_PROTECTION_STATUS,
+                StreamProtectionStatus.newBuilder().setStatus(Status.ATTESTATION_PENDING).build().toByteArray());
+        read(sabrStream, pending.toByteArray());
+        assertFalse(sabrStream.isProtectionOk());
+        assertNotNull(sabrStream.getUnthrownError());
+        assertTrue(sabrStream.getUnthrownError() instanceof PoTokenError);
+
+        // Status.OK + NextRequestPolicy opens prefetch gate and sets live playbackCookie
+        PlaybackCookie liveCookie = PlaybackCookie.newBuilder().setResolution(1080).setField2(111).build();
+        PlaybackCookie prefetchCookie = PlaybackCookie.newBuilder().setResolution(1080).setField2(222).build();
+        ByteArrayOutputStream okResp = new ByteArrayOutputStream();
+        part(okResp, UMPPartId.STREAM_PROTECTION_STATUS,
+                StreamProtectionStatus.newBuilder().setStatus(Status.OK).build().toByteArray());
+        part(okResp, UMPPartId.NEXT_REQUEST_POLICY,
+                NextRequestPolicy.newBuilder().setPlaybackCookie(liveCookie).build().toByteArray());
+        read(sabrStream, okResp.toByteArray());
+
+        assertTrue(sabrStream.isProtectionOk());
+        assertNull(sabrStream.getUnthrownError());
+
+        StreamerContext liveCtx = sabrStream.createStreamerContext();
+        assertArrayEquals(liveCookie.toByteArray(), liveCtx.getPlaybackCookie().toByteArray());
+
+        StreamerContext prefetchCtx = sabrStream.createStreamerContext(prefetchCookie.toByteArray());
+        assertArrayEquals(prefetchCookie.toByteArray(), prefetchCtx.getPlaybackCookie().toByteArray());
+
+        // Live stream cookie remains untouched after prefetch override
+        assertArrayEquals(liveCookie.toByteArray(), sabrStream.createStreamerContext().getPlaybackCookie().toByteArray());
     }
 
     private static BrokenResponseError readFailure(byte[] response) throws Exception {

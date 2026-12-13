@@ -529,12 +529,27 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
         return Utils.updateQuery(activeStream.getUrl(), "rn", ++sabrRequestNumber);
     }
 
-    public SabrStreamError getUnthrownError() {
+    public synchronized SabrStreamError getUnthrownError() {
         for (SabrStream sabrStream : sabrStreams.values()) {
-            return sabrStream.getUnthrownError();
+            SabrStreamError err = sabrStream.getUnthrownError();
+            if (err != null) {
+                return err;
+            }
         }
 
         return null;
+    }
+
+    /**
+     * Whether background VOD prefetching is safe for {@code trackType}: stream is non-live,
+     * no session refresh is pending, and the server has confirmed PoToken status is OK / NOT_REQUIRED.
+     */
+    public synchronized boolean isProtectionOkForPrefetch(int trackType) {
+        if (isLive() || isSessionRefreshPending()) {
+            return false;
+        }
+        SabrStream activeStream = sabrStreams.get(trackType);
+        return activeStream != null && activeStream.isProtectionOk();
     }
 
     public VideoPlaybackAbrRequest createVideoPlaybackAbrRequest(int trackType, boolean isInit) {
@@ -542,7 +557,7 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
     }
 
     public VideoPlaybackAbrRequest createVideoPlaybackAbrRequest(int trackType, boolean isInit, long seekTimeUs) {
-        return createVideoPlaybackAbrRequest(trackType, isInit, seekTimeUs, null, false);
+        return createVideoPlaybackAbrRequest(trackType, isInit, seekTimeUs, null, false, null);
     }
 
     /**
@@ -558,6 +573,18 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
             int lastSeq,
             long lastSegStartMs,
             long lastSegDurMs) {
+        return createVodPrefetchRequestBytes(
+                trackType, startTimeMs, templateHeader, lastSeq, lastSegStartMs, lastSegDurMs, null);
+    }
+
+    public synchronized byte[] createVodPrefetchRequestBytes(
+            int trackType,
+            long startTimeMs,
+            @Nullable MediaHeader templateHeader,
+            int lastSeq,
+            long lastSegStartMs,
+            long lastSegDurMs,
+            @Nullable byte[] overridePlaybackCookie) {
         MediaHeader lastSegment = templateHeader != null
                 ? templateHeader.toBuilder()
                         .setSequenceNumber(Math.max(1, lastSeq))
@@ -565,16 +592,18 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
                         .setDurationMs(Math.max(1_000L, lastSegDurMs))
                         .build()
                 : null;
-        return createVideoPlaybackAbrRequest(trackType, false, startTimeMs * 1_000L, lastSegment, true).toByteArray();
+        return createVideoPlaybackAbrRequest(
+                trackType, false, startTimeMs * 1_000L, lastSegment, true, overridePlaybackCookie).toByteArray();
     }
 
     public VideoPlaybackAbrRequest createLiveRequestAfter(int trackType, MediaHeader lastSegment) {
         return createVideoPlaybackAbrRequest(trackType, false,
-                (lastSegment.getStartMs() + lastSegment.getDurationMs()) * 1_000L, lastSegment, false);
+                (lastSegment.getStartMs() + lastSegment.getDurationMs()) * 1_000L, lastSegment, false, null);
     }
 
     private synchronized VideoPlaybackAbrRequest createVideoPlaybackAbrRequest(int trackType, boolean isInit, long seekTimeUs,
-                                                                  @Nullable MediaHeader lastSegment, boolean isPrefetch) {
+                                                                  @Nullable MediaHeader lastSegment, boolean isPrefetch,
+                                                                  @Nullable byte[] overridePlaybackCookie) {
         SabrStream activeStream = sabrStreams.get(trackType);
 
         if (activeStream == null) {
@@ -648,7 +677,7 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
                                 Base64.decode(videoPlaybackUstreamerConfig, Base64.URL_SAFE)
                         )
                 )
-                .setStreamerContext(createStreamerContext(trackType))
+                .setStreamerContext(createStreamerContext(trackType, overridePlaybackCookie))
                 .build();
 
         if (!isPrefetch) {
@@ -873,13 +902,13 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
         return new ArrayList<>(formatSelector.formatIds);
     }
 
-    private StreamerContext createStreamerContext(int trackType) {
+    private StreamerContext createStreamerContext(int trackType, @Nullable byte[] overridePlaybackCookie) {
         SabrStream activeStream = sabrStreams.get(trackType);
 
         if (activeStream == null) {
             throw new IllegalStateException("Active SabrStream not found for track type " + trackType);
         }
 
-        return activeStream.createStreamerContext();
+        return activeStream.createStreamerContext(overridePlaybackCookie);
     }
 }

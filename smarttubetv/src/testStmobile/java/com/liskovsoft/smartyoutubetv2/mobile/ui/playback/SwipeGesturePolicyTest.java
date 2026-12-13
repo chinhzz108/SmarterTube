@@ -37,12 +37,26 @@ public class SwipeGesturePolicyTest {
     }
 
     @Test
-    public void seekSpanAdaptsToShortAndLongVideos() {
+    public void seekSpanAndProgressiveDeltaAccelerateSmoothly() {
         assertEquals(0L, SwipeGesturePolicy.computeSeekSpanMs(0L));
         assertEquals(18_000L, SwipeGesturePolicy.computeSeekSpanMs(18_000L));
-        assertEquals(30_000L, SwipeGesturePolicy.computeSeekSpanMs(45_000L));
-        assertEquals(60_000L, SwipeGesturePolicy.computeSeekSpanMs(120_000L));
-        assertEquals(90_000L, SwipeGesturePolicy.computeSeekSpanMs(1_800_000L));
+        assertEquals(60_000L, SwipeGesturePolicy.computeSeekSpanMs(70_000L));
+        assertEquals(135_000L, SwipeGesturePolicy.computeSeekSpanMs(180_000L));
+        assertEquals(240_000L, SwipeGesturePolicy.computeSeekSpanMs(1_800_000L));
+
+        // 24-min anime (1_440_000ms -> span=240_000ms):
+        // Small 5% nudge stays precise (~10s)
+        long small = SwipeGesturePolicy.computeSeekDeltaMs(50f, 1000, 1_440_000L);
+        assertTrue("small nudge should stay fine: " + small, small >= 8_000L && small <= 12_000L);
+        // Comfortable 25% thumb swipe covers ~58s (fast, responsive!)
+        long comfort = SwipeGesturePolicy.computeSeekDeltaMs(250f, 1000, 1_440_000L);
+        assertTrue("25% swipe should jump ~1m: " + comfort, comfort >= 55_000L && comfort <= 62_000L);
+        // Half-screen 50% swipe covers ~2m18s (skips OP/ED in one swipe)
+        long half = SwipeGesturePolicy.computeSeekDeltaMs(500f, 1000, 1_440_000L);
+        assertTrue("50% swipe should jump >2m: " + half, half >= 130_000L && half <= 145_000L);
+        // Backward drag is symmetric and negative
+        assertEquals(-half, SwipeGesturePolicy.computeSeekDeltaMs(-500f, 1000, 1_440_000L));
+        assertEquals(0L, SwipeGesturePolicy.computeSeekDeltaMs(0f, 1000, 1_440_000L));
     }
 
     @Test
