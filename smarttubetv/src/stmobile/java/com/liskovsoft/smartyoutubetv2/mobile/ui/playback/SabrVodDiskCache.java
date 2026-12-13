@@ -13,9 +13,7 @@ import androidx.annotation.Nullable;
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.source.sabr.SabrVodDiskCacheHook;
 import com.google.android.exoplayer2.source.sabr.manifest.SabrManifest;
-import com.google.android.exoplayer2.source.sabr.parser.ump.UMPPartId;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.MediaHeader;
-import com.google.android.exoplayer2.source.sabr.protos.videostreaming.NextRequestPolicy;
 import com.google.android.exoplayer2.upstream.CancelableDataSource;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSpec;
@@ -29,7 +27,6 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.RandomAccessFile;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -947,7 +944,7 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
 
             // Roll NEXT_REQUEST_POLICY.playbackCookie for subsequent prefetch POSTs without mutating
             // live SabrStream state.
-            byte[] nextCookie = extractPlaybackCookieFromUmp(tmpFile);
+            byte[] nextCookie = SabrManifest.extractPlaybackCookieFromUmp(tmpFile);
 
             // Commit verified .ump chunk onto Flash atomically under sLock with generation validation!
             String xtagsPart = job.xtags.isEmpty() ? "" : ("_x" + Integer.toHexString(job.xtags.hashCode()));
@@ -1034,81 +1031,6 @@ final class SabrVodDiskCache implements SabrVodDiskCacheHook {
             TrackCache tc = trackType == C.TRACK_TYPE_VIDEO ? sVideo : sAudio;
             tc.prefetchPlaybackCookie = null;
         }
-    }
-
-    /**
-     * Streams a UMP file seeking directly past multi-MB MEDIA payloads and extracts the latest
-     * {@code NextRequestPolicy.playback_cookie} bytes (part id 35), or null if absent/invalid.
-     */
-    @Nullable
-    static byte[] extractPlaybackCookieFromUmp(File file) {
-        if (file == null || !file.exists()) {
-            return null;
-        }
-        long fileLen = file.length();
-        if (fileLen <= 0L) {
-            return null;
-        }
-        byte[] lastCookie = null;
-        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
-            long pos = 0L;
-            while (pos < fileLen) {
-                long partId = readUmpVarInt(raf);
-                if (partId < 0L) {
-                    break;
-                }
-                long partSize = readUmpVarInt(raf);
-                if (partSize < 0L) {
-                    break;
-                }
-                pos = raf.getFilePointer();
-                if (partSize > fileLen - pos) {
-                    break;
-                }
-                if (partId == UMPPartId.NEXT_REQUEST_POLICY && partSize > 0L && partSize <= 4096L) {
-                    byte[] payload = new byte[(int) partSize];
-                    raf.readFully(payload);
-                    NextRequestPolicy policy = NextRequestPolicy.parseFrom(payload);
-                    if (policy.hasPlaybackCookie()) {
-                        byte[] cookie = policy.getPlaybackCookie().toByteArray();
-                        if (cookie.length > 0) {
-                            lastCookie = cookie;
-                        }
-                    }
-                    pos += partSize;
-                } else {
-                    pos += partSize;
-                    raf.seek(pos);
-                }
-            }
-        } catch (Throwable ignored) {
-            // Best-effort cookie rolling; live stream cookie remains valid fallback.
-        }
-        return lastCookie;
-    }
-
-    private static long readUmpVarInt(RandomAccessFile raf) throws IOException {
-        int b0 = raf.read();
-        if (b0 < 0) {
-            return -1L;
-        }
-        int size = b0 < 128 ? 1 : b0 < 192 ? 2 : b0 < 224 ? 3 : b0 < 240 ? 4 : 5;
-        long result = 0L;
-        int shift = 0;
-        if (size != 5) {
-            shift = 8 - size;
-            int mask = (1 << shift) - 1;
-            result = b0 & mask;
-        }
-        for (int i = 1; i < size; i++) {
-            int b = raf.read();
-            if (b < 0) {
-                return -1L;
-            }
-            result |= ((long) b) << shift;
-            shift += 8;
-        }
-        return result;
     }
 
     private static boolean commitChunk(

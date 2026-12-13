@@ -18,10 +18,12 @@ import com.google.android.exoplayer2.source.sabr.parser.misc.EnabledTrackTypes;
 import com.google.android.exoplayer2.source.sabr.parser.misc.Utils;
 import com.google.android.exoplayer2.source.sabr.parser.models.FormatSelector;
 import com.google.android.exoplayer2.source.sabr.parser.models.SabrFormatMetadata;
+import com.google.android.exoplayer2.source.sabr.parser.ump.UMPPartId;
 import com.google.android.exoplayer2.source.sabr.protos.misc.FormatId;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.BufferedRange;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.ClientAbrState;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.MediaHeader;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.NextRequestPolicy;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.StreamerContext;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.StreamerContext.ClientInfo;
 import com.google.android.exoplayer2.source.sabr.protos.videostreaming.TimeRange;
@@ -29,6 +31,9 @@ import com.google.android.exoplayer2.source.sabr.protos.videostreaming.VideoPlay
 import com.google.protobuf.ByteString;
 import com.liskovsoft.sharedutils.mylogger.Log;
 
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -910,5 +915,80 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
         }
 
         return activeStream.createStreamerContext(overridePlaybackCookie);
+    }
+
+    /**
+     * Streams a UMP file seeking directly past multi-MB MEDIA payloads and extracts the latest
+     * {@code NextRequestPolicy.playback_cookie} bytes (part id 35), or null if absent/invalid.
+     */
+    @Nullable
+    public static byte[] extractPlaybackCookieFromUmp(@Nullable File file) {
+        if (file == null || !file.exists()) {
+            return null;
+        }
+        long fileLen = file.length();
+        if (fileLen <= 0L) {
+            return null;
+        }
+        byte[] lastCookie = null;
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            long pos = 0L;
+            while (pos < fileLen) {
+                long partId = readUmpVarInt(raf);
+                if (partId < 0L) {
+                    break;
+                }
+                long partSize = readUmpVarInt(raf);
+                if (partSize < 0L) {
+                    break;
+                }
+                pos = raf.getFilePointer();
+                if (partSize > fileLen - pos) {
+                    break;
+                }
+                if (partId == UMPPartId.NEXT_REQUEST_POLICY && partSize > 0L && partSize <= 4096L) {
+                    byte[] payload = new byte[(int) partSize];
+                    raf.readFully(payload);
+                    NextRequestPolicy policy = NextRequestPolicy.parseFrom(payload);
+                    if (policy.hasPlaybackCookie()) {
+                        byte[] cookie = policy.getPlaybackCookie().toByteArray();
+                        if (cookie.length > 0) {
+                            lastCookie = cookie;
+                        }
+                    }
+                    pos += partSize;
+                } else {
+                    pos += partSize;
+                    raf.seek(pos);
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best-effort cookie rolling; live stream cookie remains valid fallback.
+        }
+        return lastCookie;
+    }
+
+    private static long readUmpVarInt(RandomAccessFile raf) throws IOException {
+        int b0 = raf.read();
+        if (b0 < 0) {
+            return -1L;
+        }
+        int size = b0 < 128 ? 1 : b0 < 192 ? 2 : b0 < 224 ? 3 : b0 < 240 ? 4 : 5;
+        long result = 0L;
+        int shift = 0;
+        if (size != 5) {
+            shift = 8 - size;
+            int mask = (1 << shift) - 1;
+            result = b0 & mask;
+        }
+        for (int i = 1; i < size; i++) {
+            int b = raf.read();
+            if (b < 0) {
+                return -1L;
+            }
+            result |= ((long) b) << shift;
+            shift += 8;
+        }
+        return result;
     }
 }

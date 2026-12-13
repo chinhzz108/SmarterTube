@@ -11,6 +11,7 @@ import static org.junit.Assert.fail;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
 import com.google.android.exoplayer2.C;
+import com.google.android.exoplayer2.source.sabr.manifest.SabrManifest;
 import com.google.android.exoplayer2.source.sabr.parser.exceptions.BrokenPartError;
 import com.google.android.exoplayer2.source.sabr.parser.exceptions.BrokenResponseError;
 import com.google.android.exoplayer2.source.sabr.parser.exceptions.PoTokenError;
@@ -33,7 +34,10 @@ import com.google.android.exoplayer2.source.sabr.protos.videostreaming.StreamerC
 import com.google.android.exoplayer2.testutil.FakeExtractorInput;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -245,6 +249,61 @@ public class SabrStreamBrokenResponseTest {
 
         // Live stream cookie remains untouched after prefetch override
         assertArrayEquals(liveCookie.toByteArray(), sabrStream.createStreamerContext().getPlaybackCookie().toByteArray());
+    }
+
+    @Test
+    public void extractsLatestRollingPlaybackCookieFromUmpSkippingLargeMedia() throws Exception {
+        PlaybackCookie cookie1 = PlaybackCookie.newBuilder().setResolution(1080).setField2(42).build();
+        PlaybackCookie cookie2 = PlaybackCookie.newBuilder().setResolution(1080).setField2(99).build();
+
+        ByteArrayOutputStream ump = new ByteArrayOutputStream();
+        writeVarPart(ump, UMPPartId.NEXT_REQUEST_POLICY,
+                NextRequestPolicy.newBuilder().setPlaybackCookie(cookie1).build().toByteArray());
+        byte[] fakeMedia = new byte[20_000];
+        fakeMedia[0] = 1;
+        writeVarPart(ump, UMPPartId.MEDIA, fakeMedia);
+        writeVarPart(ump, UMPPartId.NEXT_REQUEST_POLICY,
+                NextRequestPolicy.newBuilder().setPlaybackCookie(cookie2).build().toByteArray());
+
+        File tmp = Files.createTempFile("sabr_cookie_test", ".ump").toFile();
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(ump.toByteArray());
+            }
+            byte[] extracted = SabrManifest.extractPlaybackCookieFromUmp(tmp);
+            assertNotNull(extracted);
+            assertArrayEquals(cookie2.toByteArray(), extracted);
+
+            ByteArrayOutputStream noCookie = new ByteArrayOutputStream();
+            writeVarPart(noCookie, UMPPartId.NEXT_REQUEST_POLICY,
+                    NextRequestPolicy.newBuilder().setBackoffTimeMs(250).build().toByteArray());
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(noCookie.toByteArray());
+            }
+            assertNull(SabrManifest.extractPlaybackCookieFromUmp(tmp));
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+        }
+    }
+
+    private static void writeVarPart(ByteArrayOutputStream out, int partId, byte[] payload) throws Exception {
+        writeUmpVarInt(out, partId);
+        writeUmpVarInt(out, payload.length);
+        out.write(payload);
+    }
+
+    private static void writeUmpVarInt(ByteArrayOutputStream out, int value) {
+        if (value < 128) {
+            out.write(value);
+        } else if (value < 16_384) {
+            out.write((value & 0x3F) | 0x80);
+            out.write((value >> 6) & 0xFF);
+        } else {
+            out.write((value & 0x1F) | 0xC0);
+            out.write((value >> 5) & 0xFF);
+            out.write((value >> 13) & 0xFF);
+        }
     }
 
     private static BrokenResponseError readFailure(byte[] response) throws Exception {
