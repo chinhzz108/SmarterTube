@@ -1990,7 +1990,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     public void onDispatchTouchEvent(MotionEvent event) {
         // Touches below the 16:9 player strip belong to the up-next panel — ignore them.
         View playerView = getView();
-        if (mStripMode && playerView != null && event.getY() > playerView.getBottom()) {
+        if (mStripMode && playerView != null && event.getY() > viewBottomInWindow(playerView)) {
             return;
         }
         // In Shorts mode all touch is managed by interceptPlayerTouch (drag pager + tap-toggle).
@@ -2094,7 +2094,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (isOverlayShown()) return handleOverlayShownTouch(event, playerView);
 
         // Non-Shorts: original phantom-tap guard.
-        if (event.getY() > playerView.getBottom()) return false;
+        if (event.getY() > viewBottomInWindow(playerView)) return false;
         // Tap to pause style (#46): a tap plays/pauses and a double tap seeks, via our own detector
         // (upstream's path shows the controls on touch-down, before a tap can be told apart).
         if (mStyle.tapTogglesPlayback() && mTapDetector != null) {
@@ -2116,9 +2116,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private VelocityTracker mStripVelocity;
 
     /** True only when the touch starts directly on a seek bar (horizontal scrubbing). */
-    private boolean hitsSeekBar(View root, float rawX, float rawY) {
+    private boolean hitsSeekBar(View root, float winX, float winY) {
         if (root == null || root.getVisibility() != View.VISIBLE || root.getAlpha() == 0f
-                || !viewContainsRaw(root, rawX, rawY)) {
+                || !viewContainsInWindow(root, winX, winY)) {
             return false;
         }
         if (root instanceof ModernSeekBar || root instanceof android.widget.SeekBar) {
@@ -2127,7 +2127,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (root instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) root;
             for (int i = 0; i < g.getChildCount(); i++) {
-                if (hitsSeekBar(g.getChildAt(i), rawX, rawY)) {
+                if (hitsSeekBar(g.getChildAt(i), winX, winY)) {
                     return true;
                 }
             }
@@ -2136,7 +2136,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     }
 
     /** True if the touch starts on the video header right below video AND the list is at the very top. */
-    private boolean hitsPortraitHeader(Activity activity, float rawX, float rawY) {
+    private boolean hitsPortraitHeader(Activity activity, float winX, float winY) {
         if (mUpNextList != null && mUpNextList.canScrollVertically(-1)) {
             return false; // Scrolled into recommendations: dragging down scrolls back up to header
         }
@@ -2151,7 +2151,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         };
         for (int id : headerIds) {
             View v = scope.findViewById(id);
-            if (v != null && v.getVisibility() == View.VISIBLE && viewContainsRaw(v, rawX, rawY)) {
+            if (v != null && v.getVisibility() == View.VISIBLE && viewContainsInWindow(v, winX, winY)) {
                 return true;
             }
         }
@@ -2182,12 +2182,12 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                     mStripVelocity.recycle();
                     mStripVelocity = null;
                 }
-                mStripDownX = event.getRawX();
-                mStripDownY = event.getRawY();
+                mStripDownX = event.getX();
+                mStripDownY = event.getY();
                 mStripDragging = false;
                 mStripDragDir = 0;
 
-                boolean inVideo = !isInPipMode() && viewContainsRaw(playerView, mStripDownX, mStripDownY);
+                boolean inVideo = !isInPipMode() && viewContainsInWindow(playerView, mStripDownX, mStripDownY);
                 boolean onSeekBar = inVideo && isOverlayShown()
                         && hitsSeekBar(activity.findViewById(R.id.mobile_modern_chrome), mStripDownX, mStripDownY);
                 boolean inHeader = !isInPipMode() && !inVideo && hitsPortraitHeader(activity, mStripDownX, mStripDownY);
@@ -2197,7 +2197,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 mStripAllowUp = inVideo && !onSeekBar && mStyle.isModern();
                 if (mStripDownInVideo) {
                     mStripVelocity = VelocityTracker.obtain();
-                    addRawVelocity(mStripVelocity, event);
+                    addWindowVelocity(mStripVelocity, event);
                 }
                 return false;
             }
@@ -2207,10 +2207,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                     return false;
                 }
                 if (mStripVelocity != null) {
-                    addRawVelocity(mStripVelocity, event);
+                    addWindowVelocity(mStripVelocity, event);
                 }
-                float dx = event.getRawX() - mStripDownX;
-                float dy = event.getRawY() - mStripDownY;
+                float dx = event.getX() - mStripDownX;
+                float dy = event.getY() - mStripDownY;
                 if (!mStripDragging) {
                     // Forgiving human-thumb hysteresis: only abort if clearly horizontal, never on
                     // minor diagonal jitter at the start of a downward thumb sweep!
@@ -2225,7 +2225,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                     if (dy > downSlop && dy > Math.abs(dx) * slopeRatio) {
                         mStripDragging = true;
                         mStripDragDir = 1;
-                        mStripOriginY = event.getRawY();
+                        mStripOriginY = event.getY();
                         if (mHoldSpeed != null) {
                             mHoldSpeed.release();
                         }
@@ -2242,7 +2242,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                     } else if (mStripAllowUp && -dy > slop && -dy > Math.abs(dx) * 1.15f) {
                         mStripDragging = true;
                         mStripDragDir = -1;
-                        mStripOriginY = event.getRawY();
+                        mStripOriginY = event.getY();
                         if (mHoldSpeed != null) {
                             mHoldSpeed.release();
                         }
@@ -2255,7 +2255,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                     }
                 }
                 if (mStripDragging) {
-                    float dragY = event.getRawY() - mStripOriginY;
+                    float dragY = event.getY() - mStripOriginY;
                     if (mStripDragDir > 0) {
                         if (activity instanceof MobilePlaybackActivity) {
                             ((MobilePlaybackActivity) activity).updateInteractiveMinimize(dragY);
@@ -2282,10 +2282,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             case MotionEvent.ACTION_CANCEL: {
                 boolean wasDragging = mStripDragging;
                 int dir = mStripDragDir;
-                float dragY = event.getRawY() - mStripOriginY;
+                float dragY = event.getY() - mStripOriginY;
                 float vy = 0f;
                 if (mStripVelocity != null) {
-                    addRawVelocity(mStripVelocity, event);
+                    addWindowVelocity(mStripVelocity, event);
                     mStripVelocity.computeCurrentVelocity(1000);
                     vy = mStripVelocity.getYVelocity();
                     mStripVelocity.recycle();
@@ -2336,9 +2336,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         cancel.recycle();
     }
 
-    private static void addRawVelocity(VelocityTracker tracker, MotionEvent event) {
+    private static void addWindowVelocity(VelocityTracker tracker, MotionEvent event) {
         MotionEvent copy = MotionEvent.obtain(event);
-        copy.setLocation(event.getRawX(), event.getRawY());
+        copy.setLocation(event.getX(), event.getY());
         tracker.addMovement(copy);
         copy.recycle();
     }
@@ -2361,9 +2361,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         float edgeX = 16 * density;
         float edgeY = 20 * density;
         int[] loc = new int[2];
-        playerView.getLocationOnScreen(loc);
-        float rx = down.getRawX();
-        float ry = down.getRawY();
+        playerView.getLocationInWindow(loc);
+        float rx = down.getX();
+        float ry = down.getY();
         boolean inBounds = rx > loc[0] + edgeX && rx < loc[0] + playerView.getWidth() - edgeX
                 && ry > loc[1] + edgeY && ry < loc[1] + playerView.getHeight() - edgeY;
         boolean hitsControl = isOverlayShown() && hitsPlayerControl(
@@ -2454,9 +2454,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
     /** A hold may start on the video itself, not on a visible control. */
     private boolean holdSpeedCanStart(MotionEvent down, View playerView) {
-        boolean onVideo = down.getY() <= playerView.getBottom()
+        boolean onVideo = down.getY() <= viewBottomInWindow(playerView)
                 && !(isOverlayShown() && hitsPlayerControl(requireActivity().getWindow().getDecorView(),
-                        down.getRawX(), down.getRawY(), playerView.getWidth() * playerView.getHeight() / 2));
+                        down.getX(), down.getY(), playerView.getWidth() * playerView.getHeight() / 2));
         return HoldSpeedPolicy.canWatch(mHoldSpeedEnabled, mLayoutState == 2, isInPipMode(),
                 getPlayWhenReady(), onVideo);
     }
@@ -2535,8 +2535,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private void seekFromDoubleTap(MotionEvent e) {
         View playerView = getView();
         if (playerView == null) return;
+        int[] loc = new int[2];
+        playerView.getLocationInWindow(loc);
         long step = PlayerData.instance(getContext()).getSeekIncrementMs();
-        long target = e.getX() < playerView.getWidth() / 2f
+        long target = e.getX() < loc[0] + playerView.getWidth() / 2f
                 ? Math.max(0, getPositionMs() - step)
                 : Math.min(getDurationMs(), getPositionMs() + step);
         setPositionMs(target);
@@ -2556,9 +2558,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private boolean handleOverlayShownTouch(MotionEvent event, View playerView) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                mOverlayTapCandidate = event.getY() <= playerView.getBottom()
+                mOverlayTapCandidate = event.getY() <= viewBottomInWindow(playerView)
                         && !hitsPlayerControl(requireActivity().getWindow().getDecorView(),
-                                event.getRawX(), event.getRawY(),
+                                event.getX(), event.getY(),
                                 playerView.getWidth() * playerView.getHeight() / 2);
                 mOverlaySwipeExitCandidate = mOverlayTapCandidate && mLayoutState == 0 && !isInPipMode();
                 mSwipeRawStartX = event.getX();
@@ -2639,9 +2641,9 @@ public class MobilePlaybackFragment extends PlaybackFragment {
      * least {@code containerArea} in size are treated as containers, not controls, so a
      * full-screen clickable host can't swallow every tap.
      */
-    private boolean hitsPlayerControl(View v, float rawX, float rawY, int containerArea) {
+    private boolean hitsPlayerControl(View v, float winX, float winY, int containerArea) {
         if (v.getVisibility() != View.VISIBLE || v.getAlpha() == 0f
-                || !viewContainsRaw(v, rawX, rawY)) {
+                || !viewContainsInWindow(v, winX, winY)) {
             return false;
         }
         boolean isGroup = v instanceof ViewGroup;
@@ -2652,7 +2654,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         if (isGroup) {
             ViewGroup group = (ViewGroup) v;
             for (int i = 0; i < group.getChildCount(); i++) {
-                if (hitsPlayerControl(group.getChildAt(i), rawX, rawY, containerArea)) {
+                if (hitsPlayerControl(group.getChildAt(i), winX, winY, containerArea)) {
                     return true;
                 }
             }
@@ -2663,7 +2665,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
     private boolean handleShortsTouchEvent(MotionEvent event) {
         // Profile sheet open: supports interactive swipe-down-to-dismiss + tap outside.
         if (mShortsProfileSheet != null && mShortsProfileSheet.getVisibility() == View.VISIBLE) {
-            boolean inside = viewContainsRaw(mShortsProfileSheet, event.getRawX(), event.getRawY());
+            boolean inside = viewContainsInWindow(mShortsProfileSheet, event.getX(), event.getY());
             if (inside || (mProfileSheetDrag != null && mProfileSheetDrag.isDragging())) {
                 if (mProfileSheetDrag != null && mProfileSheetDrag.onTouchEvent(event, true)) {
                     return true;
@@ -2678,10 +2680,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
         // Same treatment for the "Save to playlist" panel.
         if (mShortsPlaylistSheet != null && mShortsPlaylistSheet.getVisibility() == View.VISIBLE) {
-            boolean inside = viewContainsRaw(mShortsPlaylistSheet, event.getRawX(), event.getRawY());
+            boolean inside = viewContainsInWindow(mShortsPlaylistSheet, event.getX(), event.getY());
             if (inside || (mPlaylistSheetDrag != null && mPlaylistSheetDrag.isDragging())) {
                 boolean onHeader = mShortsPlaylistScroll == null
-                        || !viewContainsRaw(mShortsPlaylistScroll, event.getRawX(), event.getRawY());
+                        || !viewContainsInWindow(mShortsPlaylistScroll, event.getX(), event.getY());
                 if (mPlaylistSheetDrag != null && mPlaylistSheetDrag.onTouchEvent(event, onHeader)) {
                     return true;
                 }
@@ -2699,7 +2701,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                     mShortsVelocity.recycle();
                 }
                 mShortsVelocity = VelocityTracker.obtain();
-                addRawVelocity(mShortsVelocity, event);
+                addWindowVelocity(mShortsVelocity, event);
                 mSwipeRawStartY = event.getY();
                 mSwipeRawStartX = event.getX();
                 mTouchDownTime = android.os.SystemClock.uptimeMillis();
@@ -2708,7 +2710,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
 
             case MotionEvent.ACTION_MOVE: {
                 if (mShortsVelocity != null) {
-                    addRawVelocity(mShortsVelocity, event);
+                    addWindowVelocity(mShortsVelocity, event);
                 }
                 float rawDy = event.getY() - mSwipeRawStartY;
                 float rawDx = event.getX() - mSwipeRawStartX;
@@ -2743,7 +2745,7 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             case MotionEvent.ACTION_UP: {
                 float vy = 0f;
                 if (mShortsVelocity != null) {
-                    addRawVelocity(mShortsVelocity, event);
+                    addWindowVelocity(mShortsVelocity, event);
                     mShortsVelocity.computeCurrentVelocity(1000);
                     vy = mShortsVelocity.getYVelocity();
                     mShortsVelocity.recycle();
@@ -2758,10 +2760,10 @@ public class MobilePlaybackFragment extends PlaybackFragment {
                 float dX = Math.abs(event.getX() - mSwipeRawStartX);
                 long dur = android.os.SystemClock.uptimeMillis() - mTouchDownTime;
                 if (dY < mDragThresholdPx && dX < mDragThresholdPx && dur < 350) {
-                    if (touchHitsButton(event.getRawX(), event.getRawY())) {
+                    if (touchHitsButton(event.getX(), event.getY())) {
                         return false; // let normal dispatch fire the button's onClick
                     }
-                    onShortsTapUp(event.getRawX(), event.getRawY());
+                    onShortsTapUp(event.getX(), event.getY());
                     return true;
                 }
                 return false;
@@ -2781,24 +2783,31 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         return false;
     }
 
-    private boolean touchHitsButton(float rawX, float rawY) {
-        return viewContainsRaw(mShortsActionRail, rawX, rawY)
-            || viewContainsRaw(mShortsBackBtn, rawX, rawY)
-            || viewContainsRaw(mShortsNavBar, rawX, rawY)
+    private boolean touchHitsButton(float winX, float winY) {
+        return viewContainsInWindow(mShortsActionRail, winX, winY)
+            || viewContainsInWindow(mShortsBackBtn, winX, winY)
+            || viewContainsInWindow(mShortsNavBar, winX, winY)
             || (mShortsProfileSheet != null
                 && mShortsProfileSheet.getVisibility() == View.VISIBLE
-                && viewContainsRaw(mShortsProfileSheet, rawX, rawY))
+                && viewContainsInWindow(mShortsProfileSheet, winX, winY))
             || (mShortsPlaylistSheet != null
                 && mShortsPlaylistSheet.getVisibility() == View.VISIBLE
-                && viewContainsRaw(mShortsPlaylistSheet, rawX, rawY));
+                && viewContainsInWindow(mShortsPlaylistSheet, winX, winY));
     }
 
-    private boolean viewContainsRaw(View v, float rawX, float rawY) {
+    /** Hit-tests using unscaled DecorView window coordinates so scaled freeform windows match. */
+    private boolean viewContainsInWindow(View v, float winX, float winY) {
         if (v == null || v.getVisibility() != View.VISIBLE) return false;
         int[] loc = new int[2];
-        v.getLocationOnScreen(loc);
-        return rawX >= loc[0] && rawX <= loc[0] + v.getWidth()
-            && rawY >= loc[1] && rawY <= loc[1] + v.getHeight();
+        v.getLocationInWindow(loc);
+        return com.liskovsoft.smartyoutubetv2.mobile.ui.base.FreeformTouchPolicy.containsPoint(
+                loc[0], loc[1], v.getWidth(), v.getHeight(), winX, winY);
+    }
+
+    private int viewBottomInWindow(View v) {
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        return loc[1] + v.getHeight();
     }
 
     /** Re-evaluate and apply strip vs full-screen layout. Safe to call at any time. */
@@ -3176,16 +3185,18 @@ public class MobilePlaybackFragment extends PlaybackFragment {
             updateInsetsFrom(getActivity(), liveInsets);
         }
 
+        boolean multiWindow = com.liskovsoft.smartyoutubetv2.mobile.ui.base.WindowMetricsSync
+                .isInMultiWindow(getActivity());
         boolean portrait = isPortraitOrientation();
         boolean fullscreen = !portrait || mUprightFullscreen || isInPipMode();
-        boolean edgeToEdgeDecor = VERSION.SDK_INT >= 30;
+        boolean edgeToEdgeDecor = VERSION.SDK_INT >= 30 && !multiWindow;
         Insets sysBars = edgeToEdgeDecor ? mSystemBarInsetsIgnoringVis : mSystemBarInsets;
 
         int[] loc = new int[2];
         mRoot.getLocationInWindow(loc);
         View decor = getActivity() != null ? getActivity().getWindow().getDecorView() : null;
         int decorH = decor != null ? decor.getHeight() : 0;
-        int topCutout = Math.max(mCutoutBands.top, mSafeCutoutInsets.top);
+        int topCutout = multiWindow ? 0 : Math.max(mCutoutBands.top, mSafeCutoutInsets.top);
 
         int[] pad = PlayerRotationPolicy.resolveRootPadding(
                 fullscreen, edgeToEdgeDecor,
@@ -3197,11 +3208,15 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         }
 
         if (mModernChrome != null) {
-            Insets rawCutout = Insets.max(mCutoutBands, mSafeCutoutInsets);
-            int[] safe = PlayerRotationPolicy.sanitizeCutoutForOrientation(
-                    !portrait, mRoot.getWidth(), mRoot.getHeight(),
-                    rawCutout.left, rawCutout.top, rawCutout.right, rawCutout.bottom);
-            mModernChrome.setCutoutBands(Insets.of(safe[0], safe[1], safe[2], safe[3]));
+            if (multiWindow) {
+                mModernChrome.setCutoutBands(Insets.NONE);
+            } else {
+                Insets rawCutout = Insets.max(mCutoutBands, mSafeCutoutInsets);
+                int[] safe = PlayerRotationPolicy.sanitizeCutoutForOrientation(
+                        !portrait, mRoot.getWidth(), mRoot.getHeight(),
+                        rawCutout.left, rawCutout.top, rawCutout.right, rawCutout.bottom);
+                mModernChrome.setCutoutBands(Insets.of(safe[0], safe[1], safe[2], safe[3]));
+            }
         }
     }
 
@@ -3377,13 +3392,13 @@ public class MobilePlaybackFragment extends PlaybackFragment {
         showShortsHeart(x, y);
     }
 
-    /** Heart burst at the tap point (screen coordinates). */
-    private void showShortsHeart(float rawX, float rawY) {
+    /** Heart burst at the tap point (window coordinates). */
+    private void showShortsHeart(float winX, float winY) {
         if (mRoot == null) return;
         int[] loc = new int[2];
-        mRoot.getLocationOnScreen(loc);
-        float x = rawX - loc[0];
-        float y = rawY - loc[1];
+        mRoot.getLocationInWindow(loc);
+        float x = winX - loc[0];
+        float y = winY - loc[1];
         int size = (int) (96 * getResources().getDisplayMetrics().density);
         ImageView heart = new ImageView(requireContext());
         heart.setId(View.generateViewId());

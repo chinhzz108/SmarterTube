@@ -128,8 +128,8 @@ final class SwipeGestures {
         mAreaView = area;
         mAreaWidth = Math.max(area.getWidth(), 1);
         mAreaHeight = Math.max(area.getHeight(), 1);
-        area.getLocationOnScreen(mAreaLoc);
-        float localX = down.getRawX() - mAreaLoc[0];
+        area.getLocationInWindow(mAreaLoc);
+        float localX = down.getX() - mAreaLoc[0];
         float xFrac = Math.max(0f, Math.min(1f, localX / (float) mAreaWidth));
         mZone = SwipeGesturePolicy.resolveZone(xFrac, exitFullscreenAction != null);
         mVolume = mZone == SwipeGesturePolicy.ZONE_RIGHT;
@@ -148,16 +148,16 @@ final class SwipeGestures {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_MOVE: {
                 if (mState == SWIPING_LEVEL) {
-                    float delta = (mOriginY - event.getRawY()) / (mAreaHeight * FULL_RANGE_FRACTION);
+                    float delta = (mOriginY - event.getY()) / (mAreaHeight * FULL_RANGE_FRACTION);
                     applyLevel(mStartLevel + delta);
                     return true;
                 }
                 if (mState == SWIPING_SEEK) {
-                    applyHorizontalSeek(event.getRawX() - mOriginX);
+                    applyHorizontalSeek(event.getX() - mOriginX);
                     return true;
                 }
                 if (mState == SWIPING_EXIT_FS) {
-                    float dragY = Math.max(0f, event.getRawY() - mOriginY);
+                    float dragY = Math.max(0f, event.getY() - mOriginY);
                     if (mAreaView != null) {
                         float density = mActivity.getResources().getDisplayMetrics().density;
                         float p = Math.min(1f, dragY / (140f * density));
@@ -172,21 +172,21 @@ final class SwipeGestures {
                 if (mDown == null) {
                     return false;
                 }
-                float dx = Math.abs(event.getRawX() - mDown.getRawX());
-                float dy = Math.abs(event.getRawY() - mDown.getRawY());
+                float dx = Math.abs(event.getX() - mDown.getX());
+                float dy = Math.abs(event.getY() - mDown.getY());
                 if (dy > mSlop && dy > dx * 1.15f) {
-                    boolean downward = event.getRawY() > mDown.getRawY();
+                    boolean downward = event.getY() > mDown.getY();
                     if (mZone == SwipeGesturePolicy.ZONE_CENTER) {
                         if (downward && mExitFullscreenAction != null) {
                             engage();
                             mState = SWIPING_EXIT_FS;
-                            mOriginY = event.getRawY();
+                            mOriginY = event.getY();
                             return true;
                         }
                         if (mVolumeAllowed || mBrightnessAllowed) {
                             // Even slight vertical drag near dead center when exit isn't triggered falls
                             // gracefully to the closer half instead of dropping dead.
-                            float localX = mDown.getRawX() - mAreaLoc[0];
+                            float localX = mDown.getX() - mAreaLoc[0];
                             mVolume = localX >= mAreaWidth * 0.5f;
                             if ((mVolume && mVolumeAllowed) || (!mVolume && mBrightnessAllowed)) {
                                 engageLevel(event);
@@ -208,7 +208,7 @@ final class SwipeGestures {
                     if (mHorizontalSeekAllowed && mSeekHost != null && mSeekHost.getDurationMs() > 0) {
                         engage();
                         mState = SWIPING_SEEK;
-                        mOriginX = event.getRawX();
+                        mOriginX = event.getX();
                         mSeekStartMs = mSeekHost.getPositionMs();
                         mSeekDurationMs = mSeekHost.getDurationMs();
                         mSeekTargetMs = mSeekStartMs;
@@ -237,7 +237,7 @@ final class SwipeGestures {
                     return true;
                 }
                 if (mState == SWIPING_EXIT_FS) {
-                    float dragY = event.getRawY() - mOriginY;
+                    float dragY = event.getY() - mOriginY;
                     float density = mActivity.getResources().getDisplayMetrics().density;
                     Runnable action = mExitFullscreenAction;
                     View area = mAreaView;
@@ -274,7 +274,7 @@ final class SwipeGestures {
     private void engageLevel(MotionEvent event) {
         engage();
         mState = SWIPING_LEVEL;
-        mOriginY = event.getRawY();
+        mOriginY = event.getY();
         mStartLevel = currentLevel();
         showLevelIndicator(mStartLevel);
     }

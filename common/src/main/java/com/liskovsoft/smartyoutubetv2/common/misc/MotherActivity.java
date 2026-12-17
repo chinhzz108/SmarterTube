@@ -478,8 +478,14 @@ public class MotherActivity extends FragmentActivity {
         mIsBackPressed = false;
     }
 
+    protected boolean isEdgeSlideEnabled() {
+        return true;
+    }
+
     private void initEdgeSlide() {
-        if (VERSION.SDK_INT < 21 || !Helpers.isTouchSupported(this) || Utils.isSystemGestureArrowEnabled(this)) {
+        if (VERSION.SDK_INT < 21 || !isEdgeSlideEnabled()
+                || (VERSION.SDK_INT >= 24 && isInMultiWindowMode())
+                || !Helpers.isTouchSupported(this) || Utils.isSystemGestureArrowEnabled(this)) {
             return;
         }
 

@@ -28,8 +28,10 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 import com.liskovsoft.smartyoutubetv2.common.app.views.BrowseView;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.FreeformTouchPolicy;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.ImmersiveBars;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.base.KakashiMotion;
+import com.liskovsoft.smartyoutubetv2.mobile.ui.base.WindowMetricsSync;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerPolicy;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerState;
 import com.liskovsoft.smartyoutubetv2.mobile.ui.miniplayer.MiniPlayerTasks;
@@ -67,6 +69,13 @@ public class MobilePlaybackActivity extends PlaybackActivity {
     // Explicit orientation tracked straight from onCreate/onConfigurationChanged so layout & bars
     // never read a lagging Resources.getConfiguration().orientation mid-rotation.
     private int mCurrentOrientation = Configuration.ORIENTATION_UNDEFINED;
+
+    @Override
+    protected boolean isEdgeSlideEnabled() {
+        // Player uses its own swipe gestures & Back button; Slidr's 18% left-edge zone
+        // swallows taps inside compact Freeform / Gaming Sidebar floating windows.
+        return false;
+    }
 
     @Override
     protected void initTheme() {
@@ -337,6 +346,11 @@ public class MobilePlaybackActivity extends PlaybackActivity {
 
     /** Enables dynamic translucency on API 30+ so the live Home screen shows behind the dragging video. */
     private void setWindowTranslucent(boolean translucent) {
+        if (isInMultiWindowCompat()) {
+            // OEM freeform hosts (e.g. OriginOS) can drop input focus or pass touches through
+            // to the underlying game when a floating window flips translucent at runtime.
+            translucent = false;
+        }
         getWindow().setBackgroundDrawable(new ColorDrawable(translucent ? Color.TRANSPARENT : Color.BLACK));
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || mTranslucentActive == translucent) {
             return;
@@ -1018,21 +1032,28 @@ public class MobilePlaybackActivity extends PlaybackActivity {
         });
     }
 
-    /** True when the player's target/current configuration is landscape. */
+    /** True when the player's target/current configuration (or freeform window) is landscape. */
     public boolean isLandscapeOrientation() {
         int orientation = mCurrentOrientation != Configuration.ORIENTATION_UNDEFINED
                 ? mCurrentOrientation
                 : getResources().getConfiguration().orientation;
+        if (isInMultiWindowCompat()) {
+            int[] bounds = WindowMetricsSync.readWindowBounds(this);
+            return FreeformTouchPolicy.isLandscapeWindow(true, bounds[0], bounds[1], orientation);
+        }
         return orientation == Configuration.ORIENTATION_LANDSCAPE;
     }
 
     private boolean isInMultiWindowCompat() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode();
+        return WindowMetricsSync.isInMultiWindow(this);
     }
 
     @Override
     public void onMultiWindowModeChanged(boolean isInMultiWindowMode) {
         super.onMultiWindowModeChanged(isInMultiWindowMode);
+        if (isInMultiWindowMode) {
+            setWindowTranslucent(false);
+        }
         syncDisplayMetricsToWindow(null);
         applyOrientationForCurrentVideo();
         reapplyFullscreen();
@@ -1078,15 +1099,18 @@ public class MobilePlaybackActivity extends PlaybackActivity {
      */
     @SuppressWarnings("deprecation")
     private void syncDisplayMetricsToWindow(@Nullable Configuration config) {
+        if (isInMultiWindowCompat()) {
+            // In Freeform / Split-Screen, never copy MotherActivity's TV-scaled full-screen cache
+            // (e.g. 2800x1260 captured during a landscape game); align directly to real window bounds.
+            WindowMetricsSync.syncToWindow(this, config);
+            return;
+        }
         DisplayMetrics dm = getResources().getDisplayMetrics();
         DisplayMetrics cached = getCachedDisplayMetrics();
         if (cached != null && cached.density > 0f) {
             dm.density = cached.density;
             dm.scaledDensity = cached.scaledDensity;
             dm.densityDpi = cached.densityDpi;
-        }
-        if (isInMultiWindowCompat()) {
-            return;
         }
         int orientation = config != null && config.orientation != Configuration.ORIENTATION_UNDEFINED
                 ? config.orientation

@@ -56,7 +56,10 @@ public final class SystemBarInsets {
             Insets bars = stableBarInsets ? Insets.NONE : insets.getInsets(WindowInsetsCompat.Type.systemBars());
             Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
             // ...except a cutout band over the ends of the bars' edges, which hides buttons (#47).
-            Insets cutout = CutoutGuard.bands(activity, insets);
+            // Skip physical display cutout bands in freeform / multi-window so a floating window
+            // over a landscape game isn't padded away from its touch targets.
+            boolean multiWindow = WindowMetricsSync.isInMultiWindow(activity);
+            Insets cutout = multiWindow ? Insets.NONE : CutoutGuard.bands(activity, insets);
             Insets pad = Insets.max(Insets.max(bars, cutout), ime);
             v.setPadding(left + pad.left, top + pad.top, right + pad.right, bottom + pad.bottom);
             // Fully consumed, which stops dispatch to the children, as the platform's own fitting

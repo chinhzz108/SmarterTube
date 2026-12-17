@@ -706,9 +706,9 @@ final class ModernPlayerChrome {
         }
         if (mUnlockPill != null && mUnlockPill.getAlpha() > 0.15f) {
             int[] loc = new int[2];
-            mUnlockPill.getLocationOnScreen(loc);
-            boolean onPill = event.getRawX() >= loc[0] && event.getRawX() <= loc[0] + mUnlockPill.getWidth()
-                    && event.getRawY() >= loc[1] && event.getRawY() <= loc[1] + mUnlockPill.getHeight();
+            mUnlockPill.getLocationInWindow(loc);
+            boolean onPill = com.liskovsoft.smartyoutubetv2.mobile.ui.base.FreeformTouchPolicy.containsPoint(
+                    loc[0], loc[1], mUnlockPill.getWidth(), mUnlockPill.getHeight(), event.getX(), event.getY());
             if (onPill) {
                 if (event.getActionMasked() == MotionEvent.ACTION_UP) {
                     KakashiMotion.hapticTick(mUnlockPill);
@@ -735,13 +735,13 @@ final class ModernPlayerChrome {
             return true;
         }
         int[] loc = new int[2];
-        mSheetCard.getLocationOnScreen(loc);
-        boolean inside = event.getRawX() >= loc[0] && event.getRawX() <= loc[0] + mSheetCard.getWidth()
-                && event.getRawY() >= loc[1] && event.getRawY() <= loc[1] + mSheetCard.getHeight();
+        mSheetCard.getLocationInWindow(loc);
+        boolean inside = com.liskovsoft.smartyoutubetv2.mobile.ui.base.FreeformTouchPolicy.containsPoint(
+                loc[0], loc[1], mSheetCard.getWidth(), mSheetCard.getHeight(), event.getX(), event.getY());
         if (inside || mSheetDrag.isDragging()) {
             int[] listLoc = new int[2];
-            mSheetList.getLocationOnScreen(listLoc);
-            boolean onHeader = event.getRawY() < listLoc[1];
+            mSheetList.getLocationInWindow(listLoc);
+            boolean onHeader = event.getY() < listLoc[1];
             if (mSheetDrag.onTouchEvent(event, onHeader)) {
                 return true;
             }

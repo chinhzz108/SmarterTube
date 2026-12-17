@@ -4,4 +4,10 @@
     <string name="mobile_player_auto_skip_off">Tự bỏ qua Opening &amp; Quảng cáo · Tắt</string>
     <string name="mobile_player_auto_skip_toast_on">Đã bật tự bỏ qua Opening &amp; Quảng cáo (nhấn giữ để tuỳ chỉnh)</string>
     <string name="mobile_player_auto_skip_toast_off">Đã tắt tự bỏ qua Opening &amp; Quảng cáo</string>
+    <string name="mobile_channel_tab_home">Trang chủ</string>
+    <string name="mobile_channel_tab_videos">Video</string>
+    <string name="mobile_channel_tab_shorts">Shorts</string>
+    <string name="mobile_channel_tab_live">Trực tiếp</string>
+    <string name="mobile_channel_tab_playlists">Danh sách phát</string>
+    <string name="mobile_channel_tab_empty">Chưa có nội dung</string>
 </resources>

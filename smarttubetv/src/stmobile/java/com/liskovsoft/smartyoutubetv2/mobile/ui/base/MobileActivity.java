@@ -4,10 +4,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
-import android.content.res.Resources;
 import android.os.Build;
 import android.os.Bundle;
-import android.util.DisplayMetrics;
 import android.view.View;
 import android.view.Window;
 
@@ -79,7 +77,7 @@ public abstract class MobileActivity extends MotherActivity {
         super.onCreate(savedInstanceState);
         restoreRealDensity();
         allowLandscapeOnTablets();
-        if (showsSystemBars()) {
+        if (showsSystemBars() && !isInMultiWindowCompat()) {
             applyKakashiSystemBars();
         }
     }
@@ -233,8 +231,26 @@ public abstract class MobileActivity extends MotherActivity {
     }
 
     @Override
+    protected boolean isEdgeSlideEnabled() {
+        // Phone screens have native system Back & toolbar arrows; Slidr's 18% left-edge zone
+        // swallows taps inside compact Freeform / Gaming Sidebar floating windows.
+        return false;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        // Sync before super so child fragments reading DisplayMetrics inside onConfigurationChanged
+        // see real freeform bounds, and again after super because MotherActivity.applyCustomConfig()
+        // overwrites DisplayMetrics with its cached full-screen TV metrics.
+        restoreRealDensity(newConfig);
+        super.onConfigurationChanged(newConfig);
+        restoreRealDensity(newConfig);
+    }
+
+    @Override
     public void onMultiWindowModeChanged(boolean isInMultiWindowMode) {
         super.onMultiWindowModeChanged(isInMultiWindowMode);
+        restoreRealDensity(null);
         if (isInMultiWindowMode) {
             if (getRequestedOrientation() == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
@@ -320,10 +336,10 @@ public abstract class MobileActivity extends MotherActivity {
     }
 
     protected void restoreRealDensity() {
-        DisplayMetrics real = Resources.getSystem().getDisplayMetrics();
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        dm.density = real.density;
-        dm.scaledDensity = real.scaledDensity;
-        dm.densityDpi = real.densityDpi;
+        restoreRealDensity(null);
+    }
+
+    protected void restoreRealDensity(@Nullable Configuration config) {
+        WindowMetricsSync.syncToWindow(this, config);
     }
 }

@@ -68,7 +68,7 @@
             android:launchMode="singleTop"
             android:screenOrientation="unspecified"
             android:resizeableActivity="true"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:theme="@style/Theme.SmarterTube.Splash"
             tools:node="merge"
             tools:replace="android:launchMode,android:screenOrientation,android:theme,android:configChanges" />
@@ -116,7 +116,7 @@
             android:name="com.liskovsoft.smartyoutubetv2.mobile.ui.playback.MobilePlaybackActivity"
             android:exported="false"
             android:launchMode="singleTop"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:screenOrientation="behind"
             android:supportsPictureInPicture="true"
             android:resizeableActivity="true"
@@ -130,7 +130,7 @@
             android:name="com.liskovsoft.smartyoutubetv2.mobile.ui.dialogs.MobileAppDialogActivity"
             android:exported="false"
             android:launchMode="singleTop"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:screenOrientation="behind"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.SmarterTube.Mobile.TranslucentPanel" />
@@ -141,7 +141,8 @@
             android:name="com.liskovsoft.smartyoutubetv2.mobile.ui.browse.MobileBrowseActivity"
             android:exported="false"
             android:launchMode="singleTop"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.SmarterTube.Mobile" />
 
@@ -150,7 +151,7 @@
             android:name="com.liskovsoft.smartyoutubetv2.mobile.ui.signin.MobileSignInActivity"
             android:exported="false"
             android:launchMode="singleTop"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.SmarterTube.Mobile" />
 
@@ -160,7 +161,8 @@
             android:name="com.liskovsoft.smartyoutubetv2.mobile.ui.channeluploads.MobileChannelUploadsActivity"
             android:exported="false"
             android:launchMode="singleTop"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.SmarterTube.Mobile" />
 
@@ -170,7 +172,8 @@
             android:name="com.liskovsoft.smartyoutubetv2.mobile.ui.channel.MobileChannelActivity"
             android:exported="false"
             android:launchMode="singleTop"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.SmarterTube.Mobile" />
 
@@ -181,7 +184,7 @@
             android:name="com.liskovsoft.smartyoutubetv2.mobile.ui.browse.MobileSettingsActivity"
             android:exported="false"
             android:launchMode="singleTop"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:screenOrientation="behind"
             android:theme="@style/Theme.SmarterTube.Mobile.TranslucentPanel" />
 
@@ -190,20 +193,20 @@
             android:name="com.liskovsoft.smartyoutubetv2.mobile.offline.MobileOfflineActivity"
             android:exported="false"
             android:launchMode="singleTop"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.SmarterTube.Mobile" />
         <activity
             android:name="com.liskovsoft.smartyoutubetv2.mobile.offline.MobileOfflinePlayerActivity"
             android:exported="false"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:theme="@style/Theme.SmarterTube.Mobile" />
         <!-- "Playing on TV" remote screen (Play on TV). -->
         <activity
             android:name="com.liskovsoft.smartyoutubetv2.mobile.cast.CastRemoteActivity"
             android:exported="false"
             android:launchMode="singleTop"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.SmarterTube.Mobile" />
 
@@ -212,7 +215,7 @@
             android:name="com.liskovsoft.smartyoutubetv2.mobile.ui.about.MobileAboutActivity"
             android:exported="false"
             android:launchMode="singleTop"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.SmarterTube.Mobile" />
 
@@ -223,7 +226,8 @@
             android:name="com.liskovsoft.smartyoutubetv2.mobile.ui.search.MobileSearchActivity"
             android:exported="false"
             android:launchMode="singleTop"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|layoutDirection|keyboardHidden|density"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.SmarterTube.Mobile" />

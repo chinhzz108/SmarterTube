@@ -185,6 +185,12 @@
     <string name="mobile_channel_search_hint">Search this channel</string>
     <string name="mobile_channel_search_close">Close search</string>
     <string name="mobile_channel_search_tab">Search: %1$s</string>
+    <string name="mobile_channel_tab_home">Home</string>
+    <string name="mobile_channel_tab_videos">Videos</string>
+    <string name="mobile_channel_tab_shorts">Shorts</string>
+    <string name="mobile_channel_tab_live">Live</string>
+    <string name="mobile_channel_tab_playlists">Playlists</string>
+    <string name="mobile_channel_tab_empty">No content yet</string>
 
     <!-- Media notification transport actions (accessibility labels) -->
     <string name="media_notification_previous">Previous</string>

@@ -1,14 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    One ViewPager2 page on the phone Channel screen: a single content group (Videos /
-    Shorts / Live / Playlists …) shown as a 2-column grid that paginates as the user
-    scrolls toward the bottom. Root must fill the pager (match_parent) — ViewPager2
-    requires each page to fill it.
+    One ViewPager2 page on the phone Channel screen: hosts a vertical RecyclerView (horizontal
+    shelves on the Home tab; 1-column/grid feed on Videos / Shorts / Live / Playlists / Search)
+    plus centered per-tab loading and empty-state views. Root must be match_parent for ViewPager2.
 -->
-<androidx.recyclerview.widget.RecyclerView
-    xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/tab_grid"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:clipToPadding="false"
-    android:paddingBottom="16dp" />
+    android:layout_height="match_parent">
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/tab_grid"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        android:nestedScrollingEnabled="true"
+        android:paddingBottom="16dp" />
+
+    <ProgressBar
+        android:id="@+id/tab_loading"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/tab_empty"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:gravity="center"
+        android:paddingStart="24dp"
+        android:paddingEnd="24dp"
+        android:text="@string/mobile_channel_tab_empty"
+        android:textColor="@color/mobile_text_secondary"
+        android:textSize="14sp"
+        android:visibility="gone" />
+</FrameLayout>

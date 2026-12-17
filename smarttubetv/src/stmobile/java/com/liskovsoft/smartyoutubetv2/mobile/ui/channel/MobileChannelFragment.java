@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.util.SparseArray;
 import android.util.TypedValue;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
@@ -26,17 +27,20 @@ import androidx.viewpager2.widget.ViewPager2;
 
 import android.app.AlertDialog;
 import com.bumptech.glide.Glide;
+import com.google.android.material.appbar.AppBarLayout;
 import com.google.android.material.tabs.TabLayout;
 import com.google.android.material.tabs.TabLayoutMediator;
 import com.liskovsoft.mediaserviceinterfaces.ContentService;
 import com.liskovsoft.mediaserviceinterfaces.MediaItemService;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
+import java.util.HashSet;
 import java.util.List;
-import com.liskovsoft.mediaserviceinterfaces.ServiceManager;
+import java.util.Set;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaItemMetadata;
 import com.liskovsoft.mediaserviceinterfaces.data.NotificationState;
 import com.liskovsoft.sharedutils.helpers.MessageHelpers;
 import com.liskovsoft.sharedutils.rx.RxHelper;
+import com.liskovsoft.smartyoutubetv2.common.app.models.data.SimpleMediaItem;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.ChannelPresenter;
@@ -73,9 +77,13 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
     private boolean mSwipeRefreshing;
     private TextView mSubscribeButton;
     private ImageView mBellButton;
+    private AppBarLayout mAppBar;
     private View mHeaderView;
     private ImageView mAvatarView;
+    private TextView mHeaderNameView;
     private TextView mSubsHeaderView;
+    private int mAppBarOffset;
+    private int mPagerScrollState = ViewPager2.SCROLL_STATE_IDLE;
     private MediaItemService mItemService;
     private boolean mSubscribed;
     private boolean mSubscriptionResolved;
@@ -95,7 +103,14 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
     private LinearLayout mSortChips;
     private List<MediaGroup> mSortOptions;
     private int mSortIdx;
-    private int mSortTabId = -1;
+    private boolean mSortOptionsRequested;
+    private boolean mStandardTabsActive;
+    private boolean mInitialLoadFinished;
+    private int mChannelGeneration;
+    @Nullable
+    private VideoGroup mFirstPlainVideoGroup;
+    private final Set<Integer> mFetchedTabs = new HashSet<>();
+    private final SparseArray<Disposable> mTabFetchActions = new SparseArray<>();
     private Disposable mSortOptionsAction;
     private Disposable mSortAction;
 
@@ -117,8 +132,10 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         mTitleView = view.findViewById(R.id.channel_title);
         mSubscribeButton = view.findViewById(R.id.btn_subscribe);
         mBellButton = (ImageView) view.findViewById(R.id.btn_bell);
+        mAppBar = view.findViewById(R.id.channel_appbar);
         mHeaderView = view.findViewById(R.id.channel_header);
         mAvatarView = view.findViewById(R.id.channel_avatar);
+        mHeaderNameView = view.findViewById(R.id.channel_header_name);
         mSubsHeaderView = view.findViewById(R.id.channel_subs);
 
         view.findViewById(R.id.btn_back).setOnClickListener(v -> {
@@ -134,8 +151,11 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         setupSearch(view);
 
         // Full-width feed span (1 video per row on portrait phones so channel titles display clearly).
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
         int span = getResources().getInteger(R.integer.mobile_feed_span);
-        mTabsAdapter = new ChannelTabsAdapter(getResources().getDisplayMetrics().widthPixels, span,
+        int shelfCardWidth = screenWidth * getResources().getInteger(R.integer.mobile_shelf_card_percent) / 100;
+        boolean hideShorts = MobileShortsPrefs.isHidden(getContext());
+        mTabsAdapter = new ChannelTabsAdapter(screenWidth, span, shelfCardWidth, hideShorts,
                 mVideoClick, mVideoLongClick,
                 last -> {
                     if (mPresenter != null && last != null) {
@@ -144,8 +164,7 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
                 });
         mPager.setAdapter(mTabsAdapter);
 
-        // TabLayoutMediator observes the adapter, so tabs appear as the presenter emits
-        // groups. Show the strip only once there's more than one tab.
+        // TabLayoutMediator observes the adapter so tabs stay synced when Search inserts/removes.
         mTabsMediator = new TabLayoutMediator(mTabs, mPager,
                 (tab, position) -> tab.setText(mTabsAdapter.getTitle(position)));
         mTabsMediator.attach();
@@ -166,27 +185,32 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
             }
         });
 
+        if (mAppBar != null) {
+            mAppBar.addOnOffsetChangedListener((bar, verticalOffset) -> {
+                mAppBarOffset = verticalOffset;
+                updateHeaderCollapseVisuals(bar, verticalOffset);
+                updateSwipeRefreshEnabled();
+            });
+        }
+
         mSwipeRefresh.setColorSchemeResources(R.color.brand_accent);
         mSwipeRefresh.setProgressBackgroundColorSchemeResource(R.color.mobile_surface);
-        // Each page hosts a vertically-scrolling grid inside a horizontally-paging
-        // ViewPager2; only let pull-to-refresh fire when the active grid is at the top.
-        mSwipeRefresh.setOnChildScrollUpCallback((parent, child) -> {
-            RecyclerView grid = currentPageGrid();
-            return grid != null && grid.canScrollVertically(-1);
-        });
-        // SwipeRefreshLayout otherwise steals the horizontal drag and cancels the page
-        // swipe (it only completes on a fast fling). Disable the refresh gesture while the
-        // pager is dragging/settling so a slow swipe between tabs is honoured, then re-enable
-        // it when the pager is idle so pull-to-refresh keeps working.
+        // Only let pull-to-refresh fire when the AppBar is fully expanded and the active page is at top.
+        mSwipeRefresh.setOnChildScrollUpCallback((parent, child) ->
+                mAppBarOffset != 0 || currentPageCanScrollUp());
+        // Disable refresh while the pager is dragging/settling or AppBar is collapsed so horizontal
+        // tab swipes and upward header re-expansion stay smooth.
         mPager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
             @Override
             public void onPageScrollStateChanged(int state) {
-                mSwipeRefresh.setEnabled(state == ViewPager2.SCROLL_STATE_IDLE);
+                mPagerScrollState = state;
+                updateSwipeRefreshEnabled();
             }
 
             @Override
             public void onPageSelected(int position) {
                 updateSortChipsVisibility();
+                maybeFetchSelectedTab(position);
             }
         });
         mSwipeRefresh.setOnRefreshListener(() -> {
@@ -194,6 +218,9 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
             // (clears the view and re-fetches the channel rows).
             String channelId = mPresenter != null ? mPresenter.getChannelId() : null;
             if (channelId != null) {
+                if (mAppBar != null) {
+                    mAppBar.setExpanded(true, true);
+                }
                 mSwipeRefreshing = true;
                 mPresenter.openChannel(channelId);
             } else {
@@ -204,10 +231,16 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         mPresenter = ChannelPresenter.instance(getContext());
         mPresenter.setView(this);
 
+        initTabsForChannel();
+
         Video channel = mPresenter.getChannel();
         if (channel != null && channel.getTitle() != null) {
             mTitleView.setText(channel.getTitle());
+            if (mHeaderNameView != null) {
+                mHeaderNameView.setText(channel.getTitle());
+            }
         }
+        updateHeaderCollapseVisuals(mAppBar, mAppBarOffset);
 
         setupSubscribeButton(channel);
 
@@ -386,12 +419,17 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
                         mNotificationStates = states;
                     }
                     updateBellButton();
-                    bindHeader(metadata.getAuthorImageUrl(), metadata.getSubscriberCount());
+                    String displayName = !TextUtils.isEmpty(metadata.getAuthor())
+                            ? metadata.getAuthor()
+                            : (mTitleView != null && mTitleView.getText() != null
+                                    ? mTitleView.getText().toString() : "");
+                    bindHeader(displayName, metadata.getAuthorImageUrl(), metadata.getSubscriberCount());
                 },
                 error -> {});
     }
 
-    private void bindHeader(String avatarUrl, String subscriberCount) {
+    private void bindHeader(String name, String avatarUrl, String subscriberCount) {
+        boolean hasName = name != null && !name.isEmpty();
         boolean hasAvatar = avatarUrl != null && !avatarUrl.isEmpty();
         boolean hasSubs = subscriberCount != null && !subscriberCount.isEmpty();
         if (!hasAvatar && !hasSubs) return;
@@ -399,10 +437,20 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
             int px = Math.round(64f * getResources().getDisplayMetrics().density);
             Glide.with(this).load(avatarUrl).override(px, px).dontAnimate().circleCrop().into(mAvatarView);
         }
+        if (mHeaderNameView != null) {
+            mHeaderNameView.setText(hasName ? name : "");
+            mHeaderNameView.setVisibility(hasName ? View.VISIBLE : View.GONE);
+        }
         if (mSubsHeaderView != null) {
             mSubsHeaderView.setText(hasSubs ? subscriberCount : "");
+            mSubsHeaderView.setVisibility(hasSubs ? View.VISIBLE : View.GONE);
         }
-        if (mHeaderView != null) mHeaderView.setVisibility(View.VISIBLE);
+        if (mHeaderView != null) {
+            mHeaderView.setVisibility(View.VISIBLE);
+        }
+        if (mAppBar != null) {
+            mAppBar.post(() -> updateHeaderCollapseVisuals(mAppBar, mAppBarOffset));
+        }
     }
 
     private static Video firstPlayable(VideoGroup group) {
@@ -439,6 +487,7 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         if (mPager != null) {
             mPager.setAdapter(null);
         }
+        disposeTabFetchActions();
         RxHelper.disposeActions(mSubscribeAction, mHeaderAction, mSortOptionsAction, mSortAction);
     }
 
@@ -449,10 +498,66 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
             mTabsMediator.detach();
             mTabsMediator = null;
         }
+        disposeTabFetchActions();
         RxHelper.disposeActions(mSubscribeAction, mHeaderAction, mSortOptionsAction, mSortAction);
         if (mPresenter != null && mPresenter.getView() == this) {
             mPresenter.onViewDestroyed();
         }
+    }
+
+    private void disposeTabFetchActions() {
+        for (int i = 0; i < mTabFetchActions.size(); i++) {
+            RxHelper.disposeActions(mTabFetchActions.valueAt(i));
+        }
+        mTabFetchActions.clear();
+    }
+
+    private void initTabsForChannel() {
+        if (mTabsAdapter == null || !isAdded()) {
+            return;
+        }
+        String channelId = mPresenter != null ? mPresenter.getChannelId() : null;
+        if (channelId != null) {
+            mTabsAdapter.initStandardTabs(
+                    getString(R.string.mobile_channel_tab_home),
+                    getString(R.string.mobile_channel_tab_videos),
+                    getString(R.string.mobile_channel_tab_shorts),
+                    getString(R.string.mobile_channel_tab_live),
+                    getString(R.string.mobile_channel_tab_playlists));
+            mStandardTabsActive = true;
+            if (mPager != null) {
+                mPager.setCurrentItem(0, false);
+            }
+        } else {
+            mStandardTabsActive = false;
+        }
+        updateTabStripVisibility();
+        updateSortChipsVisibility();
+    }
+
+    private void updateHeaderCollapseVisuals(@Nullable AppBarLayout bar, int verticalOffset) {
+        int range = bar != null ? bar.getTotalScrollRange() : 0;
+        boolean headerVisible = mHeaderView != null && mHeaderView.getVisibility() == View.VISIBLE;
+        boolean hasHeaderName = mHeaderNameView != null && !TextUtils.isEmpty(mHeaderNameView.getText());
+        if (mHeaderView != null && headerVisible) {
+            mHeaderView.setAlpha(ChannelTabsPolicy.computeHeaderAlpha(verticalOffset, range));
+        }
+        if (mTitleView != null) {
+            mTitleView.setAlpha(ChannelTabsPolicy.computeToolbarTitleAlpha(
+                    headerVisible, hasHeaderName, verticalOffset, range));
+        }
+    }
+
+    private void updateSwipeRefreshEnabled() {
+        if (mSwipeRefresh != null) {
+            mSwipeRefresh.setEnabled(ChannelTabsPolicy.shouldEnableSwipeRefresh(
+                    mAppBarOffset, mPagerScrollState, false));
+        }
+    }
+
+    private boolean currentPageCanScrollUp() {
+        RecyclerView grid = currentPageGrid();
+        return grid != null && grid.canScrollVertically(-1);
     }
 
     private void updateTabStripVisibility() {
@@ -468,8 +573,7 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         }
         RecyclerView inner = (RecyclerView) mPager.getChildAt(0);
         RecyclerView.ViewHolder holder = inner.findViewHolderForAdapterPosition(mPager.getCurrentItem());
-        return holder != null && holder.itemView instanceof RecyclerView
-                ? (RecyclerView) holder.itemView : null;
+        return holder != null ? holder.itemView.findViewById(R.id.tab_grid) : null;
     }
 
     // ----- ChannelView -----
@@ -482,23 +586,31 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         switch (group.getAction()) {
             case VideoGroup.ACTION_REPLACE:
                 if (group.getPosition() >= 0) {
-                    // A positioned replace (upstream in-channel search; TV swaps one row at
-                    // the top) becomes one tab at that position; the other tabs stay.
+                    // Positioned replace (in-channel search): show as a dedicated Search tab at 0.
                     if (!group.isEmpty()) {
                         String title = group.getId() == SEARCH_GROUP_ID && mSearchQuery != null
                                 ? getString(R.string.mobile_channel_search_tab, mSearchQuery) : group.getTitle();
-                        int idx = mTabsAdapter.putTab(group.getPosition(), group, title);
+                        int idx = mTabsAdapter.putSearchTab(group, title);
                         mPager.setCurrentItem(idx, false);
+                        if (mAppBar != null) {
+                            mAppBar.setExpanded(true, true);
+                        }
                         updateSortChipsVisibility();
                         scrollCurrentPageToTop();
                     }
                     break;
                 }
-                // A full replace wipes the tabs before appending.
+                // A full replace wipes the tabs before re-initializing standard YouTube tabs.
+                mChannelGeneration++;
+                disposeTabFetchActions();
+                mFetchedTabs.clear();
+                mFirstPlainVideoGroup = null;
+                mInitialLoadFinished = false;
                 mTabsAdapter.clear();
+                initTabsForChannel();
                 resetSortTab();
                 if (!group.isEmpty()) {
-                    appendTab(group);
+                    handleIncomingGroup(group);
                 }
                 break;
             case VideoGroup.ACTION_REMOVE:
@@ -509,22 +621,180 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
                 // Percent-watched refresh (e.g. back from the player): redraw the watched bars.
                 mTabsAdapter.syncVideos(group.getVideos());
                 break;
-            default: // ACTION_APPEND / ACTION_PREPEND — a new group is a new tab, a
-                     // continuation appends to its existing page.
+            default: // ACTION_APPEND / ACTION_PREPEND — continuation appends, new rows route into tabs.
                 if (!group.isEmpty()) {
-                    appendTab(group);
+                    handleIncomingGroup(group);
                 }
                 break;
         }
     }
 
-    private void appendTab(VideoGroup group) {
-        if (group == null || (MobileShortsPrefs.isHidden(getContext()) && group.isShorts())) {
+    private void handleIncomingGroup(VideoGroup group) {
+        boolean hideShorts = MobileShortsPrefs.isHidden(getContext());
+        if (group == null || (hideShorts && group.isShorts())) {
             return;
         }
-        mTabsAdapter.appendGroup(group);
+        if (mTabsAdapter.appendContinuation(group)) {
+            return;
+        }
+        if (!mStandardTabsActive) {
+            mTabsAdapter.appendFallbackGroup(group);
+            maybeResolveSubscribedState(group);
+            return;
+        }
+        mTabsAdapter.appendHomeShelf(group);
+        routeGroupToBucketTab(group, hideShorts);
         maybeResolveSubscribedState(group);
-        maybePickSortTab(group);
+        maybeLoadSortOptions(group);
+    }
+
+    private void routeGroupToBucketTab(VideoGroup group, boolean hideShorts) {
+        int bucket = classifyGroup(group);
+        switch (bucket) {
+            case ChannelTabsPolicy.TAB_VIDEOS:
+                if (!mTabsAdapter.hasTabContent(ChannelTabsPolicy.TAB_VIDEOS)) {
+                    mTabsAdapter.setTabGroup(ChannelTabsPolicy.TAB_VIDEOS, group, false);
+                }
+                if (mFirstPlainVideoGroup == null && isPlainVideoGroup(group)) {
+                    mFirstPlainVideoGroup = group;
+                }
+                break;
+            case ChannelTabsPolicy.TAB_SHORTS:
+                if (!hideShorts) {
+                    mTabsAdapter.setTabGroup(ChannelTabsPolicy.TAB_SHORTS, group, true);
+                }
+                break;
+            case ChannelTabsPolicy.TAB_LIVE:
+                mTabsAdapter.setTabGroup(ChannelTabsPolicy.TAB_LIVE, group, true);
+                break;
+            case ChannelTabsPolicy.TAB_PLAYLISTS:
+                mTabsAdapter.setTabGroup(ChannelTabsPolicy.TAB_PLAYLISTS, group, true);
+                break;
+            default:
+                if (mFirstPlainVideoGroup == null && isPlainVideoGroup(group)) {
+                    mFirstPlainVideoGroup = group;
+                }
+                break;
+        }
+    }
+
+    private static int classifyGroup(VideoGroup group) {
+        List<Video> videos = group.getVideos();
+        int checked = 0;
+        int playlistCount = 0;
+        int liveCount = 0;
+        if (videos != null) {
+            for (Video v : videos) {
+                if (v == null) {
+                    continue;
+                }
+                checked++;
+                if (VideoCardAdapter.styleOf(v) == VideoCardAdapter.STYLE_PLAYLIST) {
+                    playlistCount++;
+                }
+                if (v.isLive || v.isUpcoming) {
+                    liveCount++;
+                }
+                if (checked >= 6) {
+                    break;
+                }
+            }
+        }
+        boolean isPlaylist = checked > 0 && playlistCount * 2 >= checked;
+        boolean isMostlyLive = checked > 0 && liveCount * 2 >= checked;
+        return ChannelTabsPolicy.classifyGroup(group.getTitle(), group.isShorts(), isPlaylist, isMostlyLive);
+    }
+
+    private static boolean isPlainVideoGroup(VideoGroup group) {
+        if (group == null || group.isShorts() || group.isEmpty()) {
+            return false;
+        }
+        return firstPlayable(group) != null
+                && VideoCardAdapter.styleOf(group.getVideos().get(0)) == VideoCardAdapter.STYLE_VIDEO;
+    }
+
+    private void maybeFetchSelectedTab(int position) {
+        if (!mStandardTabsActive || mTabsAdapter == null || mPresenter == null) {
+            return;
+        }
+        int tabType = mTabsAdapter.getTabType(position);
+        if (tabType == ChannelTabsPolicy.TAB_HOME || tabType == ChannelTabsPolicy.TAB_SEARCH) {
+            return;
+        }
+        if (!mInitialLoadFinished) {
+            // Wait for ChannelPresenter's initial load to finish so we don't duplicate a tab
+            // the initial response is already about to deliver; showProgressBar(false) retries.
+            return;
+        }
+        if (mTabsAdapter.hasTabContent(tabType)
+                || mFetchedTabs.contains(tabType)
+                || mTabsAdapter.isTabLoading(tabType)) {
+            return;
+        }
+        String params = ChannelTabsPolicy.paramsForTab(tabType);
+        String channelId = mPresenter.getChannelId();
+        ContentService service = YouTubeServiceManager.instance().getContentService();
+        if (params == null || channelId == null || service == null) {
+            if (mInitialLoadFinished) {
+                mTabsAdapter.markTabEmpty(tabType);
+            }
+            return;
+        }
+        mFetchedTabs.add(tabType);
+        mTabsAdapter.setTabLoading(tabType, true);
+
+        final int gen = mChannelGeneration;
+        final boolean hideShorts = MobileShortsPrefs.isHidden(getContext());
+        Video req = new Video();
+        req.channelId = channelId;
+        req.playlistParams = params;
+
+        RxHelper.disposeActions(mTabFetchActions.get(tabType));
+        Disposable action = RxHelper.execute(
+                service.getChannelObserve(SimpleMediaItem.from(req)),
+                (List<MediaGroup> mediaGroups) -> {
+                    if (!isAdded() || mTabsAdapter == null || gen != mChannelGeneration || mediaGroups == null) {
+                        return;
+                    }
+                    for (MediaGroup mg : mediaGroups) {
+                        if (mg == null || mg.isEmpty()) {
+                            continue;
+                        }
+                        VideoGroup vg = VideoGroup.from(mg);
+                        if (vg == null || vg.isEmpty() || (hideShorts && vg.isShorts())) {
+                            continue;
+                        }
+                        int bucket = classifyGroup(vg);
+                        if (bucket == tabType) {
+                            mTabsAdapter.setTabGroup(tabType, vg, tabType != ChannelTabsPolicy.TAB_VIDEOS);
+                            maybeResolveSubscribedState(vg);
+                            maybeLoadSortOptions(vg);
+                        } else if (bucket != ChannelTabsPolicy.TAB_HOME
+                                && ChannelTabsPolicy.shouldShowTab(bucket, hideShorts)
+                                && !mTabsAdapter.hasTabContent(bucket)) {
+                            // If the backend returned all web tabs together, populate other empty tabs too.
+                            mTabsAdapter.setTabGroup(bucket, vg, bucket != ChannelTabsPolicy.TAB_VIDEOS);
+                        }
+                    }
+                },
+                error -> finishLazyTabFetch(tabType, gen),
+                () -> finishLazyTabFetch(tabType, gen));
+        mTabFetchActions.put(tabType, action);
+    }
+
+    private void finishLazyTabFetch(int tabType, int gen) {
+        if (!isAdded() || mTabsAdapter == null || gen != mChannelGeneration) {
+            return;
+        }
+        if (tabType == ChannelTabsPolicy.TAB_VIDEOS
+                && !mTabsAdapter.hasTabContent(ChannelTabsPolicy.TAB_VIDEOS)
+                && mFirstPlainVideoGroup != null) {
+            mTabsAdapter.setTabGroup(ChannelTabsPolicy.TAB_VIDEOS, mFirstPlainVideoGroup, false);
+        }
+        mTabsAdapter.setTabLoading(tabType, false);
+        if (!mTabsAdapter.hasTabContent(tabType)) {
+            mTabsAdapter.markTabEmpty(tabType);
+        }
     }
 
     @Override
@@ -542,6 +812,15 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         }
         if (!show) {
             stopSwipeRefresh();
+            if (mStandardTabsActive && !mInitialLoadFinished && mTabsAdapter != null) {
+                mInitialLoadFinished = true;
+                if (!mTabsAdapter.hasTabContent(ChannelTabsPolicy.TAB_HOME)) {
+                    mTabsAdapter.markTabEmpty(ChannelTabsPolicy.TAB_HOME);
+                }
+                if (mPager != null) {
+                    maybeFetchSelectedTab(mPager.getCurrentItem());
+                }
+            }
         }
     }
 
@@ -554,15 +833,22 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
 
     @Override
     public void clear() {
+        mChannelGeneration++;
+        disposeTabFetchActions();
         RxHelper.disposeActions(mHeaderAction, mSubscribeAction, mSortOptionsAction, mSortAction);
         mHeaderAction = null;
         mSubscribeAction = null;
         mSortOptionsAction = null;
         mSortAction = null;
+        mFetchedTabs.clear();
+        mFirstPlainVideoGroup = null;
+        mInitialLoadFinished = false;
+        mStandardTabsActive = false;
         if (mTabsAdapter != null) {
             mTabsAdapter.clear();
         }
         mSortOptions = null;
+        mSortIdx = 0;
         if (mSortChips != null) {
             mSortChips.removeAllViews();
         }
@@ -572,9 +858,13 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         mUserToggledSubscribe = false;
         if (mHeaderView != null) {
             mHeaderView.setVisibility(View.GONE);
+            mHeaderView.setAlpha(1f);
         }
         if (mAvatarView != null) {
             mAvatarView.setImageDrawable(null);
+        }
+        if (mHeaderNameView != null) {
+            mHeaderNameView.setText("");
         }
         if (mSubsHeaderView != null) {
             mSubsHeaderView.setText("");
@@ -582,31 +872,36 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         if (mBellButton != null) {
             mBellButton.setVisibility(View.GONE);
         }
+        if (mAppBar != null) {
+            mAppBar.setExpanded(true, false);
+            mAppBarOffset = 0;
+        }
         if (mSearchBar != null && mSearchInput != null) {
             closeSearch();
         }
         Video channel = mPresenter != null ? mPresenter.getChannel() : null;
+        String channelTitle = channel != null && channel.getTitle() != null ? channel.getTitle() : "";
         if (mTitleView != null) {
-            mTitleView.setText(channel != null && channel.getTitle() != null ? channel.getTitle() : "");
+            mTitleView.setText(channelTitle);
+            mTitleView.setAlpha(1f);
         }
+        if (mHeaderNameView != null) {
+            mHeaderNameView.setText(channelTitle);
+        }
+        initTabsForChannel();
         setupSubscribeButton(channel);
         resetSortTab();
+        updateSwipeRefreshEnabled();
     }
 
     // ----- sort (Latest / Popular / Oldest) -----
 
-    /**
-     * The first plain-video tab (not Shorts, not playlists) is the channel's Videos tab, the
-     * one YouTube's sort chips apply to. Pick it once, then fetch its sort options.
-     */
-    private void maybePickSortTab(VideoGroup group) {
-        if (mSortTabId != -1 || group.isShorts() || firstPlayable(group) == null) {
+    /** Loads the channel's Videos sort chips once the first plain-video group arrives. */
+    private void maybeLoadSortOptions(VideoGroup group) {
+        if (mSortOptionsRequested || !isPlainVideoGroup(group)) {
             return;
         }
-        if (VideoCardAdapter.styleOf(group.getVideos().get(0)) != VideoCardAdapter.STYLE_VIDEO) {
-            return;
-        }
-        mSortTabId = group.getId();
+        mSortOptionsRequested = true;
         mSortIdx = 0;
         if (mSortOptions != null) {
             bindSortChips();
@@ -616,7 +911,7 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
     }
 
     private void resetSortTab() {
-        mSortTabId = -1;
+        mSortOptionsRequested = false;
         RxHelper.disposeActions(mSortAction);
         updateSortChipsVisibility();
     }
@@ -687,14 +982,12 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         mSortAction = RxHelper.execute(service.continueGroupObserve(mSortOptions.get(idx)),
                 (MediaGroup mediaGroup) -> {
                     showProgressBar(false);
-                    int tab = mTabsAdapter != null ? mTabsAdapter.indexOfId(mSortTabId) : -1;
-                    if (!isAdded() || mediaGroup == null || tab < 0) {
+                    if (!isAdded() || mediaGroup == null || mTabsAdapter == null) {
                         return;
                     }
                     VideoGroup sorted = VideoGroup.from(mediaGroup);
                     sorted.setId(SORT_GROUP_ID);
-                    mTabsAdapter.replaceTab(tab, sorted);
-                    mSortTabId = SORT_GROUP_ID;
+                    mTabsAdapter.replaceTabByType(ChannelTabsPolicy.TAB_VIDEOS, sorted);
                     scrollCurrentPageToTop();
                 },
                 error -> {
@@ -710,9 +1003,9 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         if (mSortScroll == null) {
             return;
         }
-        boolean show = mSortTabId != -1 && mSortChips != null && mSortChips.getChildCount() > 1
+        boolean show = mStandardTabsActive && mSortChips != null && mSortChips.getChildCount() > 1
                 && mPager != null && mTabsAdapter != null
-                && mTabsAdapter.getId(mPager.getCurrentItem()) == mSortTabId;
+                && mTabsAdapter.getTabType(mPager.getCurrentItem()) == ChannelTabsPolicy.TAB_VIDEOS;
         mSortScroll.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
@@ -724,6 +1017,9 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
                 submitSearch();
             } else {
                 mSearchBar.setVisibility(View.VISIBLE);
+                if (mAppBar != null) {
+                    mAppBar.setExpanded(true, true);
+                }
                 mSearchInput.requestFocus();
                 showKeyboard(true);
             }
@@ -758,7 +1054,7 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
         mSearchBar.setVisibility(View.GONE);
         mSearchQuery = null;
         if (mTabsAdapter != null) {
-            mTabsAdapter.removeTabById(SEARCH_GROUP_ID);
+            mTabsAdapter.removeSearchTab();
         }
         updateSortChipsVisibility();
     }
@@ -794,8 +1090,10 @@ public class MobileChannelFragment extends Fragment implements ChannelView {
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         if (mTabsAdapter != null) {
-            mTabsAdapter.setSize(getResources().getDisplayMetrics().widthPixels,
-                    getResources().getInteger(R.integer.mobile_feed_span));
+            int width = getResources().getDisplayMetrics().widthPixels;
+            int span = getResources().getInteger(R.integer.mobile_feed_span);
+            int shelfWidth = width * getResources().getInteger(R.integer.mobile_shelf_card_percent) / 100;
+            mTabsAdapter.setSize(width, span, shelfWidth);
         }
         // The re-flow repopulates the tab strip, which scrolls back to the start; bring the
         // selected tab back into view.

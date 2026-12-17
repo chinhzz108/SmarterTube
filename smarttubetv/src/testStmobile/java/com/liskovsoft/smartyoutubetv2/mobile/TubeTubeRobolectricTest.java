@@ -72,14 +72,22 @@ public class TubeTubeRobolectricTest {
         assertTrue((splash.configChanges & ActivityInfo.CONFIG_SCREEN_SIZE) != 0);
         assertTrue((splash.configChanges & ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE) != 0);
         assertTrue((splash.configChanges & ActivityInfo.CONFIG_ORIENTATION) != 0);
+        assertTrue((splash.configChanges & ActivityInfo.CONFIG_DENSITY) != 0);
 
         ActivityInfo browse = pm.getActivityInfo(
                 new ComponentName(app, "com.liskovsoft.smartyoutubetv2.mobile.ui.browse.MobileBrowseActivity"), 0);
         assertEquals(ActivityInfo.LAUNCH_SINGLE_TOP, browse.launchMode);
+        assertTrue((browse.configChanges & ActivityInfo.CONFIG_DENSITY) != 0);
+
+        ActivityInfo channel = pm.getActivityInfo(
+                new ComponentName(app, "com.liskovsoft.smartyoutubetv2.mobile.ui.channel.MobileChannelActivity"), 0);
+        assertEquals(ActivityInfo.LAUNCH_SINGLE_TOP, channel.launchMode);
+        assertTrue((channel.configChanges & ActivityInfo.CONFIG_DENSITY) != 0);
 
         ActivityInfo player = pm.getActivityInfo(
                 new ComponentName(app, "com.liskovsoft.smartyoutubetv2.mobile.ui.playback.MobilePlaybackActivity"), 0);
         assertEquals(ActivityInfo.LAUNCH_SINGLE_TOP, player.launchMode);
+        assertTrue((player.configChanges & ActivityInfo.CONFIG_DENSITY) != 0);
     }
 
     @Test

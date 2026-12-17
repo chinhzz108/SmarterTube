@@ -26,6 +26,9 @@ public final class SheetDragDismissHelper {
     private final Runnable mOnDismiss;
     private final int mTouchSlop;
     private final float mDensity;
+    // True when driven from activity-level dispatchTouchEvent (window-local DecorView coords,
+    // invariant to OEM freeform scale factors); false when attached directly to a translating view.
+    private final boolean mUseWindowCoords;
 
     private VelocityTracker mVelocity;
     private float mDownRawX;
@@ -35,11 +38,13 @@ public final class SheetDragDismissHelper {
     private boolean mDragging;
 
     private SheetDragDismissHelper(View sheet, @Nullable View scrim,
-                                   @Nullable ScrollCheck scrollCheck, Runnable onDismiss) {
+                                   @Nullable ScrollCheck scrollCheck, Runnable onDismiss,
+                                   boolean useWindowCoords) {
         mSheet = sheet;
         mScrim = scrim;
         mScrollCheck = scrollCheck;
         mOnDismiss = onDismiss;
+        mUseWindowCoords = useWindowCoords;
         mTouchSlop = ViewConfiguration.get(sheet.getContext()).getScaledTouchSlop();
         mDensity = sheet.getResources().getDisplayMetrics().density;
     }
@@ -47,7 +52,7 @@ public final class SheetDragDismissHelper {
     /** Attach directly to a drag handle or header view (always draggable). */
     public static SheetDragDismissHelper attachHandle(View handle, View sheet,
                                                       @Nullable View scrim, Runnable onDismiss) {
-        SheetDragDismissHelper helper = new SheetDragDismissHelper(sheet, scrim, null, onDismiss);
+        SheetDragDismissHelper helper = new SheetDragDismissHelper(sheet, scrim, null, onDismiss, false);
         handle.setOnTouchListener((v, event) -> helper.onTouchEvent(event, true, !v.isClickable()));
         return helper;
     }
@@ -55,7 +60,15 @@ public final class SheetDragDismissHelper {
     /** Create a helper driven externally (e.g. from activity/chrome touch interception). */
     public static SheetDragDismissHelper create(View sheet, @Nullable View scrim,
                                                 @Nullable ScrollCheck scrollCheck, Runnable onDismiss) {
-        return new SheetDragDismissHelper(sheet, scrim, scrollCheck, onDismiss);
+        return new SheetDragDismissHelper(sheet, scrim, scrollCheck, onDismiss, true);
+    }
+
+    private float coordX(MotionEvent event) {
+        return mUseWindowCoords ? event.getX() : event.getRawX();
+    }
+
+    private float coordY(MotionEvent event) {
+        return mUseWindowCoords ? event.getY() : event.getRawY();
     }
 
     public boolean isDragging() {
@@ -86,8 +99,8 @@ public final class SheetDragDismissHelper {
                 resetTracker();
                 mVelocity = VelocityTracker.obtain();
                 addRawMovement(event);
-                mDownRawX = event.getRawX();
-                mDownRawY = event.getRawY();
+                mDownRawX = coordX(event);
+                mDownRawY = coordY(event);
                 mTracking = true;
                 mDragging = false;
                 return consumeDown;
@@ -97,8 +110,8 @@ public final class SheetDragDismissHelper {
                     return false;
                 }
                 addRawMovement(event);
-                float dx = event.getRawX() - mDownRawX;
-                float dy = event.getRawY() - mDownRawY;
+                float dx = coordX(event) - mDownRawX;
+                float dy = coordY(event) - mDownRawY;
                 if (!mDragging) {
                     if (Math.abs(dy) < mTouchSlop && Math.abs(dx) < mTouchSlop) {
                         return false;
@@ -110,7 +123,7 @@ public final class SheetDragDismissHelper {
                     }
                     if (dy > mTouchSlop && (forceDraggable || mScrollCheck == null || !mScrollCheck.canScrollUp())) {
                         mDragging = true;
-                        mDragOriginRawY = event.getRawY();
+                        mDragOriginRawY = coordY(event);
                         mSheet.animate().cancel();
                         if (mScrim != null) {
                             mScrim.animate().cancel();
@@ -118,7 +131,7 @@ public final class SheetDragDismissHelper {
                     } else if (dy < -mTouchSlop && forceDraggable) {
                         // Gentle rubber-band when pulling handle upward.
                         mDragging = true;
-                        mDragOriginRawY = event.getRawY();
+                        mDragOriginRawY = coordY(event);
                         mSheet.animate().cancel();
                     } else if (dy < -mTouchSlop) {
                         mTracking = false;
@@ -126,7 +139,7 @@ public final class SheetDragDismissHelper {
                     }
                 }
                 if (mDragging) {
-                    float dragY = event.getRawY() - mDragOriginRawY;
+                    float dragY = coordY(event) - mDragOriginRawY;
                     float visualY = dragY >= 0f
                             ? dragY
                             : KakashiMotion.applyRubberBand(dragY, 44f * mDensity);
@@ -199,7 +212,7 @@ public final class SheetDragDismissHelper {
             return;
         }
         MotionEvent copy = MotionEvent.obtain(event);
-        copy.setLocation(event.getRawX(), event.getRawY());
+        copy.setLocation(coordX(event), coordY(event));
         mVelocity.addMovement(copy);
         copy.recycle();
     }
