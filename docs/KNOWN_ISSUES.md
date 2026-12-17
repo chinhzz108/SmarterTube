@@ -3,7 +3,7 @@
 Tracked issues for the current beta. Keep this honest and current — it is part of the release
 checklist and what makes a beta release trustworthy.
 
-Current release: `v1.0.0-rc.4+st32.93`  ·  Upstream SmartTube base: `32.93`  ·  Channel: rc
+Current release: `v1.0.31+st32.93`  ·  Upstream SmartTube base: `32.93`  ·  Channel: stable  ·  Repo: `chinhzz108/TubeTube`
 
 ## Status / classification
 
@@ -29,8 +29,9 @@ Current release: `v1.0.0-rc.4+st32.93`  ·  Upstream SmartTube base: `32.93`  ·
 - **YouTube's own notification inbox is not available.** The upstream notifications source is
   dead; the Notifications tab instead lists the new uploads found by the subscriptions-feed poll
   that drives upload alerts.
-- **No in-app APK install.** The launch update notice and "Check for updates" detect a newer
-  release and open the GitHub APK/release URL; the user installs the APK manually.
+- **In-app APK install supported (TubeTube):** "Check for updates" and the launch update notice
+  download the ABI-matched APK directly via `ApkDownloader` and open Android's native installer
+  via `FileProvider` (with SHA/ZIP-magic verification).
 - **Casting to a Chromecast is not supported** (by design, same as upstream SmartTube): a Cast
   sender needs Google's Cast SDK, which requires Google Play Services; SmartTube deliberately runs
   without them (also a condition for F-Droid). Upstream's receiver side is available: Settings >
@@ -57,6 +58,13 @@ Reworked for touch ([#26], verified on device — Player, General, Auto Frame Ra
 
 ## Layout / orientation (Gate C audit, [#25])
 
+- **Freeform / Gaming Sidebar floating windows (`v1.0.30+`):** Player touch hit-testing and
+  gestures use unscaled window coordinates (`getLocationInWindow` + `event.getX()/getY()`),
+  `Slidr` edge-swipe is disabled in multi-window, `DisplayMetrics` syncs to real window bounds
+  and DPI (`WindowMetricsSync`), runtime translucency and physical cutout bands are skipped in
+  multi-window, and `density` is declared in `configChanges`.
+  - *OEM caveat (vivo OriginOS):* The tiny corner-pinned *Mini Window (迷你小窗)* is read-only by
+    OS design; single-tap to expand it into the interactive standard *Small Window (小窗)*.
 - Audited for `v0.6.0-beta.1`: phone landscape (player only; other phone screens are
   portrait-locked by design) and tablet portrait/landscape on a 1536x2048 emulator. All core
   screens work. The two cosmetic follow-ups are fixed (next release, verified on the tablet
@@ -94,10 +102,20 @@ Reworked for touch ([#26], verified on device — Player, General, Auto Frame Ra
 
 [#50]: https://github.com/CodeSculptor/SmarterTube/issues/50
 
-## Channel page (native content tabs)
+## Channel page (YouTube-style tabs & collapsible header, `v1.0.30+`)
 
-Native content tabs (Videos / Shorts / Live / Playlists — one swipeable 2-column grid per group)
-are **VERIFIED-ON-DEVICE**. Added in the next release (verified on the phone and the tablet
+- **YouTube-style canonical tabs:** **Home** (horizontal shelves via `ShelfAdapter`), **Videos**
+  (1 full-width video/row on portrait phones with **Latest / Popular / Oldest** sort chips),
+  **Shorts** (3-column 9:16 grid, hidden when Hide Shorts / `noShorts` is active), **Live**, and
+  **Playlists** (stacked cards). Empty non-Home tabs lazy-load via YouTube browse `params` with
+  per-tab loading and empty states.
+- **Collapsible channel header:** `CoordinatorLayout` + `AppBarLayout` smoothly collapses the
+  avatar, channel name, and subscriber count on scroll while fading the name into the pinned
+  toolbar and keeping the tab strip pinned. Pull-to-refresh only fires when the header is fully
+  expanded and the active page is at the top.
+
+Earlier SmarterTube baseline — native content tabs (Videos / Shorts / Live / Playlists)
+were **VERIFIED-ON-DEVICE**. Added in the next release (verified on the phone and the tablet
 emulator):
 
 - **Sort chips (Latest / Popular / Oldest)** above the Videos tab, the same options as upstream's
@@ -236,6 +254,11 @@ Resolved this release:
 
 ## Updater notes
 
+- **Repo rename migration (`v1.0.31+`):** The fork moved from `chinhzz108/SmarterTube` to
+  `chinhzz108/TubeTube` (immutable repo ID `1490192675`). Builds `<= v1.0.30+st32.93` only
+  allowlisted `chinhzz108/smartertube`, so they require a one-time manual install of `v1.0.31+`;
+  from `v1.0.31+` onward, in-app updates query `chinhzz108/TubeTube` directly and also allowlist
+  `/repositories/1490192675/` across future renames.
 - The phone "Check for updates" reads the fork's GitHub releases. Its manifest URL / release
   data only reflects releases that have actually been published; before the first beta-reset
   release exists, a check may report "up to date" against whatever is currently published.

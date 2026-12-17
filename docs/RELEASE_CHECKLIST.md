@@ -84,4 +84,17 @@ Upstream SmartTube base: `__________`  Channel: `__________`
 - [ ] Release notes include the **SmarterTube version** and the **upstream SmartTube base**
 - [ ] Release channel stated; main purpose of the release stated
 - [ ] Known issues updated; feature matrix updated
-- [ ] APK asset names match the updater's expectations (`SmarterTube-<ver>-st<up>-<arch>.apk`)
+- [ ] APK asset names match the updater's expectations (`TubeTube-<ver>-st<up>-<arch>.apk`)
+
+## TubeTube Cloud Release & Fork Checks (`chinhzz108/TubeTube`)
+
+See [AGENTS.md](../AGENTS.md) for the exact runbook and shell commands.
+
+- [ ] `TubeTube CI` (`.github/workflows/stmobile-validate.yml`) passed 100% on `master` (`checks`, `build (standard)`, `build (noShorts)`)
+- [ ] Release dispatched via `gh workflow run tubetube-release.yml -R chinhzz108/TubeTube -f bump=patch` (never local `release.ps1`)
+- [ ] Local `master` fast-forwarded (`git pull --ff-only origin master`) after release
+- [ ] Public GitHub Release contains all 5 signed `standard` APKs (`arm64-v8a`, `armeabi-v7a`, `universal`, `x86`, `x86_64`) + `SHA256SUMS.txt`
+- [ ] Personal `noShorts` APKs exist as workflow run artifacts (`tubetube-personal-noshorts-arm64-<run_id>`)
+- [ ] If the repo was renamed, `strings.xml`, `UpdateInstallPolicy.java` (keeping `/repositories/1490192675/`), and `UpdateInstallPolicyTest.java` are updated
+- [ ] Gaming Sidebar / Freeform floating window (standard Small Window): player buttons, sheet, and swipe gestures respond accurately
+- [ ] Channel screen: header collapses smoothly on scroll down, tabs (**Home / Videos / [Shorts] / Live / Playlists**) stay pinned, and lazy-loaded tabs show spinner / empty state

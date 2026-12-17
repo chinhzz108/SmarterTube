@@ -24,11 +24,11 @@ TubeTube (Kakashi Edition) is a lightweight video player designed for Android ph
 
 ### Network Requests
 - **Video playback & feeds:** Streamed directly from public media endpoints to your device as needed for browsing, search, and playback.
-- **In-app update check:** When you tap **Settings → About TubeTube → Check for updates** (or during periodic background checks), TubeTube fetches the public release list from GitHub (`api.github.com/repos/chinhzz108/SmarterTube/releases`) with no personal identifiers.
+- **In-app update check:** When you tap **Settings → About TubeTube → Check for updates** (or during periodic background checks), TubeTube fetches the public release list from GitHub (`api.github.com/repos/chinhzz108/TubeTube/releases`) with no personal identifiers.
 
 ---
 
 ## Contact
 
 For questions or bug reports, please open an issue at:  
-https://github.com/chinhzz108/SmarterTube/issues
+https://github.com/chinhzz108/TubeTube/issues

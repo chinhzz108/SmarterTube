@@ -15,26 +15,28 @@ TubeTube is an Android mobile video player built for comfortable one-handed phon
 - **Fluid Gesture Controls**:
   - Landscape swipes: left edge for brightness, right edge for volume, center swipe-down to exit fullscreen, horizontal swipe anywhere to seek with live delta HUD, and press-and-hold for **2x speed**.
   - Portrait & Mini-Player: swipe up to enter fullscreen, tap/swipe up on Mini-Player to expand, swipe left/right on Mini-Player to dismiss, drag down on bottom sheets to close.
-- **Video Organization & Discovery**: Search with filters and voice input, Subscriptions, Channel pages, History, Library/Playlists, Picture-in-Picture (PiP), Offline saved-video playback, and optional Shorts visibility toggle (**Settings → Hide Shorts**).
+- **Video Organization & Discovery**: Search with filters and voice input, Subscriptions, YouTube-style Channel pages (Home / Videos / Shorts / Live / Playlists with a collapsible header and sort chips), History, Library/Playlists, Picture-in-Picture (PiP), Gaming Sidebar / Freeform floating-window support, Offline saved-video playback, and optional Shorts visibility toggle (**Settings → Hide Shorts**).
 - **In-App Updates**: signed GitHub Releases with one-tap update checking inside **Settings → About TubeTube → Check for updates**.
 
 ---
 
 ## Download (Android Phones)
 
-Download the latest signed APK from [**GitHub Releases →**](https://github.com/chinhzz108/SmarterTube/releases):
+Download the latest signed APK from [**GitHub Releases →**](https://github.com/chinhzz108/TubeTube/releases):
 
 | File | Best for |
 |---|---|
 | `TubeTube-v*-arm64-v8a.apk` | Most modern Android phones (64-bit, smallest download — recommended) |
 | `TubeTube-v*-universal.apk` | Universal build supporting all CPU architectures |
 | `TubeTube-v*-armeabi-v7a.apk` | Older 32-bit Android phones |
+| `TubeTube-v*-x86_64.apk` | Android x86_64 emulators / Chromebooks |
 | `TubeTube-v*-x86.apk` | Android x86 emulators |
 
 ### Auto-Updates
 
-- **Built-in updater**: Open **Settings → About TubeTube → Check for updates** inside the app to check, download, and install newer releases in place.
-- **Obtainium**: Add `https://github.com/chinhzz108/SmarterTube` in [Obtainium](https://github.com/ImranR98/Obtainium) to track and install new releases automatically.
+- **Built-in updater**: Open **Settings → Check for updates** (or **Settings → About TubeTube → Check for updates**) inside the app to check, download, and install newer releases in place.
+  - *Note:* If upgrading from `v1.0.30` or earlier, install **`v1.0.31+`** manually once because the repository moved from `chinhzz108/SmarterTube` to `chinhzz108/TubeTube`.
+- **Obtainium**: Add `https://github.com/chinhzz108/TubeTube` in [Obtainium](https://github.com/ImranR98/Obtainium) to track and install new releases automatically.
 
 ### Verify SHA-256 Checksum
 
@@ -67,6 +69,7 @@ Requires **JDK 17** and **Android SDK** (`compileSdk 34`).
 
 - Phone-specific code and resources live under `smarttubetv/src/stmobile/`.
 - Phone unit tests live under `smarttubetv/src/testStmobile/`.
+- CI, release procedure, and fork conventions are documented in [AGENTS.md](AGENTS.md) and [docs/](docs/).
 
 ---
 
@@ -74,4 +77,4 @@ Requires **JDK 17** and **Android SDK** (`compileSdk 34`).
 
 - Licensed under the [MIT License](LICENSE).
 - Privacy details are documented in [PRIVACY.md](PRIVACY.md).
-- Issue reports & feedback: https://github.com/chinhzz108/SmarterTube/issues
+- Issue reports & feedback: https://github.com/chinhzz108/TubeTube/issues

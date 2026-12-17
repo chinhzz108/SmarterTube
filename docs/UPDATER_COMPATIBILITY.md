@@ -506,7 +506,36 @@ pre-1.0. A future channel toggle would live in the phone settings screen and fee
 ## Tests
 
 `smarttubetv/src/testStmobile/.../update/`:
-`SmarterTubeVersionTest`, `ApkAssetSelectorTest`, `MobileUpdateCheckerTest` (the pure
-`selectFrom` selection logic, including legacy migration, channel filtering, ABI selection,
-prerelease handling, and tolerant JSON parsing). Run with
+`SmarterTubeVersionTest`, `ApkAssetSelectorTest`, `MobileUpdateCheckerTest`,
+`UpdateInstallPolicyTest`. Run via GitHub Actions (`TubeTube CI`) or
 `gradlew :smarttubetv:testStmobileDebugUnitTest`.
+
+---
+
+# TubeTube Fork Update (`v1.0.31+st32.93`)
+
+- **Repository & immutable ID:** The fork repository moved from `chinhzz108/SmarterTube` to
+  `chinhzz108/TubeTube` (immutable GitHub repository ID `1490192675`).
+  - `smarttubetv/src/stmobile/res/values/strings.xml` points directly to
+    `https://api.github.com/repos/chinhzz108/TubeTube/releases?per_page=30` and
+    `https://github.com/chinhzz108/TubeTube/releases` (HTTP 200 without redirect).
+- **Strict redirect-hop allowlist (`UpdateInstallPolicy`):**
+  `MobileUpdateChecker.createStrictGithubClient()` validates **every** HTTPS hop against
+  `UpdateInstallPolicy.isTrustedGithubUrl()`:
+  - `github.com`: `/chinhzz108/tubetube` and legacy `/chinhzz108/smartertube`.
+  - `api.github.com`: `/repos/chinhzz108/tubetube/`, `/repositories/1490192675/` (GitHub's
+    `301` redirect target for renamed repos), and legacy `/repos/chinhzz108/smartertube/`.
+  - Release CDN hosts: `objects.githubusercontent.com`, `release-assets.githubusercontent.com`,
+    `github-releases.githubusercontent.com`.
+- **One-time migration from `<= v1.0.30+st32.93`:** Earlier builds only allowlisted
+  `chinhzz108/smartertube`, so they block GitHub's `301` redirect to `/repositories/1490192675/`
+  and `chinhzz108/TubeTube` asset URLs. Users on `<= v1.0.30` must manually install `v1.0.31+`
+  once; `v1.0.31+` and later update normally in place and survive future repository renames.
+- **In-app 1-tap download & install:** `MobileUpdateFlow` + `ApkDownloader` stream the
+  ABI-matched APK into private app cache, verify ZIP/APK magic bytes and byte length, and launch
+  Android's `PackageInstaller` via `FileProvider` (`com.codesculptor.smartertube.update_provider`).
+- **APK asset naming:**
+  - Public GitHub Release (`standard`, Shorts enabled): `TubeTube-v<ver>-st<up>-<arch>.apk`
+    for `arm64-v8a`, `armeabi-v7a`, `universal`, `x86`, and `x86_64`, plus `SHA256SUMS.txt`.
+  - Personal `noShorts` (`-PnoShorts=true`): uploaded only as GitHub Actions workflow artifacts
+    (`tubetube-personal-noshorts-arm64-<run_id>` / `tubetube-personal-noshorts-apks-<run_id>`).
