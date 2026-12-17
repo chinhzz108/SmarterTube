@@ -40,11 +40,11 @@
     <string name="mobile_about_link_discord">Community on Discord</string>
     <string name="mobile_about_share_text">TubeTube (Kakashi Edition): %1$s</string>
     <string name="mobile_about_no_browser">No app can open this link: %1$s</string>
-    <string name="mobile_about_url_report" translatable="false">https://github.com/chinhzz108/SmarterTube/issues/new</string>
+    <string name="mobile_about_url_report" translatable="false">https://github.com/chinhzz108/TubeTube/issues/new</string>
     <string name="mobile_about_url_telegram" translatable="false">https://t.me/SmarterTubeApp</string>
     <string name="mobile_about_url_discord" translatable="false">https://discord.gg/kVCkEWvEjt</string>
     <string name="mobile_about_url_upstream" translatable="false">https://github.com/yuliskov/SmartTube</string>
-    <string name="mobile_about_url_fork" translatable="false">https://github.com/chinhzz108/SmarterTube</string>
+    <string name="mobile_about_url_fork" translatable="false">https://github.com/chinhzz108/TubeTube</string>
     <string name="mobile_about_check_updates">Check for updates</string>
     <string name="mobile_about_checking">Checking…</string>
     <string name="mobile_about_up_to_date">You\'re up to date (%1$s).</string>
@@ -77,9 +77,9 @@
     <string name="mobile_update_details_title">Update available: %1$s</string>
     <string name="mobile_update_details_no_notes">A newer version of TubeTube is available.</string>
     <string name="mobile_update_later">Later</string>
-    <string name="mobile_about_url_releases" translatable="false">https://github.com/chinhzz108/SmarterTube/releases</string>
+    <string name="mobile_about_url_releases" translatable="false">https://github.com/chinhzz108/TubeTube/releases</string>
     <!-- GitHub releases LIST endpoint (not /releases/latest, which hides prereleases/betas). -->
-    <string name="mobile_about_url_releases_api" translatable="false">https://api.github.com/repos/chinhzz108/SmarterTube/releases?per_page=30</string>
+    <string name="mobile_about_url_releases_api" translatable="false">https://api.github.com/repos/chinhzz108/TubeTube/releases?per_page=30</string>
 
     <!-- Settings search -->
     <string name="mobile_settings_search_hint">Search settings</string>

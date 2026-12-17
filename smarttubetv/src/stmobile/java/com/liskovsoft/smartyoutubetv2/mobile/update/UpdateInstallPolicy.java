@@ -84,8 +84,14 @@ public final class UpdateInstallPolicy {
         return "TubeTube-" + sanitized + ".apk";
     }
 
-    private static final String REPO_GITHUB_PREFIX = "/chinhzz108/smartertube";
-    private static final String REPO_API_PREFIX = "/repos/chinhzz108/smartertube/";
+    private static final String REPO_GITHUB_PREFIX = "/chinhzz108/tubetube";
+    private static final String REPO_GITHUB_LEGACY_PREFIX = "/chinhzz108/smartertube";
+    private static final String REPO_API_PREFIX = "/repos/chinhzz108/tubetube/";
+    private static final String REPO_API_LEGACY_PREFIX = "/repos/chinhzz108/smartertube/";
+    // Immutable numeric GitHub repository ID for chinhzz108/TubeTube (formerly SmarterTube).
+    // GitHub's REST API 301-redirects renamed repos to /repositories/<id>/..., so allowing this
+    // exact ID keeps the updater working across future renames without opening any other repo.
+    private static final String REPO_API_ID_PREFIX = "/repositories/1490192675/";
 
     /**
      * Allows only HTTPS URLs pointing to this fork's official GitHub repo/API endpoints or
@@ -121,14 +127,21 @@ public final class UpdateInstallPolicy {
             String normalizedPath = uri.normalize().getPath();
             String lowerPath = normalizedPath != null ? normalizedPath.toLowerCase(Locale.ROOT) : "";
             if ("github.com".equals(lowerHost)) {
-                return lowerPath.equals(REPO_GITHUB_PREFIX) || lowerPath.startsWith(REPO_GITHUB_PREFIX + "/");
+                return matchesRepoPrefix(lowerPath, REPO_GITHUB_PREFIX)
+                        || matchesRepoPrefix(lowerPath, REPO_GITHUB_LEGACY_PREFIX);
             }
             if ("api.github.com".equals(lowerHost)) {
-                return lowerPath.startsWith(REPO_API_PREFIX);
+                return lowerPath.startsWith(REPO_API_PREFIX)
+                        || lowerPath.startsWith(REPO_API_ID_PREFIX)
+                        || lowerPath.startsWith(REPO_API_LEGACY_PREFIX);
             }
             return true;
         } catch (IllegalArgumentException e) {
             return false;
         }
+    }
+
+    private static boolean matchesRepoPrefix(String lowerPath, String prefix) {
+        return lowerPath.equals(prefix) || lowerPath.startsWith(prefix + "/");
     }
 }

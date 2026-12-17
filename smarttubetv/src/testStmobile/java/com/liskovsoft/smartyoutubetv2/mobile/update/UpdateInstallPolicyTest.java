@@ -51,11 +51,18 @@ public class UpdateInstallPolicyTest {
 
     @Test
     public void trustedGithubUrl_enforcesHttpsAndAllowlistedHosts() {
+        assertTrue(UpdateInstallPolicy.isTrustedGithubUrl("https://api.github.com/repos/chinhzz108/TubeTube/releases"));
+        assertTrue(UpdateInstallPolicy.isTrustedGithubUrl("https://api.github.com/repositories/1490192675/releases?per_page=30"));
+        assertTrue(UpdateInstallPolicy.isTrustedGithubUrl("https://github.com/chinhzz108/TubeTube/releases/download/v1.0.30%2Bst32.93/TubeTube.apk"));
         assertTrue(UpdateInstallPolicy.isTrustedGithubUrl("https://api.github.com/repos/chinhzz108/SmarterTube/releases"));
         assertTrue(UpdateInstallPolicy.isTrustedGithubUrl("https://github.com/chinhzz108/SmarterTube/releases/download/v1.0.15/app.apk"));
         assertTrue(UpdateInstallPolicy.isTrustedGithubUrl("https://objects.githubusercontent.com/github-production-release-asset/123"));
         assertTrue(UpdateInstallPolicy.isTrustedGithubUrl("https://release-assets.githubusercontent.com/file.apk"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("http://github.com/chinhzz108/TubeTube/releases"));
         assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("http://github.com/chinhzz108/SmarterTube/releases"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://api.github.com/repositories/9999999999/releases"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://api.github.com/repositories/1490192675/../999999/releases"));
+        assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://github.com/chinhzz108/TubeTubeEvil/releases"));
         assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://evil.example.com/fake.apk"));
         assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://github.com.evil.com/fake.apk"));
         assertFalse(UpdateInstallPolicy.isTrustedGithubUrl("https://github.com/attacker/FakeRepo/releases/download/v1/app.apk"));
